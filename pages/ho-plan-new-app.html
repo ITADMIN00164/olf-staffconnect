@@ -175,6 +175,8 @@
 #sg-app .modal-close { background: none; border: none; cursor: pointer; font-size: 20px; color: var(--text3); line-height: 1; padding: 2px 6px; border-radius: 4px; }
 #sg-app .modal-close:hover { background: var(--border); }
 #sg-app .modal-body { padding: 20px; overflow-y: auto; flex: 1; }
+/* The app's own pop-up style can make the body a column of flex items. Without this, a section that hides its overflow (like the glossary list) is squeezed to nothing when the pop-up is shorter than its content, instead of the body scrolling. */
+#sg-app .modal-body > * { flex-shrink: 0; }
 
 #sg-app .modal-foot { padding: 14px 20px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 10px; background: var(--surface2); border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
 #sg-app .goal-group { border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; margin-bottom: 4px; }
