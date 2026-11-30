@@ -130,7 +130,7 @@ window.AWARD_CONFIG = {
     filterDistrict: document.getElementById("filter-district"),
     filterType: document.getElementById("filter-type"),
     filterManager: document.getElementById("filter-manager"),
-    filterSearch: document.getElementById("filter-search"),
+    filterRequester: document.getElementById("filter-requester"),
 
     tbody: document.getElementById("requisitions-body"),
     tfoot: document.getElementById("requisitions-foot"),
@@ -2152,7 +2152,7 @@ window.AWARD_CONFIG = {
     el.filterType.addEventListener("change", renderTableFresh);
     el.filterManager.addEventListener("change", renderTableFresh);
     enhanceFilterDropdowns();
-    el.filterSearch.addEventListener("input", renderTableFresh);
+    el.filterRequester.addEventListener("change", renderTableFresh);
     if (el.reqClear) el.reqClear.addEventListener("click", clearReqFilters);
 
     // A row that is waiting is pressed like a button.
@@ -2990,6 +2990,15 @@ window.AWARD_CONFIG = {
         return mgrLabel(a).toLowerCase() < mgrLabel(b).toLowerCase() ? -1 : 1;
       }), "All managers",
       function (m) { return m; }, mgrLabel);
+    // Whoever raised a requisition, by name (the same name written two ways counts once).
+    var requesters = {};
+    allRequisitions.forEach(function (row) {
+      var n = String(row.requester_name || "").trim();
+      if (n && !requesters[n.toLowerCase()]) requesters[n.toLowerCase()] = n;
+    });
+    fillSelect(el.filterRequester,
+      Object.keys(requesters).sort(), "All requesters",
+      function (k) { return k; }, function (k) { return requesters[k]; });
     syncFilterDropdowns();
   }
 
@@ -3005,6 +3014,7 @@ window.AWARD_CONFIG = {
       { select: el.filterDivision, noun: "divisions" },
       { select: el.filterDistrict, noun: "districts" },
       { select: el.filterManager,  noun: "managers" },
+      { select: el.filterRequester, noun: "requesters", alwaysSearch: true },
       { select: el.filterStatus,   noun: "statuses", dots: true },
       { select: el.filterType,     noun: "gifts" }
     ].forEach(function (cfg) { if (cfg.select) buildFilterDrop(cfg); });
@@ -3056,7 +3066,7 @@ window.AWARD_CONFIG = {
     d.btn.setAttribute("aria-expanded", "true");
     d.wrap.classList.add("is-open");
     d.search.value = "";
-    d.search.hidden = d.select.options.length <= 10;     // only a long list needs searching
+    d.search.hidden = !d.cfg.alwaysSearch && d.select.options.length <= 10;     // only a long list needs searching
     paintFilterDrop(d);
     if (!d.search.hidden) d.search.focus();
   }
@@ -3412,6 +3422,7 @@ window.AWARD_CONFIG = {
       case "division": return [placeOf(row).division];
       case "district": return [placeOf(row).district];
       case "manager":  return [reportingManagerOf(row)];
+      case "requester": return [String(row.requester_name || "").trim().toLowerCase()];
       case "type":     return awardsOf(row).map(function (a) { return a.name; });
       case "status":
         p = stageOf(row);
@@ -3423,7 +3434,7 @@ window.AWARD_CONFIG = {
   function filterChoices() {
     return {
       state: el.filterState.value, division: el.filterDivision.value,
-      district: el.filterDistrict.value, manager: el.filterManager.value,
+      district: el.filterDistrict.value, manager: el.filterManager.value, requester: el.filterRequester.value,
       type: el.filterType.value, status: el.filterStatus ? el.filterStatus.value : ""
     };
   }
@@ -3432,14 +3443,11 @@ window.AWARD_CONFIG = {
   // leaves one filter out, which is how each dropdown counts its own choices.
   function filteredRequisitions(except) {
     var want = filterChoices();
-    var search = el.filterSearch.value.trim().toLowerCase();
 
     return allRequisitions.filter(function (row) {
       for (var key in want) {
         if (want[key] && key !== except && filterValuesOf(row, key).indexOf(want[key]) === -1) return false;
       }
-      if (search && String(row.requester_name || "").toLowerCase()
-                      .indexOf(search) === -1) return false;
       return true;
     });
   }
@@ -3450,15 +3458,13 @@ window.AWARD_CONFIG = {
 
   function anyReqFilter() {
     return !!(el.filterState.value || el.filterDivision.value || el.filterDistrict.value ||
-              el.filterManager.value || el.filterType.value || (el.filterStatus && el.filterStatus.value) ||
-              el.filterSearch.value.trim());
+              el.filterManager.value || el.filterRequester.value || el.filterType.value || (el.filterStatus && el.filterStatus.value));
   }
 
   function clearReqFilters() {
-    [el.filterState, el.filterDivision, el.filterDistrict, el.filterType, el.filterManager, el.filterStatus].forEach(function (s) {
+    [el.filterState, el.filterDivision, el.filterDistrict, el.filterType, el.filterManager, el.filterRequester, el.filterStatus].forEach(function (s) {
       if (s) s.value = "";
     });
-    el.filterSearch.value = "";
     buildFilterOptions();
     renderTableFresh();
   }
