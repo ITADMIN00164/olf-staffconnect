@@ -8,6 +8,11 @@
                Forms admin rights are not editable here; they live in
                SUPER_ADMINS in Code.gs.
 
+   Last quarter's answers: on a one-entry-per-employee form, a question can
+   link to a column of the Previous Answers tab in OLF Forms Data (set in
+   the builder). Once an employee is picked, that question shows a "Last
+   quarter" button that opens their previous answer in a pop-up.
+
    Repeat entries: when a form allows more than one submission per person,
    it must say what keeps those entries apart - one per employee, or one
    per date. That key is unique per person per form, so the same employee
@@ -70,7 +75,10 @@ var frmState = {
   detail: null,        // the form being inspected on the dashboard
   detailOpen: {},      // which respondents are expanded
   admins: [],
-  adminSearch: ''
+  adminSearch: '',
+  prevFields: [],      // Previous Answers columns a question can link to (admins)
+  prevRows: 0,
+  prev: {}             // 'formId|email' -> { state, data } for last-quarter answers
 };
 
 /* --------------------------------------------------------- 3. transport */
@@ -220,7 +228,9 @@ function frmWriteCache() {
       email: u ? u.email : '',
       isAdmin: frmState.isAdmin,
       forms: frmState.forms,
-      mine: frmState.mine
+      mine: frmState.mine,
+      prevFields: frmState.prevFields,
+      prevRows: frmState.prevRows
     }));
   } catch (e) {}
 }
@@ -413,6 +423,8 @@ function frmInit(force) {
       frmState.isAdmin = !!cached.isAdmin;
       frmState.forms = cached.forms || [];
       frmState.mine = cached.mine || [];
+      frmState.prevFields = cached.prevFields || [];
+      frmState.prevRows = cached.prevRows || 0;
       frmRender();
     } else {
       root.innerHTML = '<div class="frm-blank">Loading your forms\u2026</div>';
@@ -445,6 +457,8 @@ function frmBootstrap(showBusy) {
     frmState.user = d.user;
     frmState.forms = d.forms || [];
     frmState.mine = d.myResponses || [];
+    frmState.prevFields = d.prevFields || [];
+    frmState.prevRows = d.prevRows || 0;
     frmWriteCache();
     frmSetStatus('');
     frmRender();
@@ -783,6 +797,7 @@ function frmOpenForm(formId) {
     frmState.openForm = d.form;
     frmState.myEntries = d.myEntries || [];
     frmState.taken = d.takenKeys || [];
+    frmState.prev = {};
     frmState.editingId = null;
     frmState.entryKey = '';
     frmState.submitId = null;
@@ -897,13 +912,22 @@ function frmRenderFill() {
 
   if (multi) html += frmKeyField(f, editing);
 
+  var withPrev = frmPrevOn(f);
   html += '<div class="frm-qs">';
   f.questions.forEach(function (q, i) {
-    html += '<div class="frm-q">' +
-      '<label class="frm-q__label" for="frm_f_' + frmEsc(q.id) + '">' +
+    var label = '<label class="frm-q__label" for="frm_f_' + frmEsc(q.id) + '">' +
         '<span class="frm-q__n">' + (i + 1) + '</span>' + frmEsc(q.label) +
         (q.required ? '<span class="frm-star" title="Required">*</span>' : '') +
-      '</label>' +
+      '</label>';
+    if (withPrev && q.prev) {
+      label = '<div class="frm-q__head">' + label +
+        '<button type="button" class="frm-prevbtn" data-q="' + frmEsc(q.id) +
+          '" data-state="pick" disabled onclick="frmShowPrev(\'' +
+          frmEsc(q.id) + '\')">' + frmPrevIcon() +
+          '<span class="frm-prevbtn__t">Last quarter</span></button>' +
+      '</div>';
+    }
+    html += '<div class="frm-q">' + label +
       (q.help ? '<p class="frm-q__help">' + frmEsc(q.help) + '</p>' : '') +
       frmFieldHtml(q) +
     '</div>';
@@ -925,6 +949,7 @@ function frmRenderFill() {
   document.getElementById('frmRoot').innerHTML = html;
 
   if (editing) frmFillAnswers(f, editing.answers || {});
+  if (withPrev) frmLoadPrev(frmPrevKey());
 }
 
 function frmEntriesList(f) {
@@ -1034,6 +1059,7 @@ function frmKeyField(f, editing) {
 function frmKeyChanged() {
   var el = document.getElementById('frmEntryKey');
   frmState.entryKey = el ? el.value : '';
+  if (frmState.openForm && frmPrevOn(frmState.openForm)) frmLoadPrev(frmPrevKey());
 }
 
 function frmAddEntry() {
@@ -1408,7 +1434,242 @@ function frmTypeName(v) {
 
 function frmBlankQuestion(n) {
   return { id: 'q' + n, type: 'short_text', label: '', help: '',
-           required: false, options: [], correct: [], points: 1 };
+           required: false, options: [], correct: [], points: 1, prev: '' };
+}
+
+/* ----------------------------------------------- last quarter's answers */
+
+/** True when this form can show last quarter's answers at all. */
+function frmPrevOn(f) {
+  if (!f || !f.allowMultiple || f.multiMode !== 'employee') return false;
+  return (f.questions || []).some(function (q) { return !!q.prev; });
+}
+
+/** The employee the open entry is for: the one being edited, or the one picked. */
+function frmPrevKey() {
+  var editing = frmEditingEntry();
+  var key = editing ? editing.entryKey : frmState.entryKey;
+  return String(key || '').trim().toLowerCase();
+}
+
+function frmPrevIcon() {
+  return '<svg class="frm-i frm-prevbtn__i" viewBox="0 0 24 24" aria-hidden="true">' +
+    '<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 8v4l3 2"/></svg>';
+}
+
+/** Fetches one employee's previous answers once per opened form. */
+function frmLoadPrev(key) {
+  var f = frmState.openForm;
+  if (!f || !frmPrevOn(f)) return;
+  if (!key) { frmPaintPrev(); return; }
+  var ck = f.formId + '|' + key;
+  var have = frmState.prev[ck];
+  if (have && have.state !== 'error') { frmPaintPrev(); return; }
+
+  frmState.prev[ck] = { state: 'loading' };
+  frmPaintPrev();
+  // A read, so one quiet retry on a dropped request is safe.
+  frmApi('getPrevious', { formId: f.formId, entryKey: key }, 1).then(function (d) {
+    frmState.prev[ck] = { state: d.found ? 'ok' : 'none', data: d };
+  }).catch(function (err) {
+    frmState.prev[ck] = { state: 'error', error: err.message };
+  }).then(function () {
+    if (frmState.openForm && frmState.openForm.formId === f.formId) frmPaintPrev();
+  });
+}
+
+/** Updates the buttons in place, so nothing typed into the form is lost. */
+function frmPaintPrev() {
+  var f = frmState.openForm;
+  if (!f) return;
+  var key = frmPrevKey();
+  var entry = key ? frmState.prev[f.formId + '|' + key] : null;
+  var btns = document.querySelectorAll('#page-forms .frm-prevbtn');
+  for (var i = 0; i < btns.length; i++) {
+    var b = btns[i];
+    var qid = b.getAttribute('data-q');
+    var state, text, tip;
+    if (!key) {
+      state = 'pick'; text = 'Last quarter';
+      tip = 'Choose an employee to see their answer from last quarter';
+    } else if (!entry || entry.state === 'loading') {
+      state = 'loading'; text = 'Loading…'; tip = '';
+    } else if (entry.state === 'error') {
+      state = 'error'; text = 'Last quarter — retry';
+      tip = entry.error || 'Could not load';
+    } else if (entry.state === 'none') {
+      state = 'none'; text = 'No review last quarter';
+      tip = 'This employee has no answers from the last review';
+    } else if (!String((entry.data.answers || {})[qid] || '').trim()) {
+      state = 'blank'; text = 'Not answered last quarter';
+      tip = 'This question was left blank in the last review';
+    } else {
+      state = 'ok'; text = 'Last quarter’s answer';
+      tip = 'Open what was recorded in ' + (entry.data.round || 'the last review');
+    }
+    b.setAttribute('data-state', state);
+    b.disabled = !(state === 'ok' || state === 'error');
+    b.title = tip;
+    var t = b.querySelector('.frm-prevbtn__t');
+    if (t) t.textContent = text;
+  }
+}
+
+/** The pop-up. Steps through every linked question for this employee. */
+function frmShowPrev(qid) {
+  var f = frmState.openForm;
+  var key = frmPrevKey();
+  var entry = (f && key) ? frmState.prev[f.formId + '|' + key] : null;
+  if (!entry) return;
+  if (entry.state === 'error') {
+    delete frmState.prev[f.formId + '|' + key];
+    frmLoadPrev(key);
+    return;
+  }
+  if (entry.state !== 'ok') return;
+
+  var d = entry.data;
+  var linked = f.questions.filter(function (q) { return !!q.prev; });
+  var at = 0;
+  linked.forEach(function (q, k) { if (q.id === qid) at = k; });
+  var host = document.getElementById('frmModal');
+  if (!host) return;
+  var opener = document.activeElement;
+
+  var close = function () {
+    document.removeEventListener('keydown', onKey);
+    host.hidden = true;
+    host.innerHTML = '';
+    host.onclick = null;
+    if (opener && opener.focus) opener.focus();
+  };
+  var onKey = function (e) {
+    if (e.key === 'Escape') close();
+    else if (e.key === 'ArrowRight' && at < linked.length - 1) { at++; paint(); }
+    else if (e.key === 'ArrowLeft' && at > 0) { at--; paint(); }
+  };
+  var paint = function () {
+    var q = linked[at];
+    var n = f.questions.indexOf(q) + 1;
+    var ans = String((d.answers || {})[q.id] || '').trim();
+    var who = [];
+    if (d.reviewer) who.push('Reviewed by <b>' + frmEsc(d.reviewer) + '</b>');
+    if (d.reviewDate) who.push('on ' + frmEsc(d.reviewDate));
+    host.innerHTML =
+      '<div class="frm-modal__sheet frm-prev" role="dialog" aria-modal="true" ' +
+        'aria-labelledby="frmPrevTitle">' +
+        '<div class="frm-prev__top">' +
+          '<span class="frm-prev__tag">' + frmPrevIcon() +
+            frmEsc(d.round || 'Last quarter') + '</span>' +
+          '<button type="button" class="frm-prev__x" id="frmPrevX" ' +
+            'aria-label="Close">×</button>' +
+        '</div>' +
+        '<p class="frm-prev__person">' + frmEsc(d.name || key) + '</p>' +
+        '<h2 class="frm-modal__title frm-prev__q" id="frmPrevTitle">' +
+          '<span class="frm-q__n">' + n + '</span>' + frmEsc(q.label) + '</h2>' +
+        '<div class="frm-prev__answer' + (ans ? '' : ' is-empty') + '">' +
+          (ans ? frmEsc(ans) : 'Not answered last quarter.') + '</div>' +
+        (who.length ? '<p class="frm-prev__who">' + who.join(' ') + '</p>' : '') +
+        '<div class="frm-prev__foot">' +
+          (linked.length > 1
+            ? '<div class="frm-prev__step">' +
+                '<button type="button" class="frm-btn frm-btn--tiny" id="frmPrevBack"' +
+                  (at === 0 ? ' disabled' : '') + ' aria-label="Previous question">' +
+                  '‹ Prev</button>' +
+                '<span class="frm-prev__count">' + (at + 1) + ' of ' +
+                  linked.length + '</span>' +
+                '<button type="button" class="frm-btn frm-btn--tiny" id="frmPrevNext"' +
+                  (at === linked.length - 1 ? ' disabled' : '') +
+                  ' aria-label="Next question">Next ›</button>' +
+              '</div>'
+            : '<span></span>') +
+          '<button type="button" class="frm-btn frm-btn--key" id="frmPrevClose">' +
+            'Close</button>' +
+        '</div>' +
+      '</div>';
+    document.getElementById('frmPrevX').onclick = close;
+    document.getElementById('frmPrevClose').onclick = close;
+    var back = document.getElementById('frmPrevBack');
+    var next = document.getElementById('frmPrevNext');
+    if (back) back.onclick = function () { if (at > 0) { at--; paint(); } };
+    if (next) next.onclick = function () {
+      if (at < linked.length - 1) { at++; paint(); }
+    };
+    document.getElementById('frmPrevClose').focus();
+  };
+
+  host.onclick = function (e) { if (e.target === host) close(); };
+  document.addEventListener('keydown', onKey);
+  host.hidden = false;
+  paint();
+}
+
+/** Loose comparison, so "Notes:" and "notes" are the same heading. */
+function frmPrevNorm(s) {
+  return String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+/** A Previous Answers column that looks like this question, if any. */
+function frmPrevSuggest(label) {
+  var a = frmPrevNorm(label);
+  if (a.length < 8) return '';
+  var fields = frmState.prevFields || [];
+  for (var i = 0; i < fields.length; i++) {
+    var b = frmPrevNorm(fields[i]);
+    if (b.length >= 8 && (a === b || a.indexOf(b) === 0 || b.indexOf(a) === 0)) {
+      return fields[i];
+    }
+  }
+  return '';
+}
+
+/** Builder: which previous answer, if any, this question shows. */
+function frmPrevLinkField(q, i) {
+  var fields = frmState.prevFields || [];
+  if (!fields.length && !q.prev) return '';
+  var d = frmState.draft || {};
+  var known = !q.prev || fields.indexOf(q.prev) !== -1;
+  var opts = '<option value="">Don’t show</option>';
+  fields.forEach(function (name) {
+    opts += '<option value="' + frmEsc(name) + '"' +
+      (q.prev === name ? ' selected' : '') + '>' + frmEsc(name) + '</option>';
+  });
+  if (!known) {
+    opts += '<option value="' + frmEsc(q.prev) + '" selected>' +
+      frmEsc(q.prev) + ' (not in Previous Answers)</option>';
+  }
+  var guess = q.prev ? '' : frmPrevSuggest(q.label);
+  var notes = '';
+  if (!known) {
+    notes += '<p class="frm-field__note frm-warnnote">No column with this heading ' +
+      'is in the Previous Answers tab now, so the button will say there is ' +
+      'no answer.</p>';
+  }
+  if (q.prev && !(d.allowMultiple && d.multiMode === 'employee')) {
+    notes += '<p class="frm-field__note frm-warnnote">Shown only when the form ' +
+      'takes one entry per employee.</p>';
+  }
+  if (guess) {
+    notes += '<p class="frm-field__note frm-prevguess">Looks like “' +
+      frmEsc(guess) + '” from last quarter. ' +
+      '<button type="button" class="frm-btn frm-btn--tiny" ' +
+        'onclick="frmLinkPrev(' + i + ')">Link it</button></p>';
+  }
+  return '<div class="frm-field frm-field--prev">' +
+    '<label>Show last quarter’s answer ' +
+      '<span class="frm-soft">a button beside the question opens it in a ' +
+      'pop-up once an employee is picked</span></label>' +
+    '<select class="frm-input" data-f="prev" onchange="frmSyncDraft();frmRender()">' +
+      opts + '</select>' + notes +
+  '</div>';
+}
+
+function frmLinkPrev(i) {
+  frmSyncDraft();
+  var q = frmState.draft.questions[i];
+  if (!q) return;
+  q.prev = frmPrevSuggest(q.label) || q.prev || '';
+  frmRender();
 }
 
 function frmNewForm() {
@@ -1447,7 +1708,7 @@ function frmDraftFrom(f) {
         id: q.id || ('q' + (i + 1)), type: q.type, label: q.label,
         help: q.help || '', required: !!q.required,
         options: q.options || [], correct: q.correct || [],
-        points: q.points || 1
+        points: q.points || 1, prev: q.prev || ''
       };
     })
   };
@@ -1898,6 +2159,9 @@ function frmBuilderQuestion(q, i, scored, total) {
         '<span class="frm-qcard__title' + (q.label ? '' : ' is-empty') + '">' +
           frmEsc(q.label || 'Untitled question') + '</span>' +
         '<span class="frm-qcard__type">' + frmEsc(frmTypeName(q.type)) + '</span>' +
+        (q.prev ? '<span class="frm-qcard__prev" title="Shows last quarter\'s ' +
+          'answer from: ' + frmEsc(q.prev) + '">' + frmPrevIcon() +
+          'Last quarter</span>' : '') +
         (q.required ? '<span class="frm-qcard__req">Required</span>' : '') +
         '<span class="frm-qcard__chev" aria-hidden="true"></span>' +
       '</button>' +
@@ -1933,7 +2197,8 @@ function frmBuilderQuestion(q, i, scored, total) {
     '</div>' +
     '<div class="frm-field"><label>Hint below the question</label>' +
       '<input class="frm-input" data-f="help" value="' + frmEsc(q.help) +
-      '" placeholder="Optional"></div>';
+      '" placeholder="Optional"></div>' +
+    frmPrevLinkField(q, i);
 
   if (editableOpts) {
     // One box per choice, so a choice can run to several lines and it is
@@ -2070,6 +2335,7 @@ function frmSyncDraft() {
     if (f('type')) q.type = f('type').value;
     if (f('help')) q.help = f('help').value.trim();
     if (f('required')) q.required = f('required').checked;
+    if (f('prev')) q.prev = f('prev').value;
     // Choices come from one box each, so internal line breaks survive.
     var boxes = b.querySelectorAll('[data-f="opt"]');
     if (boxes.length) {

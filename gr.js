@@ -589,10 +589,18 @@
        has to travel up a rural mobile uplink. Measured against a weak
        link (~30 KB/s) a 2 MB PDF takes about 90 s and a 5 MB one cannot
        finish inside the request timeout at all. So: 2 MB is the
-       comfortable ceiling, 4 MB is the absolute one.
+       comfortable ceiling, 4 MB the normal limit.
+
+       Over 4 MB (up to 10 MB) a file is let through ONLY from a laptop /
+       desktop, and only after a live check of the server and the upload
+       speed passes (see checkLargeUpload). The server itself is not the
+       limit: on 30 Nov 2026 test files of 6, 10 and 15 MB all saved, in
+       18, 20 and 33 seconds, over a good office connection.
     ==================================================== */
     const FILE_SOFT_LIMIT = 2 * 1024 * 1024;   // above this: allowed, but warned
-    const FILE_HARD_LIMIT = 4 * 1024 * 1024;   // above this: refused
+    const FILE_HARD_LIMIT = 4 * 1024 * 1024;   // above this: laptop + passed checks only
+    const FILE_MAX_LIMIT = 10 * 1024 * 1024;   // above this: refused, always
+    const LARGE_FILE_MSG = "This selected file is more than 4 MB. To upload it, please use a laptop with a better internet connection, at a time when the server is less busy.";
 
     function fmtBytes(n) {
         if (!n && n !== 0) return "";
@@ -618,6 +626,11 @@
     // best-case tower figures — being optimistic here defeats the point.
     const UPLINK_KBPS = { "slow-2g": 8, "2g": 20, "3g": 90, "4g": 350 };
     const UPLOAD_TIMEOUT_MS = 180000;
+    // A cleared large file gets a longer window: 10 MB is ~13 MB on the wire.
+    const LARGE_UPLOAD_TIMEOUT_MS = 300000;
+    function uploadTimeoutFor(sizeBytes) {
+        return sizeBytes > FILE_HARD_LIMIT ? LARGE_UPLOAD_TIMEOUT_MS : UPLOAD_TIMEOUT_MS;
+    }
 
     function connectionInfo() {
         const c = navigator.connection || navigator.mozConnection ||
@@ -659,7 +672,7 @@
         const secs = payloadKb / kbs;
         // Refuse anything that cannot finish inside the request window —
         // with a margin, because throughput on a weak link only gets worse.
-        if (secs > (UPLOAD_TIMEOUT_MS / 1000) * 0.8) {
+        if (secs > (uploadTimeoutFor(sizeBytes) / 1000) * 0.8) {
             return { verdict: "impossible", reason: "too-slow", secs, info };
         }
         if (secs > 45) return { verdict: "slow", secs, info };
@@ -672,6 +685,207 @@
             "3g": "a 3G connection", "4g": "a 4G connection"
         };
         return names[info.effectiveType] || "your current connection";
+    }
+
+    /* ====================================================
+       FILES OVER 4 MB: DEVICE + SERVER + SPEED CHECK
+       Run the moment such a file is picked. It is allowed only when
+       all three pass:
+         1. Device — a laptop or desktop. Phones and tablets are refused:
+            a mobile uplink cannot carry it reliably, and a phone browser
+            is the most likely to drop the tab halfway through.
+         2. Server — a plain 'checkUpload' call must come back quickly.
+            A slow answer means Apps Script is busy right now.
+         3. Speed — a 1.5 MB dummy block is sent with a second
+            'checkUpload' call and timed against the plain one. The server
+            reads it and throws it away, so the test creates nothing.
+            From that speed we estimate the real upload, and it must fit
+            well inside the request window.
+       Nothing is uploaded until the check passes, so a refused file is
+       never half-sent and never lost — the member is told why and what
+       to do instead.
+    ==================================================== */
+    const LARGE_PROBE_BYTES = 1536 * 1024;   // 1.5 MB speed-test block
+    const LARGE_SERVER_SLOW_MS = 8000;       // plain check slower than this = server busy
+    const LARGE_MIN_MBPS = 1;                // below 1 Mbit/s upload: refuse
+    const LARGE_MAX_EST_SECS = 120;          // estimated send + save must fit in 2 minutes
+    const LARGE_CHECK_FRESH_MS = 10 * 60 * 1000;   // a pass older than this is re-checked
+
+    function isDesktopDevice() {
+        const ua = navigator.userAgent || "";
+        if (navigator.userAgentData && navigator.userAgentData.mobile === true) return false;
+        if (/Android|iPhone|iPad|iPod|Mobile|webOS|BlackBerry|IEMobile|Opera Mini|Silk|Kindle/i.test(ua)) return false;
+        // iPadOS reports itself as a Mac; a real Mac has no touch screen.
+        if (/Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1) return false;
+        // A laptop or desktop has a mouse or trackpad.
+        try {
+            if (window.matchMedia && !window.matchMedia("(any-pointer: fine)").matches) return false;
+        } catch (e) {}
+        return true;
+    }
+
+    async function timedCheckCall(padBytes) {
+        const payload = { action: "checkUpload", clientUploadId: "speedtest-" + Date.now() };
+        if (padBytes) payload.pad = "A".repeat(padBytes);
+        const t0 = performance.now();
+        await api(payload, { timeoutMs: padBytes ? 45000 : 20000 });
+        return performance.now() - t0;
+    }
+
+    /**
+     * Resolves { ok, reason, mbps, fast, serverMs, estSecs }. Never throws.
+     */
+    async function checkLargeUpload(sizeBytes) {
+        const out = { ok: false, reason: "", mbps: null, fast: false, serverMs: null, estSecs: null };
+        try {
+            if (sizeBytes > FILE_MAX_LIMIT) {
+                out.reason = "It is " + fmtBytes(sizeBytes) + "; nothing over 10 MB can be uploaded.";
+                return out;
+            }
+
+            // 1. Device
+            if (!isDesktopDevice()) {
+                out.reason = "You are on a phone or tablet. Files over 4 MB can only be uploaded from a laptop or desktop.";
+                return out;
+            }
+            const info = connectionInfo();
+            if (!info.online) {
+                out.reason = "This computer has no internet connection right now.";
+                return out;
+            }
+            if (info.saveData) {
+                out.reason = "Data Saver is switched on in this browser, which slows uploads down. Turn it off, then choose the file again.";
+                return out;
+            }
+            if (info.effectiveType && info.effectiveType !== "4g") {
+                out.reason = "This computer is on " + connectionLabel(info) + ", which is too slow for a file this size.";
+                return out;
+            }
+
+            // 2. Server: how quickly does it answer right now? The first call
+            // can include a cold start, so a slow first answer gets one more
+            // try before the server is called busy.
+            let serverMs = null;
+            for (let i = 0; i < 2; i++) {
+                try {
+                    const ms = await timedCheckCall(0);
+                    serverMs = serverMs === null ? ms : Math.min(serverMs, ms);
+                    if (serverMs <= LARGE_SERVER_SLOW_MS) break;
+                } catch (e) { /* one more try */ }
+            }
+            if (serverMs === null) {
+                out.reason = "The server could not be reached just now.";
+                return out;
+            }
+            out.serverMs = Math.round(serverMs);
+            if (serverMs > LARGE_SERVER_SLOW_MS) {
+                out.reason = "The server is busy right now — it took " + (serverMs / 1000).toFixed(1) +
+                    " seconds to answer a simple check (normally about 3).";
+                return out;
+            }
+
+            // 3. Upload speed
+            let probeMs;
+            try {
+                probeMs = await timedCheckCall(LARGE_PROBE_BYTES);
+            } catch (e) {
+                out.reason = (e && e.code === "timeout")
+                    ? "Your upload speed is too slow — a 1.5 MB speed test did not finish in 45 seconds."
+                    : "The internet connection dropped during the speed test.";
+                return out;
+            }
+            // The server's own time varies by a second or two between calls,
+            // so a test that came back about as fast as the plain check simply
+            // means the link is fast.
+            const rawSend = probeMs - serverMs;
+            out.fast = rawSend < 400;
+            const sendMs = Math.max(rawSend, 400);
+            const bytesPerSec = LARGE_PROBE_BYTES / (sendMs / 1000);
+            out.mbps = Math.round(bytesPerSec * 8 / 1e5) / 10;
+            const wireBytes = sizeBytes * 4 / 3;                              // base64 on the wire
+            const saveSecs = serverMs / 1000 + 2 * sizeBytes / (1024 * 1024); // measured: ~2 s per MB into Drive
+            out.estSecs = Math.round(wireBytes / bytesPerSec + saveSecs);
+            if (out.mbps < LARGE_MIN_MBPS || out.estSecs > LARGE_MAX_EST_SECS) {
+                out.reason = "Your upload speed is about " + out.mbps + " Mbps, so this " + fmtBytes(sizeBytes) +
+                    " file would need about " + out.estSecs + " seconds — too long to be safe.";
+                return out;
+            }
+            out.ok = true;
+            return out;
+        } catch (e) {
+            out.ok = false;
+            out.reason = "The check could not be completed (" + ((e && e.message) || "unknown error") + ").";
+            return out;
+        }
+    }
+
+    function setUploadBtnChecking(on) {
+        const b = document.getElementById("grUploadBtn");
+        if (!b) return;
+        if (on) {
+            if (b.dataset.idleHtml == null) b.dataset.idleHtml = b.innerHTML;
+            b.disabled = true;
+            b.setAttribute("aria-busy", "true");
+            b.textContent = "Checking file…";
+        } else if (b.dataset.idleHtml != null) {
+            b.innerHTML = b.dataset.idleHtml;
+            delete b.dataset.idleHtml;
+            b.disabled = false;
+            b.removeAttribute("aria-busy");
+        }
+    }
+
+    /**
+     * Runs the over-4 MB check for the picked file and applies the verdict
+     * to the form: either it is cleared for upload, or it is taken off the
+     * form with the reason. A newer pick (or a reset) makes it stale, and
+     * a stale result is ignored.
+     */
+    function startLargeCheck(entry, onDone) {
+        const seq = ++largeCheckSeq;
+        entry.largeStatus = "checking";
+        setUploadBtnChecking(true);
+
+        const hintEl = document.getElementById("grUpFileHint");
+        const setHint = (cls, txt) => {
+            if (!hintEl) return;
+            hintEl.className = "gr-file-hint gr-file-hint--" + cls;
+            hintEl.textContent = txt;
+        };
+        setHint("warn", "This file is " + fmtBytes(entry.file.size) + " — over 4 MB. Checking this device, your internet speed and the server before allowing it (takes about 10 seconds)…");
+
+        checkLargeUpload(entry.file.size).then(res => {
+            if (seq !== largeCheckSeq || pickedFile !== entry) return;   // superseded
+            setUploadBtnChecking(false);
+            entry.largeCheck = res;
+            entry.largeCheckedAt = Date.now();
+
+            if (res.ok) {
+                entry.largeStatus = "ok";
+                setHint("ok", "Checks passed: laptop/desktop · upload speed " +
+                    (res.fast ? "good" : "about " + res.mbps + " Mbps") +
+                    " · server answered in " + (res.serverMs / 1000).toFixed(1) + " s. This " +
+                    fmtBytes(entry.file.size) + " file can be uploaded — it should take about " +
+                    Math.max(20, res.estSecs) + " seconds. Keep this page open until it finishes.");
+                if (onDone) onDone(true);
+                return;
+            }
+
+            entry.largeStatus = "refused";
+            pickedFile = null;
+            const fileInput = document.getElementById("grUpFile");
+            const fileNameEl = document.getElementById("grUpFileName");
+            if (fileInput) fileInput.value = "";
+            if (fileNameEl) fileNameEl.textContent = "No file chosen";
+            setHint("err", LARGE_FILE_MSG + " Reason: " + res.reason);
+            appAlert({
+                title: "File is more than 4 MB",
+                type: "warning",
+                message: LARGE_FILE_MSG + "\n\nWhy it was stopped: " + res.reason +
+                    "\n\nNothing has been uploaded, so nothing is lost. You can also re-scan the document in Document or Black & White mode — that usually brings it under 4 MB, and then it uploads from any device."
+            });
+            if (onDone) onDone(false);
+        });
     }
 
     /* ====================================================
@@ -797,7 +1011,10 @@
         show("grBusyBar", true);
         show("grBusyWarn", true);
 
-        if (isLarge) {
+        if (sizeBytes > FILE_HARD_LIMIT) {
+            set("grBusyTitle", "Large file — uploading…");
+            set("grBusyMsg", "This file is over 4 MB, so it can take a minute or two. Keep this page open and do not let the laptop sleep until it finishes.");
+        } else if (isLarge) {
             set("grBusyTitle", "Large file — uploading…");
             set("grBusyMsg", "This file is over 2 MB, so it will take longer on a mobile network. Please wait until it finishes — do not close this page.");
         } else {
@@ -949,6 +1166,9 @@
     // The file chosen in the upload form, with its bytes already read.
     // { file, base64, error, promise } — see the change handler in wireUploadForm().
     let pickedFile = null;
+    // Bumped on every new pick / reset so a slow over-4 MB check that
+    // finishes late cannot act on a file that is no longer chosen.
+    let largeCheckSeq = 0;
 
     /* ----------------------------------------------------------
        SPEED
@@ -1227,21 +1447,31 @@
                     hintEl.className = "gr-file-hint gr-file-hint--" + cls;
                     hintEl.textContent = txt;
                 };
-                if (f && f.size > FILE_HARD_LIMIT) {
+                // Any check still running belongs to the previous file.
+                largeCheckSeq++;
+                setUploadBtnChecking(false);
+
+                if (f && f.size > FILE_MAX_LIMIT) {
                     fileInput.value = "";
                     fileNameEl.textContent = "No file chosen";
                     pickedFile = null;
-                    setHint("err", "This PDF is " + fmtBytes(f.size) + " — too large to upload (limit 4 MB). Please re-scan it in Document or Black & White mode, which usually makes it much smaller, then choose it again.");
+                    setHint("err", "This PDF is " + fmtBytes(f.size) + " — too large to upload (the limit is 10 MB, and over 4 MB only from a laptop). Please re-scan it in Document or Black & White mode, which usually makes it much smaller, then choose it again.");
                     appAlert({
                         title: "File is too large",
                         type: "error",
-                        message: "\"" + f.name + "\" is " + fmtBytes(f.size) + ". The maximum is 4 MB.\n\nOn a mobile network a file this big will not finish uploading, so it would be lost. Please re-scan the document in Document or Black & White mode (not Colour/Photo) and choose it again — that usually brings it under 1 MB."
+                        message: "\"" + f.name + "\" is " + fmtBytes(f.size) + ". Nothing over 10 MB can be uploaded.\n\nPlease re-scan the document in Document or Black & White mode (not Colour/Photo) and choose it again — that usually brings it under 1 MB."
                     });
                     return;
                 }
+                // Over 4 MB: allowed only after the device / server / speed
+                // check passes. It starts below, once the bytes are being read.
+                const isLargeFile = !!(f && f.size > FILE_HARD_LIMIT);
+
                 // Beyond size: can this connection actually carry it?
                 const pre = f ? assessUpload(f.size) : null;
-                if (pre && pre.verdict === "impossible") {
+                if (isLargeFile) {
+                    // The hint is set by startLargeCheck().
+                } else if (pre && pre.verdict === "impossible") {
                     setHint("err", pre.reason === "offline"
                         ? "You have no internet connection right now, so this cannot be uploaded. Connect first, then try again."
                         : "Upload is not possible on " + connectionLabel(pre.info) + ": a " + fmtBytes(f.size) +
@@ -1253,7 +1483,7 @@
                 } else if (f) {
                     setHint("info", "Good size (" + fmtBytes(f.size) + ").");
                 } else {
-                    setHint("info", "PDF up to 4 MB. Under 2 MB uploads fastest — scan in Document or Black & White mode to keep it small.");
+                    setHint("info", "PDF up to 4 MB (up to 10 MB from a laptop with good internet). Under 2 MB uploads fastest — scan in Document or Black & White mode to keep it small.");
                 }
 
                 // A picked file is only a REFERENCE to something on disk. If the
@@ -1275,6 +1505,7 @@
                         entry.error = (err && err.message) || "Could not read the selected file";
                         return null;   // handled at upload time; never an unhandled rejection
                     });
+                if (isLargeFile) startLargeCheck(entry);
             });
         }
 
@@ -1413,10 +1644,32 @@
         if (!title) errors.push("Enter a title.");
         if (!docDate) errors.push("Enter the date of the GR / Circular.");
         if (!file) errors.push("Choose a file to upload.");
-        // Safety net: the pick-time check above is the real gate, but never
-        // let an oversized file through even if the input was set some other way.
-        if (file && file.size > FILE_HARD_LIMIT) {
-            errors.push("The file is " + fmtBytes(file.size) + " — the maximum is 4 MB. Please re-scan it smaller.");
+        // Safety net: the pick-time check is the real gate, but never let an
+        // oversized file through even if the input was set some other way.
+        if (file && file.size > FILE_MAX_LIMIT) {
+            errors.push("The file is " + fmtBytes(file.size) + " — the maximum is 10 MB. Please re-scan it smaller.");
+        } else if (file && file.size > FILE_HARD_LIMIT) {
+            // Over 4 MB: only a file that passed the device / server / speed check.
+            const pf = (pickedFile && pickedFile.file === file) ? pickedFile : null;
+            if (pf && pf.largeStatus === "checking") {
+                appAlert({
+                    title: "Still checking the file",
+                    type: "info",
+                    message: "This file is over 4 MB, so the device, internet speed and server are being checked first. It takes about 10 seconds — press Upload again once the check under the file box says it passed."
+                });
+                return;
+            }
+            if (pf && pf.largeStatus === "ok" && Date.now() - (pf.largeCheckedAt || 0) > LARGE_CHECK_FRESH_MS) {
+                // Passed, but long ago — the connection may have changed since.
+                appAlert({
+                    title: "Re-checking the connection",
+                    type: "info",
+                    message: "The speed check for this large file was done more than 10 minutes ago, so it is being run again. Press Upload once it passes."
+                });
+                startLargeCheck(pf);
+                return;
+            }
+            if (!pf || pf.largeStatus !== "ok") errors.push(LARGE_FILE_MSG);
         }
 
         if (errors.length) {
@@ -1559,7 +1812,7 @@
                     fileBase64,
                     fileName: p.file.name,
                     mimeType: p.file.type || "application/octet-stream"
-                }, { timeoutMs: UPLOAD_TIMEOUT_MS });
+                }, { timeoutMs: uploadTimeoutFor(p.file.size || 0) });
 
                 if (data.version) dataVersion = String(data.version);
 
@@ -1622,7 +1875,15 @@
         const reason = (lastErr && lastErr.message) || "Unknown error.";
 
         grBusyNote("Checking with the server whether it saved…");
-        const v = await verifyUploadSaved(p.meta.clientUploadId);
+        let v = await verifyUploadSaved(p.meta.clientUploadId);
+        // After a timeout the server may still be finishing the write — a big
+        // file takes 20-30 s to land in Drive — so 'not there yet' is checked
+        // once more before anyone is told it did not save.
+        if (lastErr && lastErr.code === "timeout" && v.known && !v.exists) {
+            grBusyNote("Not on the server yet — checking once more in 20 seconds…");
+            await new Promise(r => setTimeout(r, 20000));
+            v = await verifyUploadSaved(p.meta.clientUploadId);
+        }
 
         if (v.known && v.exists && v.record) {
             // It did save after all.
@@ -1687,12 +1948,14 @@
         // The in-flight upload keeps its own reference to the old entry,
         // so dropping this one never disturbs a pending send.
         pickedFile = null;
+        largeCheckSeq++;                 // any running over-4 MB check is now stale
+        setUploadBtnChecking(false);
         const fn = document.getElementById("grUpFileName");
         if (fn) fn.textContent = "No file chosen";
         const fh = document.getElementById("grUpFileHint");
         if (fh) {
             fh.className = "gr-file-hint gr-file-hint--info";
-            fh.textContent = "PDF up to 4 MB. Under 2 MB uploads fastest — scan in Document or Black & White mode to keep it small.";
+            fh.textContent = "PDF up to 4 MB (up to 10 MB from a laptop with good internet). Under 2 MB uploads fastest — scan in Document or Black & White mode to keep it small.";
         }
     }
 

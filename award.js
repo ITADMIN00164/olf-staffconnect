@@ -221,7 +221,7 @@ window.AWARD_CONFIG = {
       case "on_hold":      return "Head Office, who are waiting on stock";
       case "dispatched":
         var name = String(row.requester_name || "").trim();
-        return (name || "the requester") + ", to confirm it arrived";
+        return (name || "the requester") + " or their manager, to confirm it arrived";
 
       // Settled. Nobody is waiting on anything.
       default: return "";
@@ -514,16 +514,31 @@ window.AWARD_CONFIG = {
     return !!myName && myName === theirName;
   }
 
-  // Whoever raised it, and nobody else: they are the only one who can see
-  // it arrive.
+  /* Whoever raised it, or anyone above them in the reporting line (their manager,
+     that manager's manager, and so on), may say it arrived or that it did not.
+     The chain is read from the Reporting manager column in Employees. */
+  function isAboveRequester(row) {
+    var me = myEmail();
+    var cur = String((row && row.requester_email) || "").trim().toLowerCase();
+    if (!me || !cur) return false;
+    var seen = {};
+    for (var i = 0; i < 15 && cur && !seen[cur]; i++) {
+      seen[cur] = true;
+      cur = managerByEmail[cur] || "";
+      if (cur === me) return true;
+    }
+    return false;
+  }
+  function canActOnArrival(row) { return isMine(row) || isAboveRequester(row); }
+
   function canConfirmReceipt(row) {
-    return stageOf(row) === "dispatched" && isMine(row);
+    return stageOf(row) === "dispatched" && canActOnArrival(row);
   }
 
   // Dispatched and nothing came; otherwise a lost parcel leaves the row
   // open for ever.
   function canReportIssue(row) {
-    return stageOf(row) === "dispatched" && isMine(row);
+    return stageOf(row) === "dispatched" && canActOnArrival(row);
   }
 
   /* Who may verify a requisition: the requester's Reporting Manager, as written
