@@ -539,7 +539,10 @@ onAuthStateChanged(auth, async (user) => {
         maybeShowNewsPopup();          // once-per-session announcement nudge
         refreshNewsBell();             // live announcements count on the bell
 
-        await navigate("home");
+        // Back to the page that was open before a reload (or the one in a shared link); Home otherwise.
+        const startPage = pageFromAddress();
+        await navigate(startPage);
+        if (startPage !== "home" && currentPage !== startPage) await navigate("home");   // that page is switched off for this person
     } else {
         currentRole = "User";
         stopWatchingPageAccess();
@@ -609,6 +612,7 @@ async function login() {
 async function logout() {
     try {
         forgetSignIn();
+        forgetPage();                  // the next person to sign in starts from Home
         await signOut(auth);
     } catch (err) {
         console.error(err);
@@ -2236,6 +2240,31 @@ async function setAwardTabLocked(key, locked) {
 // Retired page names still lead somewhere sensible (old links, bookmarks).
 const PAGE_ALIASES = { "expense-report": "er-dashboards", "data-dashboards": "er-dashboards" };
 
+/* ------------------------------------
+   REMEMBER THE PAGE ACROSS A RELOAD
+   The page that is open is kept in the address (#award-management), so a
+   reload - or a link sent to a colleague - comes back to that page instead
+   of going to Home. Only pages in the menu are accepted; anything else
+   (an old or mistyped address) simply means Home.
+------------------------------------ */
+function pageFromAddress() {
+    let raw = "";
+    try { raw = decodeURIComponent((location.hash || "").replace(/^#\/?/, "")).trim(); } catch (e) { raw = ""; }
+    const page = PAGE_ALIASES[raw] || raw;
+    if (!page || page === "home") return "home";
+    const inMenu = [...document.querySelectorAll("#appSidebar .nav-item")].some(el => el.dataset.page === page);
+    return inMenu ? page : "home";
+}
+function rememberPage(page) {
+    try {
+        const next = "#" + page;
+        if (location.hash !== next) history.replaceState(null, "", location.pathname + location.search + next);
+    } catch (e) { /* the address cannot be changed here: nothing is remembered and Home stays the start */ }
+}
+function forgetPage() {
+    try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
+}
+
 /* The menu's selected card is one piece that glides to the page you open,
    rather than jumping. It follows the menu as it opens and closes, and hides
    if the open page isn't in the menu for this person. */
@@ -2431,6 +2460,7 @@ window.navigate = async function (page) {
         }
     }
     currentPage = page;
+    rememberPage(page);
     if (window.olfTopbarShow) window.olfTopbarShow();
 
     // Google Analytics: one page_view per Staff Connect page opened

@@ -839,6 +839,7 @@ function showPage(id) {
   document.querySelectorAll('.nav-tab')[tabMap[id]]?.classList.add('active');
   renderPage(id);
   hpEnter();
+  try { sessionStorage.setItem('hp_tab', id); } catch (e) {}      // a reload comes back to this tab
 }
 
 function renderPage(id) {
@@ -3850,7 +3851,10 @@ function afterLoadRender() {
   renderUserBadge();
   applyFilterDefaults();
   renderSidebar();
-  renderPage(getCurrentPageId());
+  // a reload comes back to the tab that was open (the Settings tab only for admins)
+  var _last = ''; try { _last = sessionStorage.getItem('hp_tab') || ''; } catch (e) {}
+  if (_last && _last !== getCurrentPageId() && document.getElementById('page-' + _last) && !(_last === 'settings' && !canAccessSettings())) showPage(_last);
+  else renderPage(getCurrentPageId());
   tfInit();
   if (!window.__hpFirstEnter) { window.__hpFirstEnter = 1; setTimeout(function () { try { hpEnter(); } catch (e) {} }, 60); }
   try { setTimeout(hpGlide, 200); } catch (e) {}
