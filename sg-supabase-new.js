@@ -42,6 +42,20 @@
   }
   function sgThrow(error) { if (error) throw new Error(error.message || String(error)); }
 
+  // The new columns (hp_goals.target, hp_review_items.quality) come from sql/ho-plan-new-measures.sql.
+  // Until that has been run they are neither read nor written, so everything else keeps working.
+  var FEATURES = { measures: false, sla: false };   // sla: hp_review_items.sla, from sql/ho-plan-new-sla.sql
+  function sgProbeMeasures() {
+    return Promise.all([
+      sb.from('hp_goals').select('target').limit(1),
+      sb.from('hp_review_items').select('quality').limit(1)
+    ]).then(function (r) { return !r[0].error && !r[1].error; }, function () { return false; });
+  }
+
+  function sgProbeSla() {
+    return sb.from('hp_review_items').select('sla').limit(1).then(function (r) { return !r.error; }, function () { return false; });
+  }
+
   var LIST_TABLE = { dept: 'hp_depts', goalName: 'hp_goal_names', category: 'hp_categories' };
 
   // ================= READ: getAll =================
@@ -78,8 +92,12 @@
       sgSelectAll('hp_goals', 'id'),
       sgSelectAll('hp_tasks', 'id'),
       sgSelectAll('hp_reviews', 'id'),
-      sgSelectAll('hp_review_items', 'pk')
+      sgSelectAll('hp_review_items', 'pk'),
+      sgProbeMeasures(),
+      sgProbeSla()
     ]).then(function (res) {
+      FEATURES.measures = !!res[8];
+      FEATURES.sla = !!res[9];
       var depts = res[0] || [], goalNames = res[1] || [], cats = res[2] || [];
       var admins = res[3] || [];
       var goals = res[4] || [], tasks = res[5] || [];
@@ -93,12 +111,15 @@
           description: it.description || '', cat: it.cat, particulars: it.particulars,
           maxScore: sgNum0(it.max_score), target: it.target, actual: it.actual,
           remark: it.remark,
+          quality: it.quality || '',
+          sla: it.sla || '',
           memberScore: (it.member_score == null ? null : Number(it.member_score)),
           mgrScore: (it.mgr_score == null ? null : Number(it.mgr_score))
         });
       });
 
       return {
+        features: { measures: FEATURES.measures, sla: FEATURES.sla },
         settings: {
           depts: depts.map(function (r) { return r.name; }).filter(String),
           goalNames: goalNames.map(function (r) { return r.name; }).filter(String),
@@ -113,6 +134,7 @@
           return { id: String(g.id || ''), year: g.year || '', dept: g.dept || '', member: g.member || '',
                    goal: g.goal || '', weightage: sgNum0(g.weightage), description: g.description || '',
                    cat: g.cat || '', particulars: g.particulars || '', maxScore: sgNum0(g.max_score),
+                   target: (g.target == null || g.target === '') ? '' : Number(g.target),
                    // Success Measures (SMART Goal level). Left undefined when the column
                    // does not exist yet, so saves keep working before the migration.
                    successMeasures: (g.success_measures == null ? undefined : g.success_measures) };
@@ -170,6 +192,8 @@
                 max_score: (g.maxScore === '' || g.maxScore == null) ? 0 : Number(g.maxScore) };
     // Only send success_measures when the goal carries it (needs the goals.success_measures column).
     if (g.successMeasures !== undefined) row.success_measures = g.successMeasures || '';
+    // The target needs the hp_goals.target column (sql/ho-plan-new-measures.sql).
+    if (FEATURES.measures) row.target = (g.target === '' || g.target == null || isNaN(Number(g.target))) ? null : Number(g.target);
     // mirror GAS side-effect: register new goal name + category (idempotent)
     return Promise.all([
       g.goal ? ensureListValue('hp_goal_names', g.goal) : null,
@@ -214,12 +238,15 @@
       // Header-only save (r.items == null) leaves existing scored items intact.
       if (r.items == null) return { review: r };
       var rows = (r.items || []).map(function (it) {
-        return { review_id: r.id, goal_item_id: it.goalItemId || '', goal: it.goal || '',
+        var row = { review_id: r.id, goal_item_id: it.goalItemId || '', goal: it.goal || '',
                  weightage: sgNum0(it.weightage), description: it.description || '', cat: it.cat || '',
                  particulars: it.particulars || '',
                  max_score: (it.maxScore == null || it.maxScore === '') ? 0 : Number(it.maxScore),
                  target: it.target || '', actual: it.actual || '', remark: it.remark || '',
                  member_score: sgScoreOrNull(it.memberScore), mgr_score: sgScoreOrNull(it.mgrScore) };
+        if (FEATURES.measures) row.quality = (it.quality === 'A' || it.quality === 'B' || it.quality === 'C' || it.quality === 'D') ? it.quality : null;
+        if (FEATURES.sla) row.sla = (it.sla === 'Yes' || it.sla === 'No') ? it.sla : null;
+        return row;
       });
       return sb.from('hp_review_items').delete().eq('review_id', r.id).then(function (d) {
         sgThrow(d.error);
@@ -273,5 +300,5 @@
     catch (e) { return Promise.reject(e); }
   }
 
-  window.SG_SUPA = { call: sgCall, _client: sb };
+  window.SG_SUPA = { call: sgCall, _client: sb, features: FEATURES };
 })();

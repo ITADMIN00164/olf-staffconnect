@@ -241,8 +241,6 @@ function isBelowMe(memberName, dept) {
   }
   return false;
 }
-function isManagerOf(memberName, dept) { return isBelowMe(memberName, dept); }
-function isAboveInChain(memberName, dept) { return isBelowMe(memberName, dept); }
 // the people below the signed-in person (same department)
 function myReportees() {
   return ((DB.settings && DB.settings.members) || []).filter(function (m) { return isBelowMe(m.name, m.dept); });
@@ -262,10 +260,8 @@ function applyRoleFilter(items, type) {
 }
 
 function canAccessSettings() { return currentUser.role === ROLES.ADMIN; }
-function canAccessReviews()  { return true; }
 // SMART Goals (add / edit / delete) and their Success Measures: own goals, or goals of people below me.
 function canEditGoal(g) { return !!g && canControl(g.member, g.dept); }
-function canEditSuccessMeasures(g) { return !!g && canControl(g.member, g.dept); }
 // Monthly plan tasks: own tasks, or tasks of people below me.
 function canEditTask(task) { return !!task && canControl(task.member, task.dept); }
 // Review: the member score is the person's own; the manager score is for people above them.
@@ -400,29 +396,73 @@ function statusBadge(s) {
   const map = {Planned:'plan', Completed:'done','In Process':'ip', Pending:'pend','On Hold':'hold', Cancelled:'cancel'};
   return `<span class="badge badge-${map[s]||'hold'}">${s||'—'}</span>`;
 }
-function planBadge(p) { return `<span class="badge badge-${p==='Yes'?'yes':'no'}">${p}</span>`; }
 function goalColor(g) {
   const map = {'Program Implementation':'gp-prog','Support and Help':'gp-supp','Roadmap Development':'gp-road','Team Monitoring':'gp-team'};
   return map[g] || 'gp-def';
 }
-function roleBadge(role) {
-  const map = {member:['Member','badge-role-member'], dept_head:['Dept Head','badge-role-depthead'], admin:['Admin','badge-role-admin']};
-  const [label,cls] = map[role]||map.member;
-  return `<span class="badge ${cls}">${label}</span>`;
-}
 function pctColor(p) { return p>=80?'#3F6B2A':p>=50?'#C07C0A':'#C0392B'; }
+// ── How an activity is scored ─────────────────────────────────────────────────
+//   points = max score x quantity x quality
+//   quantity = actual / target, never more than 1 (no target: quantity counts as 1)
+//   quality  = the manager's letter: A = 1, B = 0.6, C = 0.2, D = 0
+// A goal's result is its points / its max, and its weightage turns that into goal points.
+// A review marked the old way (a typed manager score, no letter) keeps those marks.
+var QUALITY = { A: 1, B: 0.6, C: 0.2, D: 0 };
+var QUALITY_WORDS = { A: 'Excellent. Fully met, no problems.', B: 'Good. Met, with small problems.', C: 'Weak. Only partly met, or several problems.', D: 'Not met.' };
+var HAS_MEASURES = true;
+var HAS_SLA = true;           // false until sql/ho-plan-new-sla.sql has been run      // false until sql/ho-plan-new-measures.sql has been run (the database tells us on load)
+function sgR1(v) { return Math.round(v * 10) / 10; }
+// A plain number from a saved value, or null. Text such as "5 tasks" (old reviews) is not a number here.
+function sgPure(v) {
+  if (v === '' || v == null) return null;
+  var t = String(v).trim();
+  return /^\d+(\.\d+)?$/.test(t) ? parseFloat(t) : null;
+}
+function sgQty(target, actual) {
+  if (!(target > 0)) return 1;
+  return Math.min((actual == null ? 0 : actual) / target, 1);
+}
+// The target a review line is measured against: the one it was rated against, otherwise the goal's current one.
+function rvTargetOf(i) {
+  var snap = sgPure(i.target);
+  if (i.quality && snap != null) return snap;
+  var g = DB.goals.find(function (x) { return x.id === i.goalItemId; });
+  if (g && sgPure(g.target) != null) return sgPure(g.target);
+  return snap;
+}
+// Marks earned by one review line, or null while it has not been rated.
+function sgItemPoints(i) {
+  var max = parseFloat(i.maxScore) || 0;
+  if (i.quality && QUALITY[i.quality] != null) return max * sgQty(rvTargetOf(i), sgPure(i.actual)) * QUALITY[i.quality];
+  if (sgScoreEntered(i.mgrScore)) return parseFloat(i.mgrScore) || 0;
+  return null;
+}
+// The whole review: points per goal, goal points, and the total.
+function sgReviewMath(items) {
+  var rows = [], exact = 0, wTotal = 0, rated = false;
+  groupByGoal(items || []).forEach(function (grp) {
+    var gMax = 0, gPts = 0, gMem = 0;
+    grp.rows.forEach(function (x) {
+      gMax += parseFloat(x.maxScore) || 0;
+      gMem += parseFloat(x.memberScore) || 0;
+      var p = sgItemPoints(x); if (p != null) { gPts += p; rated = true; }
+    });
+    var w = parseFloat(grp.weightage) || 0, share = gMax > 0 ? gPts / gMax : 0;
+    exact += share * w; wTotal += w;
+    rows.push({ grp: grp, gMax: gMax, gPts: gPts, gMem: gMem, w: w, share: share, perf: share * w });
+  });
+  return { rows: rows, exact: exact, total: Math.round(exact), wTotal: wTotal, rated: rated };
+}
 function scoreClass(sc,mx) { const r=mx>0?sc/mx:0; return r>=.8?'score-hi':r>=.5?'score-mid':'score-lo'; }
 
 // ═══════════════════ PHASE 0 — shared correctness helpers ═══════════════════
 // Academic-year month order (June → May). MONTHS stays calendar-order.
 const AY_MONTHS = ['June','July','August','September','October','November','December','January','February','March','April','May'];
-function ayMonthPos(m){ var i = AY_MONTHS.indexOf(m); return i < 0 ? -1 : i; }
 function ayPrevMonth(m){ var i = AY_MONTHS.indexOf(m); return i > 0 ? AY_MONTHS[i-1] : null; } // June has no previous within the AY
 
 // A score is "entered" only if it's a real value (null/''/NaN = not entered).
 // Post-migration, an untouched score is NULL and a manager-entered 0 counts.
 function sgScoreEntered(v){ return v !== null && v !== undefined && v !== '' && !(typeof v === 'number' && isNaN(v)); }
-function sgScoreNum(v){ return sgScoreEntered(v) ? Number(v) : 0; }               // for arithmetic (unscored → 0)
 function sgReadScore(raw){ var t = (raw == null ? '' : String(raw)).trim(); if (t === '') return null; var n = Number(t); return isNaN(n) ? null : n; } // blank → null, else number (incl 0)
 
 // Dates: compare in IST, whole days only. Handles ISO (…Z), 'YYYY-MM-DD' and
@@ -433,21 +473,11 @@ function sgDaysLate(tgt, comp){ var a=sgIstYMD(tgt), b=sgIstYMD(comp); if(!a||!b
 function isTaskOverdue(t){ if(!t||!t.tgtDate) return false; var st=String(t.status||''); if(st==='Completed'||st==='Cancelled') return false; var tg=sgIstYMD(t.tgtDate); if(!tg) return false; var td=sgIstTodayYMD(); return Date.UTC(tg[0],tg[1],tg[2]) < Date.UTC(td[0],td[1],td[2]); }
 
 // Single source of truth for a review's weighted performance + status.
-// Per goal: (sum ManagerScore ÷ sum MaxScore) × Weightage, rounded, then summed
-// — identical to the Reviews-tab card, so dashboard numbers always match.
+// The same maths as the Reviews tab (sgReviewMath), so the dashboard numbers always match.
 function computeReviewPerformance(review){
-  var items = (review && review.items) || [];
-  var scored = items.some(function(i){ return sgScoreEntered(i.mgrScore); });
-  var memEntered = items.some(function(i){ return sgScoreEntered(i.memberScore); });
-  var status = scored ? 'scored' : (memEntered ? 'awaiting' : 'draft');
-  var perf = 0;
-  groupByGoal(items).forEach(function(grp){
-    var gMax = grp.rows.reduce(function(a,x){ return a + (parseFloat(x.maxScore)||0); }, 0);
-    var gMgr = grp.rows.reduce(function(a,x){ return a + sgScoreNum(x.mgrScore); }, 0);
-    var w = parseFloat(grp.weightage)||0;
-    perf += Math.round((gMax>0 ? gMgr/gMax : 0) * w);
-  });
-  return { performance: perf, status: status };
+  var items = (review && review.items) || [], m = sgReviewMath(items);
+  var filled = items.some(function(i){ return sgScoreEntered(i.memberScore) || sgPure(i.actual) != null; });
+  return { performance: m.total, status: m.rated ? 'scored' : (filled ? 'awaiting' : 'draft') };
 }
 
 // Plan-side rollup helpers (used by Plan Overview + Member Effectiveness later).
@@ -458,17 +488,6 @@ function computeHoursVariance(tasks){
 function computeItemsCompletion(tasks){
   var pl=0, ac=0; (tasks||[]).forEach(function(t){ var p=parseFloat(t.plannedItems); if(!isNaN(p)) pl+=p; var a=parseFloat(t.actualItems); if(!isNaN(a)) ac+=a; });
   return { plannedTotal: pl, actualTotal: ac, ratioPct: pl>0 ? Math.round(ac/pl*100) : null };
-}
-function computeMgrQuality(tasks){
-  var pts={A:3,B:2,C:1}, graded=0, sum=0, completed=0;
-  (tasks||[]).forEach(function(t){
-    if (String(t.status)==='Completed') completed++;
-    var g=String(t.managerGrade||'').trim().toUpperCase();
-    if (pts[g]) { graded++; sum+=pts[g]; }
-  });
-  return { gradedCount: graded, completedCount: completed,
-           coveragePct: completed>0 ? Math.round(graded/completed*100) : null,
-           qualityPct: graded>0 ? Math.round(sum/(graded*3)*100) : null };
 }
 // ═════════════════════════════════════════════════════════════════════════
 // Render the Sheet B link callout as "🔗 Sheet B Link - Click Here". "Click Here" is the link when the
@@ -614,7 +633,7 @@ function scopedMembers(dept) {
 // The plan is view-open — EVERY role (members included) can pick any member of
 // the selected department and view their plan. A member viewing a teammate sees
 // read-only rows; viewing their own rows, they're editable. That edit gate is
-// enforced per-row by canEditTask() in planCellHtml, not by hiding names here.
+// enforced per task by canEditTask(), not by hiding names here.
 function refreshMpDeptScopedDropdowns() {
   const deptEl = document.getElementById('mp-dept'); if (!deptEl) return;
   const dept = deptEl.value || '';
@@ -698,14 +717,15 @@ function populateTaskGoalDropdown() {
   const el = document.getElementById('tf-goal');
   const cur = el.value;
   if (!dept || !member) {
-    el.innerHTML = `<option value="">Select Department & Member first…</option>`;
+    el.innerHTML = `<option value="">Choose a person first</option>`;
     populateCatDropdown();
     return;
   }
-  const goals = DB.goals.filter(g => g.dept===dept && g.member===member);
+  const yr = document.getElementById('tf-year').value;
+  const goals = DB.goals.filter(g => g.dept===dept && g.member===member && (!yr || g.year===yr));
   const names = [...new Set(goals.map(g=>g.goal))];
   if (!names.length) {
-    el.innerHTML = `<option value="">No SMART Goals found for this member</option>`;
+    el.innerHTML = `<option value="">No goals yet. Add them in SMART Goals first</option>`;
     populateCatDropdown();
     return;
   }
@@ -720,16 +740,19 @@ function populateCatDropdown() {
   const goal = document.getElementById('tf-goal').value;
   const el = document.getElementById('tf-cat');
   if (!dept || !member || !goal) {
-    el.innerHTML = `<option value="">Select SMART Goal first…</option>`;
+    el.innerHTML = `<option value="">Choose a goal first</option>`;
     return;
   }
-  const goals = DB.goals.filter(g => g.dept===dept && g.member===member && g.goal===goal);
+  const yr = document.getElementById('tf-year').value;
+  const goals = DB.goals.filter(g => g.dept===dept && g.member===member && g.goal===goal && (!yr || g.year===yr));
   const cats = [...new Set(goals.map(g=>g.cat))];
   if (!cats.length) {
     el.innerHTML = `<option value="">No activities found</option>`;
     return;
   }
+  const keep = el.value;
   el.innerHTML = `<option value="">Select…</option>` + cats.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('');
+  if (keep && cats.indexOf(keep) > -1) el.value = keep;
 }
 
 // ── GLOBAL DEPT CHANGE ──
@@ -836,225 +859,36 @@ function deptsInScope(deptFilter) {
   return depts;
 }
 
-function svgDonut(segments, size, thickness) {
-  size = size || 120; thickness = thickness || 16;
-  const total = segments.reduce((a,s)=>a+(s.value||0),0);
-  const r = (size - thickness) / 2;
-  const c = size/2;
-  const circumference = 2*Math.PI*r;
-  let offset = 0;
-  let circles = '';
-  if (total <= 0) {
-    circles = `<circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="var(--border)" stroke-width="${thickness}"/>`;
-  } else {
-    segments.forEach(s => {
-      if (!s.value) return;
-      const frac = s.value/total;
-      const dash = frac*circumference;
-      circles += `<circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="${s.color}" stroke-width="${thickness}" stroke-dasharray="${dash.toFixed(2)} ${(circumference-dash).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 ${c} ${c})"/>`;
-      offset += dash;
-    });
-  }
-  return `<svg viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" style="flex-shrink:0">${circles}<text x="${c}" y="${c}" text-anchor="middle" dominant-baseline="central" font-size="18" font-weight="800" fill="var(--text)">${total}</text></svg>`;
-}
 
-function donutLegend(segments) {
-  return segments.map(s => `<div style="display:flex;align-items:center;gap:7px;font-size:12px;margin-bottom:6px">
-    <span style="width:10px;height:10px;border-radius:2px;background:${s.color};flex-shrink:0"></span>
-    <span style="flex:1;color:var(--text2)">${esc(s.label)}</span>
-    <span style="font-weight:700">${s.value}</span>
-  </div>`).join('');
-}
 
 // ═══════════════════ PHASE 1 — Review Overview (Dashboard) ═══════════════════
-// Per-goal Manager-Score % for one review (ignores weightage; null if not scored).
+// Per-goal result % for one review (ignores weightage; null if not rated).
 function computeGoalScores(review){
   var items=(review&&review.items)||[];
   return groupByGoal(items).map(function(grp){
-    var scored=grp.rows.some(function(x){return sgScoreEntered(x.mgrScore);});
-    if(!scored) return {goal:grp.goal, scorePct:null};
-    var gMax=grp.rows.reduce(function(a,x){return a+(parseFloat(x.maxScore)||0);},0);
-    var gMgr=grp.rows.reduce(function(a,x){return a+sgScoreNum(x.mgrScore);},0);
-    return {goal:grp.goal, scorePct:(gMax>0?Math.round(gMgr/gMax*100):0)};
+    var any=false, gMax=0, gPts=0;
+    grp.rows.forEach(function(x){ gMax+=parseFloat(x.maxScore)||0; var p=sgItemPoints(x); if(p!=null){ any=true; gPts+=p; } });
+    return any ? {goal:grp.goal, scorePct:(gMax>0?Math.round(gPts/gMax*100):0)} : {goal:grp.goal, scorePct:null};
   });
 }
 function _annReviews(list){ return (list||[]).map(function(r){ var c=computeReviewPerformance(r); return {r:r, perf:c.performance, status:c.status}; }); }
 function _avgScoredPerf(list){ var a=_annReviews(list).filter(function(x){return x.status==='scored';}); return a.length?Math.round(a.reduce(function(s,x){return s+x.perf;},0)/a.length):null; }
-function _perfCell(v){ return v==null?'<span style="color:var(--text3)">—</span>':'<span style="font-weight:700;color:'+pctColor(v)+'">'+v+'%</span>'; }
-function _momCell(cur,prev){ if(cur==null||prev==null) return '—'; var d=cur-prev; return d>=0?'<span style="color:var(--green);font-weight:700">▲ +'+d+'</span>':'<span style="color:var(--red);font-weight:700">▼ '+d+'</span>'; }
 
 function renderReviewOverview(){ dbRenderReview(); }
 
-function _reviewTrend(base){
-  var rows=AY_MONTHS.map(function(m){
-    var sc=_annReviews(base.filter(function(r){return r.month===m;})).filter(function(x){return x.status==='scored';});
-    if(!sc.length) return null;
-    return {m:m, avg:Math.round(sc.reduce(function(s,x){return s+x.perf;},0)/sc.length), n:sc.length};
-  }).filter(Boolean);
-  if(!rows.length) return '<p style="color:var(--text3);font-size:12px;padding:6px 2px">No scored reviews yet for this academic year.</p>';
-  return '<div style="display:flex;flex-direction:column;gap:6px">'+rows.map(function(x){
-    return '<div style="display:flex;align-items:center;gap:10px">'
-      +'<div style="width:80px;font-size:11px;color:var(--text2)">'+x.m+'</div>'
-      +'<div class="bar" style="flex:1;height:14px"><div class="bar-fill" style="width:'+x.avg+'%;background:'+pctColor(x.avg)+'"></div></div>'
-      +'<div style="width:96px;text-align:right;font-size:11px;font-weight:700">'+x.avg+'% <span style="font-weight:400;color:var(--text3)">(n='+x.n+')</span></div>'
-    +'</div>';
-  }).join('')+'</div>';
-}
 
-function _reviewDeptTable(scoped,base,deptFilter,month){
-  var depts=deptsInScope(deptFilter);
-  var head='<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Department</th><th style="text-align:center">Filed</th><th style="text-align:center">Pending</th><th style="text-align:center">Scored</th><th style="text-align:center">Avg Perf %</th><th style="text-align:center">MoM</th></tr></thead><tbody>';
-  if(!depts.length) return head+'<tr><td colspan="6" style="text-align:center;color:var(--text3);padding:16px">No department in scope for your role</td></tr></tbody></table></div>';
-  var pm=month?ayPrevMonth(month):null;
-  var rows=depts.map(function(d){
-    var a=_annReviews(scoped.filter(function(r){return r.dept===d;}));
-    var filed=a.filter(function(x){return x.status!=='draft';}).length;
-    var pend=a.filter(function(x){return x.status==='awaiting';}).length;
-    var sc=a.filter(function(x){return x.status==='scored';});
-    var avg=sc.length?Math.round(sc.reduce(function(s,x){return s+x.perf;},0)/sc.length):null;
-    var momCell='—';
-    if(month&&pm){ var db=base.filter(function(r){return r.dept===d;});
-      momCell=_momCell(_avgScoredPerf(db.filter(function(r){return r.month===month;})), _avgScoredPerf(db.filter(function(r){return r.month===pm;}))); }
-    return '<tr><td style="font-weight:600">'+esc(d)+'</td>'
-      +'<td style="text-align:center">'+filed+'</td>'
-      +'<td style="text-align:center;color:var(--amber)">'+pend+'</td>'
-      +'<td style="text-align:center;color:var(--green)">'+sc.length+'</td>'
-      +'<td style="text-align:center">'+_perfCell(avg)+(sc.length?' <span style="font-size:10px;color:var(--text3)">(n='+sc.length+')</span>':'')+'</td>'
-      +'<td style="text-align:center">'+momCell+'</td></tr>';
-  }).join('');
-  return head+rows+'</tbody></table></div>';
-}
 
-function _reviewDonut(scoped){
-  var b={High:0,Medium:0,Low:0,Pending:0};
-  _annReviews(scoped).forEach(function(x){
-    if(x.status==='draft') return;                 // not filed → excluded from the distribution
-    if(x.status!=='scored'){ b.Pending++; return; }
-    if(x.perf>=80) b.High++; else if(x.perf>=50) b.Medium++; else b.Low++;
-  });
-  var seg=[{label:'High (≥80%)',value:b.High,color:'#3f6b2a'},{label:'Medium (50–79%)',value:b.Medium,color:'#c07c0a'},{label:'Low (<50%)',value:b.Low,color:'#c0392b'},{label:'Mgr Score Pending',value:b.Pending,color:'#8a9aaa'}];
-  return '<div style="display:flex;align-items:center;gap:20px;flex-wrap:wrap;justify-content:center;padding:6px 0">'+svgDonut(seg)+'<div style="width:200px">'+donutLegend(seg)+'</div></div>';
-}
-
-function _reviewMemberTable(base,deptFilter,month){
-  var dept=null;
-  if(currentUser.role===ROLES.DEPT_HEAD) dept=currentUser.dept;
-  else if(currentUser.role===ROLES.ADMIN && deptFilter) dept=deptFilter;
-  else if(currentUser.role===ROLES.MEMBER) dept=currentUser.dept;
-  if(!dept) return '<div style="margin-top:14px;padding:14px;text-align:center;color:var(--text3);font-size:12px;background:var(--surface2);border-radius:var(--radius)">Select a Department to see member-level performance.</div>';
-
-  var refMonth=month;
-  if(!refMonth){ for(var i=AY_MONTHS.length-1;i>=0;i--){ var mm=AY_MONTHS[i];
-    if(_annReviews(base.filter(function(r){return r.dept===dept&&r.month===mm;})).some(function(x){return x.status==='scored';})){ refMonth=mm; break; } } }
-  if(!refMonth) return '<div class="sub-hd" style="margin-top:14px">Member Performance — '+esc(dept)+'</div><p style="color:var(--text3);font-size:12px;padding:6px 2px">No scored reviews yet for this department.</p>';
-  var pm1=ayPrevMonth(refMonth), pm2=pm1?ayPrevMonth(pm1):null;
-  function mp(member,mm){ return mm?_avgScoredPerf(base.filter(function(r){return r.dept===dept&&r.member===member&&r.month===mm;})):null; }
-  var members=(DB.settings.members||[]).filter(function(m){return m.dept===dept;}).map(function(m){return m.name;});
-  var rows=members.map(function(mn){
-    var a=mp(mn,refMonth), b=mp(mn,pm1), c=mp(mn,pm2);
-    var flag=(a!=null&&b!=null&&a<50&&b<50)?'<span title="Low two months running" style="color:var(--red);font-weight:700">'+sgIc('alert')+'</span>':'';
-    return '<tr><td>'+_memberLink(mn,dept)+'</td><td style="text-align:center">'+_perfCell(a)+'</td><td style="text-align:center">'+_perfCell(b)+'</td><td style="text-align:center">'+_perfCell(c)+'</td><td style="text-align:center">'+flag+'</td></tr>';
-  }).join('');
-  return '<div class="sub-hd" style="margin-top:14px">Member Performance — '+esc(dept)+' <span style="font-weight:400;color:var(--text3);font-size:11px">(reference: '+refMonth+')</span></div>'
-    +'<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Member</th><th style="text-align:center">'+refMonth+' %</th><th style="text-align:center">'+(pm1||'—')+' %</th><th style="text-align:center">'+(pm2||'—')+' %</th><th style="text-align:center">Flag</th></tr></thead><tbody>'+(rows||'<tr><td colspan="5" style="text-align:center;color:var(--text3);padding:12px">No members in this department</td></tr>')+'</tbody></table></div>';
-}
-
-function _goalScoreTable(scoped){
-  var map={};
-  _annReviews(scoped).forEach(function(x){
-    if(x.status!=='scored') return;
-    computeGoalScores(x.r).forEach(function(gs){
-      if(gs.scorePct==null) return;
-      var key=x.r.dept+'||'+gs.goal;
-      if(!map[key]) map[key]={dept:x.r.dept,goal:gs.goal,sum:0,n:0};
-      map[key].sum+=gs.scorePct; map[key].n++;
-    });
-  });
-  var arr=Object.keys(map).map(function(k){var o=map[k];o.avg=Math.round(o.sum/o.n);return o;});
-  arr.sort(function(a,b){return a.avg-b.avg;});
-  if(!arr.length) return '<p style="color:var(--text3);font-size:12px;padding:6px 2px">No scored SMART Goals in the current filter.</p>';
-  var rows=arr.map(function(o){ return '<tr><td style="font-weight:600">'+esc(o.dept)+'</td><td>'+esc(o.goal)+'</td><td style="text-align:center">'+o.n+'</td><td style="text-align:center"><span style="font-weight:700;color:'+pctColor(o.avg)+'">'+o.avg+'%</span></td></tr>'; }).join('');
-  return '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Department</th><th>SMART Goal</th><th style="text-align:center">Reviews Counted</th><th style="text-align:center">Avg Score %</th></tr></thead><tbody>'+rows+'</tbody></table></div>';
-}
 // ═════════════════════════════════════════════════════════════════════════════
 
 // ═══════════════════ PHASE 2 — Plan Overview (Dashboard) ═══════════════════
 // Colour by variance magnitude: over-effort (positive) amber→red, under (negative) blue, <10% neutral.
 function varColor(v){ if(v==null) return 'var(--text3)'; var a=Math.abs(v); if(a<10) return 'var(--text2)'; if(v>0) return a>=30?'#C0392B':'#C07C0A'; return a>=30?'#2E5FA3':'#4A78C0'; }
-function _varCell(hv){ if(hv.variancePct==null) return '<span style="color:var(--text3)">—</span>'; var t=(hv.variancePct>0?'+':'')+hv.variancePct+'%'; return '<span style="font-weight:700;color:'+varColor(hv.variancePct)+'" title="'+(hv.estTotal||0)+'h est → '+(hv.actualTotal||0)+'h actual">'+t+'</span>'; }
 
 function renderPlanOverview(){ dbRenderPlan(); }
 
-function _planTrend(base){
-  var rows=AY_MONTHS.map(function(m){
-    var mt=base.filter(function(t){return t.month===m;});
-    if(!mt.length) return null;
-    var done=mt.filter(function(t){return t.status==='Completed';}).length;
-    return {m:m, pct:Math.round(done/mt.length*100), n:mt.length};
-  }).filter(Boolean);
-  if(!rows.length) return '<p style="color:var(--text3);font-size:12px;padding:6px 2px">No tasks logged yet for this academic year.</p>';
-  return '<div style="display:flex;flex-direction:column;gap:6px">'+rows.map(function(x){
-    return '<div style="display:flex;align-items:center;gap:10px">'
-      +'<div style="width:80px;font-size:11px;color:var(--text2)">'+x.m+'</div>'
-      +'<div class="bar" style="flex:1;height:14px"><div class="bar-fill" style="width:'+x.pct+'%;background:'+pctColor(x.pct)+'"></div></div>'
-      +'<div style="width:104px;text-align:right;font-size:11px;font-weight:700">'+x.pct+'% <span style="font-weight:400;color:var(--text3)">('+x.n+' tasks)</span></div>'
-    +'</div>';
-  }).join('')+'</div>';
-}
 
-function _planDeptTable(scoped,deptFilter){
-  var depts=deptsInScope(deptFilter);
-  var head='<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Department</th><th style="text-align:center">Total</th><th style="text-align:center">Completed</th><th style="text-align:center">% Complete</th><th style="text-align:center">Overdue</th><th style="text-align:center">Hrs Variance</th></tr></thead><tbody>';
-  if(!depts.length) return head+'<tr><td colspan="6" style="text-align:center;color:var(--text3);padding:16px">No department in scope for your role</td></tr></tbody></table></div>';
-  var rows=depts.map(function(d){
-    var dt=scoped.filter(function(t){return t.dept===d;});
-    var done=dt.filter(function(t){return t.status==='Completed';}).length;
-    var pct=dt.length?Math.round(done/dt.length*100):0;
-    var od=dt.filter(isTaskOverdue).length;
-    var hv=computeHoursVariance(dt);
-    return {d:d,n:dt.length,done:done,pct:pct,od:od,hv:hv,vsort:(hv.variancePct==null?-Infinity:hv.variancePct)};
-  });
-  rows.sort(function(a,b){return b.vsort-a.vsort;}); // most over-effort first, "—" depts last
-  var body=rows.map(function(x){
-    return '<tr><td style="font-weight:600">'+esc(x.d)+'</td>'
-      +'<td style="text-align:center">'+x.n+'</td>'
-      +'<td style="text-align:center;color:var(--green)">'+x.done+'</td>'
-      +'<td style="text-align:center"><div style="display:flex;align-items:center;gap:6px;justify-content:center"><div class="bar" style="width:52px;height:6px"><div class="bar-fill" style="width:'+x.pct+'%;background:'+pctColor(x.pct)+'"></div></div><span style="font-size:11px;font-weight:700">'+x.pct+'%</span></div></td>'
-      +'<td style="text-align:center">'+(x.od>0?'<span style="color:var(--red);font-weight:700">'+x.od+'</span>':'0')+'</td>'
-      +'<td style="text-align:center">'+_varCell(x.hv)+'</td></tr>';
-  }).join('');
-  return head+body+'</tbody></table></div>';
-}
 
-function _planDonut(scoped){
-  var agg={Completed:0,'In Process':0,Pending:0,'On Hold':0,Cancelled:0,Planned:0};
-  scoped.forEach(function(t){ if(agg[t.status]!==undefined) agg[t.status]++; });
-  var seg=[{label:'Completed',value:agg['Completed'],color:'#3f6b2a'},{label:'In Process',value:agg['In Process'],color:'#c07c0a'},{label:'Pending',value:agg['Pending'],color:'#c0392b'},{label:'On Hold',value:agg['On Hold'],color:'#2e5fa3'},{label:'Cancelled',value:agg['Cancelled'],color:'#5a6b7a'},{label:'Planned',value:agg['Planned'],color:'#a0adba'}];
-  return '<div style="display:flex;align-items:center;gap:20px;flex-wrap:wrap;justify-content:center;padding:6px 0">'+svgDonut(seg)+'<div style="width:200px">'+donutLegend(seg)+'</div></div>';
-}
 
-function _planMemberTable(scoped,deptFilter){
-  var dept=null;
-  if(currentUser.role===ROLES.DEPT_HEAD) dept=currentUser.dept;
-  else if(currentUser.role===ROLES.ADMIN && deptFilter) dept=deptFilter;
-  else if(currentUser.role===ROLES.MEMBER) dept=currentUser.dept;
-  if(!dept) return '<div style="margin-top:14px;padding:14px;text-align:center;color:var(--text3);font-size:12px;background:var(--surface2);border-radius:var(--radius)">Select a Department to see member-level plan performance.</div>';
-  var members=(DB.settings.members||[]).filter(function(m){return m.dept===dept;}).map(function(m){return m.name;});
-  var rows=members.map(function(mn){
-    var mt=scoped.filter(function(t){return t.dept===dept&&t.member===mn;});
-    var done=mt.filter(function(t){return t.status==='Completed';}).length;
-    var pct=mt.length?Math.round(done/mt.length*100):0;
-    var od=mt.filter(isTaskOverdue).length;
-    var hv=computeHoursVariance(mt);
-    return '<tr><td>'+_memberLink(mn,dept)+'</td>'
-      +'<td style="text-align:center">'+mt.length+'</td>'
-      +'<td style="text-align:center">'+(mt.length?'<span style="font-weight:700;color:'+pctColor(pct)+'">'+pct+'%</span>':'<span style="color:var(--text3)">—</span>')+'</td>'
-      +'<td style="text-align:center">'+(od>0?'<span style="color:var(--red);font-weight:700">'+od+'</span>':'0')+'</td>'
-      +'<td style="text-align:center">'+_varCell(hv)+'</td></tr>';
-  }).join('');
-  return '<div class="sub-hd" style="margin-top:14px">Member Plan Performance — '+esc(dept)+'</div>'
-    +'<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Member</th><th style="text-align:center">Total Tasks</th><th style="text-align:center">% Complete</th><th style="text-align:center">Overdue</th><th style="text-align:center">Hrs Variance</th></tr></thead><tbody>'+(rows||'<tr><td colspan="5" style="text-align:center;color:var(--text3);padding:12px">No members in this department</td></tr>')+'</tbody></table></div>';
-}
 // ═════════════════════════════════════════════════════════════════════════════
 
 // ═══════════════════ PHASE 3 — Member Effectiveness ═══════════════════
@@ -1122,30 +956,6 @@ function openMemberAnalytics(member, dept){
   openModal('member-analytics-modal');
 }
 
-// ── Placement 2: Review Assist panel (reviewer-only, in the review scoring modal) ──
-function renderReviewAssist(){
-  var el=document.getElementById('review-assist'); if(!el) return; el.innerHTML='';
-  var year=(document.getElementById('rf-year')||{}).value||'';
-  var month=(document.getElementById('rf-month')||{}).value||'';
-  var dept=(document.getElementById('rf-dept')||{}).value||'';
-  var member=(document.getElementById('rf-member')||{}).value||'';
-  if(!member||!dept||!month) return;
-  var isReviewer = currentUser.role===ROLES.ADMIN || isBelowMe(member,dept);
-  if(!isReviewer || member===currentUser.name) return;   // hidden from the member during self-review
-
-  var met=memberMonthMetrics(member,dept,year,month);
-  var pm=ayPrevMonth(month); var prev=pm?memberMonthMetrics(member,dept,year,pm):null;
-  function cell(label,val){ return '<div style="flex:1;min-width:120px"><div style="font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:.05em;font-weight:600">'+label+'</div><div style="font-size:14px;font-weight:700;margin-top:2px">'+val+'</div></div>'; }
-  var hvTxt=met.hv.variancePct==null?'—':'<span style="color:'+varColor(met.hv.variancePct)+'">'+(met.hv.variancePct>0?'+':'')+met.hv.variancePct+'%</span>';
-  var it=met.ic.ratioPct==null?'—':'<span style="color:'+pctColor(met.ic.ratioPct)+'">'+met.ic.ratioPct+'%</span>'+_arrow(met.ic.ratioPct, prev&&prev.ic.ratioPct);
-  var q=met.q.qualityPct==null?'—':'<span style="color:'+pctColor(met.q.qualityPct)+'">'+met.q.qualityPct+'%</span>'+(met.q.coveragePct==null?'':' <span style="font-size:10px;color:var(--text3);font-weight:400">('+met.q.coveragePct+'% graded)</span>');
-  var ot=met.ot.onTimePct==null?'—':'<span style="color:'+pctColor(met.ot.onTimePct)+'">'+met.ot.onTimePct+'%</span>'+_arrow(met.ot.onTimePct, prev&&prev.ot.onTimePct);
-
-  el.innerHTML='<div style="border:1px solid var(--border);border-radius:var(--radius);padding:12px 14px;margin-bottom:14px;background:var(--surface2)">'
-    +'<div style="font-size:12px;font-weight:700;margin-bottom:8px">'+sgIc('chart')+' Plan Effectiveness Snapshot — '+esc(member)+', '+esc(month)+(year?' '+esc(year):'')+' <span style="font-weight:400;color:var(--text3)">('+met.n+' tasks)</span></div>'
-    +'<div style="display:flex;gap:16px;flex-wrap:wrap">'+cell('Est vs Actual Hrs',hvTxt)+cell('Items Completion',it)+cell('Mgr Quality',q)+cell('On-Time Completion',ot)+'</div>'
-    +'<div style="font-size:10px;color:var(--text3);margin-top:8px">Reviewer-only · ▲/▼ vs '+(pm||'previous month')+'</div></div>';
-}
 // ═════════════════════════════════════════════════════════════════════════════
 
 // ═══════════════════ PHASE 4 — Watchlist · Data-Quality · Staleness ═══════════════════
@@ -1169,49 +979,6 @@ function _dashScope(kind){
   return {arr:arr, year:year, month:month, week:week, deptFilter:deptFilter};
 }
 
-// ── #1 Watchlist ──
-function renderWatchlist(){
-  var el=document.getElementById('dash-watchlist'); if(!el) return;
-  var ts=_dashScope('task'), rv=_dashScope('review');
-  var tasks=ts.arr, reviews=rv.arr, deptFilter=ts.deptFilter, year=ts.year, month=ts.month;
-  var depts=deptsInScope(deptFilter);
-  var items=[];
-
-  var awaiting=reviews.filter(function(r){return computeReviewPerformance(r).status==='awaiting';});
-  if(awaiting.length) items.push({icon:sgIc('hourglass'),color:'var(--amber)',text:awaiting.length+' review'+(awaiting.length>1?'s':'')+' awaiting manager score',detail:awaiting.slice(0,5).map(function(r){return r.member+' ('+r.month+')';}).join(', ')+(awaiting.length>5?' …':'')});
-
-  var stale=tasks.filter(isTaskStale);
-  if(stale.length) items.push({icon:sgIc('clock'),color:'var(--red)',text:stale.length+' overdue task'+(stale.length>1?'s':'')+' untouched ≥'+STALE_DAYS+' days',detail:stale.slice(0,4).map(function(t){return t.member+' — '+String(t.action||t.goal||'').slice(0,40);}).join('; ')+(stale.length>4?' …':'')});
-
-  var odDepts=depts.map(function(d){return {d:d,n:tasks.filter(function(t){return t.dept===d&&isTaskOverdue(t);}).length};}).filter(function(x){return x.n>0;});
-  if(odDepts.length) items.push({icon:sgIc('pin'),color:'var(--red)',text:'Overdue tasks in '+odDepts.length+' department'+(odDepts.length>1?'s':''),detail:odDepts.map(function(x){return x.d+' ('+x.n+')';}).join(', ')});
-
-  var over=depts.map(function(d){var v=computeHoursVariance(tasks.filter(function(t){return t.dept===d;}));return {d:d,v:v.variancePct};}).filter(function(x){return x.v!=null&&x.v>=30;});
-  if(over.length) items.push({icon:sgIc('timer'),color:'var(--red)',text:over.length+' department'+(over.length>1?'s':'')+' ≥30% over hours estimate',detail:over.map(function(x){return x.d+' (+'+x.v+'%)';}).join(', ')});
-
-  var base=applyRoleFilter(DB.reviews,'review'); if(year) base=base.filter(function(r){return r.year===year;});
-  var low=[];
-  depts.forEach(function(d){
-    var refMonth=month;
-    if(!refMonth){ for(var i=AY_MONTHS.length-1;i>=0;i--){ var mm=AY_MONTHS[i]; if(base.filter(function(r){return r.dept===d&&r.month===mm;}).some(function(r){return computeReviewPerformance(r).status==='scored';})){refMonth=mm;break;} } }
-    if(!refMonth) return; var pm=ayPrevMonth(refMonth); if(!pm) return;
-    (DB.settings.members||[]).filter(function(m){return m.dept===d;}).forEach(function(m){
-      var a=_avgScoredPerf(base.filter(function(r){return r.dept===d&&r.member===m.name&&r.month===refMonth;}));
-      var b=_avgScoredPerf(base.filter(function(r){return r.dept===d&&r.member===m.name&&r.month===pm;}));
-      if(a!=null&&b!=null&&a<50&&b<50) low.push(m.name+' ('+d+')');
-    });
-  });
-  if(low.length) items.push({icon:sgIc('alert'),color:'var(--red)',text:low.length+' member'+(low.length>1?'s':'')+' low performance two months running',detail:low.slice(0,6).join(', ')+(low.length>6?' …':'')});
-
-  var _wlHd='<div style="font-size:12px;font-weight:700;color:var(--text2);border-top:1px solid var(--border);padding-top:10px;margin-bottom:4px">'+sgIc('alert')+' Watchlist</div>';
-  if(!items.length){ el.innerHTML=_wlHd+'<div style="padding:6px 2px;color:var(--green);font-size:13px;font-weight:600">'+sgIc('check')+' All clear — no flags in the current scope.</div>'; return; }
-  el.innerHTML=_wlHd+items.map(function(x){
-    return '<div style="display:flex;gap:10px;padding:7px 2px;border-bottom:1px solid var(--border)">'
-      +'<div style="font-size:15px;line-height:1.3">'+x.icon+'</div>'
-      +'<div style="flex:1"><div style="font-size:13px;font-weight:700;color:'+x.color+'">'+esc(x.text)+'</div>'
-      +(x.detail?'<div style="font-size:11px;color:var(--text3);margin-top:2px">'+esc(x.detail)+'</div>':'')+'</div></div>';
-  }).join('');
-}
 
 // ── #2 Data-Quality (admin only) ──
 function renderDataQuality(){
@@ -1219,56 +986,37 @@ function renderDataQuality(){
   if(currentUser.role!==ROLES.ADMIN && !amIManager()){ if(card) card.style.display='none'; return; }
   if(card) card.style.display='';
   var ts=_dashScope('task'), rv=_dashScope('review'); var deptFilter=ts.deptFilter;
+  var year = (document.getElementById('dash-year-filter')||{}).value || currentAcademicYear();
   function pc(n,d){ return d>0?Math.round(n/d*100):null; }
-  function cell(v){ if(v==null) return '<span style="color:var(--text3)">—</span>'; var c=v>=80?'var(--green)':v>=50?'var(--amber)':'var(--red)'; return '<span style="font-weight:700;color:'+c+'">'+v+'%</span>'; }
-  function hasGrade(t){ return ['A','B','C'].indexOf(String(t.managerGrade||'').trim().toUpperCase())>=0; }
-
-  // ── Target vs Completion — per-member rows when a dept is selected, else per-dept ──
-  function tvcRow(label, tasks, reviews){
+  function cell(v, tip){ if(v==null) return '<span style="color:var(--text3)">\u2014</span>'; return '<b style="color:'+pctColor(v)+'"'+(tip?' title="'+esc(tip)+'"':'')+'>'+v+'%</b>'; }
+  function row(label, dept, member){
+    var mine = function (x) { return x.dept===dept && (!member || x.member===member); };
+    var tasks=ts.arr.filter(mine), reviews=rv.arr.filter(mine);
     var completed=tasks.filter(function(t){return t.status==='Completed';});
-    var graded=completed.filter(hasGrade).length;
     var withTgt=tasks.filter(function(t){return _hasVal(t.tgtDate);}).length;
     var withComp=completed.filter(function(t){return _hasVal(t.compDate);}).length;
     var filed=reviews.filter(function(r){return computeReviewPerformance(r).status!=='draft';}).length;
-    var scored=reviews.filter(function(r){return computeReviewPerformance(r).status==='scored';}).length;
+    var rated=reviews.filter(function(r){return computeReviewPerformance(r).status==='scored';}).length;
+    var acts=DB.goals.filter(function(g){return g.year===year && mine(g);});
+    var withTarget=acts.filter(function(g){return sgPure(g.target)!=null;}).length;
+    var goalCell;
+    if (member) { var groups=sgpGroups(year, dept, member), tot=sgpTotal(groups); goalCell = groups.length ? (Math.abs(tot-100)<0.001 ? '<b style="color:#16A34A">100%</b>' : '<b style="color:#DC2626" title="The goals should add up to 100%">'+(Math.round(tot*10)/10)+'%</b>') : '<span style="color:var(--text3)">No goals</span>'; }
+    else { var ppl=scopedMembers(dept), good=ppl.filter(function(m){ var g=sgpGroups(year, dept, m.name); return g.length && Math.abs(sgpTotal(g)-100)<0.001; }).length; goalCell = ppl.length ? cell(pc(good, ppl.length), good+' of '+ppl.length+' people') : '<span style="color:var(--text3)">\u2014</span>'; }
     return '<tr><td style="font-weight:600">'+esc(label)+'</td>'
-      +'<td style="text-align:center">'+cell(pc(graded,completed.length))+'</td>'
-      +'<td style="text-align:center">'+cell(pc(withTgt,tasks.length))+'</td>'
-      +'<td style="text-align:center">'+cell(pc(withComp,completed.length))+'</td>'
-      +'<td style="text-align:center">'+cell(pc(scored,filed))+'</td></tr>';
+      +'<td class="c">'+cell(pc(withTarget,acts.length), withTarget+' of '+acts.length+' activities')+'</td>'
+      +'<td class="c">'+goalCell+'</td>'
+      +'<td class="c">'+cell(pc(withTgt,tasks.length))+'</td>'
+      +'<td class="c">'+cell(pc(withComp,completed.length))+'</td>'
+      +'<td class="c">'+cell(pc(rated,filed))+'</td></tr>';
   }
-  var tvcHead, tvcBody;
-  if(deptFilter){
-    tvcHead='Member';
-    tvcBody=(DB.settings.members||[]).filter(function(m){return m.dept===deptFilter;}).map(function(m){
-      return tvcRow(m.name, ts.arr.filter(function(t){return t.member===m.name;}), rv.arr.filter(function(r){return r.member===m.name;})); }).join('');
-  } else {
-    tvcHead='Department';
-    tvcBody=deptsInScope(deptFilter).map(function(d){
-      return tvcRow(d, ts.arr.filter(function(t){return t.dept===d;}), rv.arr.filter(function(r){return r.dept===d;})); }).join('');
-  }
-  var table1='<div class="tbl-wrap"><table class="tbl"><thead><tr><th>'+tvcHead+'</th><th style="text-align:center">Completed Tasks Graded</th><th style="text-align:center">Tasks w/ Target Date</th><th style="text-align:center">Completed w/ Comp Date</th><th style="text-align:center">Reviews Mgr-Scored</th></tr></thead><tbody>'+(tvcBody||'<tr><td colspan="5" style="text-align:center;color:var(--text3);padding:12px">No data</td></tr>')+'</tbody></table></div>';
-
-  // ── Quality of Tasks — per member: completed count + A/B/C grade counts ──
-  var qMembers = deptFilter ? (DB.settings.members||[]).filter(function(m){return m.dept===deptFilter;}) : (DB.settings.members||[]);
-  var qBody = qMembers.map(function(m){
-    var dt=ts.arr.filter(function(t){return t.member===m.name && t.dept===m.dept;});
-    var completed=dt.filter(function(t){return t.status==='Completed';}).length;
-    function gc(g){ return dt.filter(function(t){return String(t.managerGrade||'').trim().toUpperCase()===g;}).length; }
-    var a=gc('A'), b=gc('B'), c=gc('C');
-    if(!completed && !a && !b && !c) return '';
-    function gcell(n,col){ return '<td style="text-align:center">'+(n>0?'<span style="font-weight:700;color:'+col+'">'+n+'</span>':'<span style="color:var(--text3)">0</span>')+'</td>'; }
-    return '<tr><td style="font-weight:600">'+esc(m.name)+(deptFilter?'':' <span style="font-size:10px;color:var(--text3)">('+esc(m.dept)+')</span>')+'</td>'
-      +'<td style="text-align:center">'+completed+'</td>'+gcell(a,'#3f6b2a')+gcell(b,'#c07c0a')+gcell(c,'#c0392b')+'</tr>';
-  }).filter(Boolean).join('');
-  var table2='<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Team Member</th><th style="text-align:center">Tasks Completed</th><th style="text-align:center">Grade A</th><th style="text-align:center">Grade B</th><th style="text-align:center">Grade C</th></tr></thead><tbody>'+(qBody||'<tr><td colspan="5" style="text-align:center;color:var(--text3);padding:12px">No completed tasks in scope</td></tr>')+'</tbody></table></div>';
-
-  el.innerHTML='<p style="font-size:11px;color:var(--text3);margin-bottom:8px">Input completeness for the current scope'+(deptFilter?' — by member':' — by department')+'.</p>'
-    +table1
-    +'<div class="sub-hd" style="margin-top:18px">Quality of Tasks</div>'+table2;
+  var head, body;
+  if(deptFilter){ head='Person'; body=scopedMembers(deptFilter).map(function(m){ return row(m.name, deptFilter, m.name); }).join(''); }
+  else { head='Department'; body=deptsInScope(deptFilter).map(function(d){ return row(d, d, null); }).join(''); }
+  el.innerHTML='<p class="db-note" style="margin:0 0 10px">Are the targets, goals, dates and ratings in place for the numbers above to mean something? Higher is better.</p>'
+    +'<div class="db-scroll"><table class="db-tbl"><thead><tr><th>'+head+'</th><th class="c">Activities with a target</th><th class="c">Goals add up to 100%</th><th class="c">Tasks with a target date</th><th class="c">Completed with a date</th><th class="c">Reviews rated</th></tr></thead><tbody>'
+    +(body||'<tr><td colspan="6" class="db-empty">Nobody to show.</td></tr>')+'</tbody></table></div>';
 }
 // ═══════════════════════════════════════════════════════════════════════════════════════
-
 
 // ══════════ DASHBOARD: insights first, then the detail ══════════
 var DB_MON = { June: 'Jun', July: 'Jul', August: 'Aug', September: 'Sep', October: 'Oct', November: 'Nov', December: 'Dec', January: 'Jan', February: 'Feb', March: 'Mar', April: 'Apr', May: 'May' };
@@ -1289,7 +1037,7 @@ function dbDelta(cur, prev, unit) {
 // ── "i" tips: a small button that explains, in plain words, how a number is worked out ──
 var HP_TIPS = {
   weightage: 'Weightage is how much a goal counts in the final score. All the goals together must add up to 100%.',
-  maxMarks: 'The most marks the manager can give for this activity. The scores are out of this number.',
+  maxMarks: 'The most marks this activity can give.',
   mpTasks: 'All the tasks planned for this month. Cancelled tasks are counted here, but nowhere else.',
   mpDone: 'Completed tasks divided by all tasks this month. Cancelled tasks are left out.',
   mpOpen: 'Tasks that are not completed yet and are not on hold.',
@@ -1300,11 +1048,11 @@ var HP_TIPS = {
   'On time': 'Of the tasks that are completed, how many were finished on or before their target date.',
   'Hours vs plan': 'How far the hours are from the plan: (actual hours minus estimated hours) divided by estimated hours. 0% means exactly as planned. A plus sign means it took longer.',
   'Items delivered': 'Items really delivered divided by items planned, added up across all the tasks.',
-  'Manager grade': 'How the manager graded the completed tasks. A counts as 100%, B as 67% and C as 33%, then they are averaged.',
-  'Average performance': 'The average Performance score of the reviews a manager has scored. Performance: for each goal, manager marks divided by max marks, times the weightage; then all goals are added up.',
-  'Reviews filed': 'Reviews where at least one score has been entered.',
-  'Awaiting manager': 'The person has scored themselves, but the manager has not scored yet.',
-  'Manager scored': 'Reviews where the manager has entered scores. Only these have a Performance score.',
+  'Average performance': 'The average Performance score of the reviews a manager has rated. Each activity earns its max score times how much was done (actual divided by target) times the quality letter. A goal\u2019s result is the points earned divided by its max, times its weightage. Then the goals are added up.',
+  'Quantity': 'How much of the work was done. For every rated activity: the actual divided by the target (never above 100%), weighted by its max score. An activity with no target counts as fully done.',
+  'Quality': 'How well the work that was done was done. The manager\u2019s letters (A 100%, B 60%, C 20%, D 0), weighted by max score and by how much was done.',
+  'SLA on time': 'Of the activities that have an SLA answer, how many were on time (Yes). Shown for information only. It is not part of the score.',
+  'Awaiting rating': 'The person has filled in their review, but the manager has not rated it yet.',
   '80% or more': 'Scored reviews with a Performance of 80% or more.',
   'Below 50%': 'Scored reviews with a Performance below 50%.'
 };
@@ -1316,8 +1064,8 @@ function hpTip(text) { return '<button type="button" class="hp-i" data-tip="' + 
     hide(); cur = el;
     pop = document.createElement('div'); pop.className = 'hp-pop'; pop.setAttribute('role', 'tooltip'); pop.textContent = el.getAttribute('data-tip') || '';
     document.body.appendChild(pop);
-    var r = el.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight, x = r.left + r.width / 2 - w / 2, y = r.bottom + 8;
-    x = Math.max(8, Math.min(x, window.innerWidth - w - 8)); if (y + h > window.innerHeight - 8) y = r.top - h - 8;
+    var r = el.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight, x = r.left + r.width / 2 - w / 2, y = r.top - h - 8;      // above the icon, so the figures it explains stay visible
+    x = Math.max(8, Math.min(x, window.innerWidth - w - 8)); if (y < 8) y = r.bottom + 8;
     pop.style.left = x + 'px'; pop.style.top = Math.max(8, y) + 'px';
   }
   document.addEventListener('mouseover', function (e) { var t = e.target.closest && e.target.closest('.hp-i'); if (t && t !== cur) show(t); });
@@ -1392,7 +1140,7 @@ function dbRenderPlan() {
   var done = live.filter(function (t) { return t.status === 'Completed'; }).length;
   var pct = dbPct(done, live.length);
   var overdue = tasks.filter(isTaskOverdue), stale = tasks.filter(isTaskStale);
-  var hv = computeHoursVariance(tasks), ic = computeItemsCompletion(tasks), ot = computeOnTimeRate(tasks), q = computeMgrQuality(tasks);
+  var hv = computeHoursVariance(tasks), ic = computeItemsCompletion(tasks), ot = computeOnTimeRate(tasks);
   var pm = S.month ? ayPrevMonth(S.month) : null, prevPct = null;
   if (pm) { var pt = inDept.filter(function (t) { return t.month === pm && t.status !== 'Cancelled'; }); prevPct = dbPct(pt.filter(function (t) { return t.status === 'Completed'; }).length, pt.length); }
   var scopeTxt = (S.dept || 'All departments') + (S.month ? ' \u00B7 ' + S.month : ' \u00B7 whole year') + (S.week ? ' \u00B7 ' + S.week : '');
@@ -1423,7 +1171,6 @@ function dbRenderPlan() {
     + dbTile('On time', ot.onTimePct == null ? '\u2014' : ot.onTimePct + '%', ot.completedCount + ' completed', ot.onTimePct == null ? 'var(--text3)' : pctColor(ot.onTimePct), ot.onTimePct)
     + dbTile('Hours vs plan', hv.variancePct == null ? '\u2014' : (hv.variancePct > 0 ? '+' : '') + hv.variancePct + '%', Math.round(hv.estTotal * 10) / 10 + ' h est \u2192 ' + Math.round(hv.actualTotal * 10) / 10 + ' h actual', varColor(hv.variancePct) === 'var(--text3)' ? '#64748B' : varColor(hv.variancePct))
     + dbTile('Items delivered', ic.ratioPct == null ? '\u2014' : ic.ratioPct + '%', ic.actualTotal + ' of ' + ic.plannedTotal + ' planned', ic.ratioPct == null ? 'var(--text3)' : pctColor(ic.ratioPct), ic.ratioPct)
-    + dbTile('Manager grade', q.qualityPct == null ? '\u2014' : q.qualityPct + '%', q.gradedCount + ' graded of ' + q.completedCount + ' done', q.qualityPct == null ? 'var(--text3)' : pctColor(q.qualityPct), q.qualityPct)
     + '</div>';
 
   var st = { Completed: 0, 'In Process': 0, Pending: 0, Planned: 0, 'On Hold': 0, Cancelled: 0 };
@@ -1479,7 +1226,25 @@ function dbRenderPlan() {
     + dbCard(tDept ? 'People in ' + esc(tDept) : 'Departments', 'those who need attention come first', table);
 }
 
-// ── Reviews ──
+// What the ratings say about a set of reviews: how much was done, how well, the SLA answers and the self-score gap.
+// Only lines rated with a letter count towards Quantity and Quality; reviews marked the old way are left out of those two.
+function dbReviewStats(list) {
+  var o = { rated: 0, max: 0, doneNum: 0, pts: 0, letters: { A: 0, B: 0, C: 0, D: 0 }, slaYes: 0, slaNo: 0, selfMax: 0, selfNum: 0, selfPts: 0 };
+  (list || []).forEach(function (r) {
+    (r.items || []).forEach(function (i) {
+      if (i.sla === 'Yes') o.slaYes++; else if (i.sla === 'No') o.slaNo++;
+      if (!i.quality || QUALITY[i.quality] == null) return;
+      var max = parseFloat(i.maxScore) || 0, qty = sgQty(rvTargetOf(i), sgPure(i.actual)), pts = max * qty * QUALITY[i.quality];
+      o.rated++; o.letters[i.quality]++; o.max += max; o.doneNum += max * qty; o.pts += pts;
+      if (sgScoreEntered(i.memberScore)) { o.selfMax += max; o.selfNum += parseFloat(i.memberScore) || 0; o.selfPts += pts; }
+    });
+  });
+  o.donePct = o.max > 0 ? Math.round(o.doneNum / o.max * 100) : null;
+  o.qualityPct = o.doneNum > 0 ? Math.round(o.pts / o.doneNum * 100) : null;
+  o.slaPct = (o.slaYes + o.slaNo) > 0 ? Math.round(o.slaYes / (o.slaYes + o.slaNo) * 100) : null;
+  o.gap = o.selfMax > 0 ? Math.round((o.selfNum - o.selfPts) / o.selfMax * 100) : null;     // self score minus the points the manager gave, out of 100
+  return o;
+}
 function dbRenderReview() {
   var el = document.getElementById('dash-review-score'); if (!el) return;
   var S = dbScope();
@@ -1487,79 +1252,126 @@ function dbRenderReview() {
   var inDept = S.dept ? base.filter(function (r) { return r.dept === S.dept; }) : base;
   var scoped = S.month ? inDept.filter(function (r) { return r.month === S.month; }) : inDept;
   var A = _annReviews(scoped);
-  var filed = A.filter(function (x) { return x.status !== 'draft'; }).length;
   var awaiting = A.filter(function (x) { return x.status === 'awaiting'; });
   var scored = A.filter(function (x) { return x.status === 'scored'; });
   var avg = scored.length ? Math.round(scored.reduce(function (s, x) { return s + x.perf; }, 0) / scored.length) : null;
   var high = scored.filter(function (x) { return x.perf >= 80; }).length, low = scored.filter(function (x) { return x.perf < 50; }).length;
   var pm = S.month ? ayPrevMonth(S.month) : null, prevAvg = pm ? _avgScoredPerf(inDept.filter(function (r) { return r.month === pm; })) : null;
   var scopeTxt = (S.dept || 'All departments') + (S.month ? ' \u00B7 ' + S.month : ' \u00B7 whole year');
+  var tDept = dbTableDept(S);
 
   if (!A.length) {
     el.innerHTML = '<div class="db-card" style="margin-top:0"><div class="db-empty" style="padding:56px 16px"><b style="display:block;font-size:15px;color:var(--text);margin-bottom:4px">No reviews for this selection</b>' + esc(scopeTxt) + '. Reviews appear here once they are started in the Reviews tab.</div></div>';
     return;
   }
+  var st = dbReviewStats(scoped);
+  var pills = function (n, one, many) { return n + ' ' + (n === 1 ? one : many); };
 
+  // ── insights: what is worth knowing, in plain words ──
   var ins = [];
-  if (avg != null) ins.push(dbInsight(avg >= 80 ? 'good' : (avg >= 50 ? 'warn' : 'bad'), 'Average performance is <b>' + avg + '%</b> across ' + scored.length + ' scored review' + (scored.length > 1 ? 's' : '') + (prevAvg != null ? ', ' + (avg === prevAvg ? 'the same as ' + pm : (avg > prevAvg ? (avg - prevAvg) + ' points up from ' : (prevAvg - avg) + ' points down from ') + pm) : '') + '.'));
-  else ins.push(dbInsight('warn', '<b>No review has a manager score yet</b> for this selection.'));
-  ins.push(awaiting.length ? dbInsight('warn', '<b>' + awaiting.length + ' review' + (awaiting.length > 1 ? 's are' : ' is') + ' waiting for a manager score:</b> ' + esc(awaiting.slice(0, 4).map(function (x) { return x.r.member; }).join(', ')) + (awaiting.length > 4 ? ' and ' + (awaiting.length - 4) + ' more' : '') + '.') : dbInsight('good', '<b>No review is waiting</b> for a manager score.'));
-  if (low) ins.push(dbInsight('bad', '<b>' + low + ' review' + (low > 1 ? 's are' : ' is') + ' below 50%.</b> These people may need support.'));
-  if (high) ins.push(dbInsight('good', '<b>' + high + ' review' + (high > 1 ? 's are' : ' is') + ' at 80% or more.</b>'));
+  if (avg != null) ins.push(dbInsight(avg >= 80 ? 'good' : (avg >= 50 ? 'warn' : 'bad'), 'Average performance is <b>' + avg + '%</b> across ' + pills(scored.length, 'rated review', 'rated reviews') + (prevAvg != null ? ', ' + (avg - prevAvg === 0 ? 'the same as ' + pm : (avg > prevAvg ? 'up ' : 'down ') + Math.abs(avg - prevAvg) + ' points from ' + pm) : '') + '.'));
+  else ins.push(dbInsight('warn', '<b>No review has been rated yet</b> for this selection.'));
+  if (st.donePct != null && st.qualityPct != null) {
+    var d = st.donePct, q = st.qualityPct;
+    if (d >= 80 && q >= 80) ins.push(dbInsight('good', '<b>Strong on both:</b> ' + d + '% of the work was done, at ' + q + '% quality.'));
+    else if (d >= 80 && q < 60) ins.push(dbInsight('warn', '<b>The work is being done, but not to standard:</b> ' + d + '% done, quality only ' + q + '%.'));
+    else if (d < 60 && q >= 80) ins.push(dbInsight('warn', '<b>The quality is good, but not enough is getting done:</b> ' + d + '% done, quality ' + q + '%.'));
+    else ins.push(dbInsight(d >= 60 && q >= 60 ? 'warn' : 'bad', '<b>' + d + '% of the work was done at ' + q + '% quality.</b>'));
+  }
+  ins.push(awaiting.length ? dbInsight('warn', '<b>' + pills(awaiting.length, 'review is', 'reviews are') + ' waiting for a rating:</b> ' + esc(awaiting.slice(0, 4).map(function (x) { return x.r.member; }).join(', ')) + (awaiting.length > 4 ? ' and ' + (awaiting.length - 4) + ' more' : '') + '.') : dbInsight('good', '<b>Nothing is waiting for a rating.</b>'));
+  var notStarted = [];
+  if (tDept && S.month) {
+    notStarted = scopedMembers(tDept).filter(function (m) { return !inDept.some(function (r) { return r.member === m.name && r.month === S.month; }); });
+    if (notStarted.length) ins.push(dbInsight('warn', '<b>' + pills(notStarted.length, 'person has', 'people have') + ' no review</b> for ' + S.month + ': ' + esc(notStarted.slice(0, 4).map(function (m) { return m.name; }).join(', ')) + (notStarted.length > 4 ? ' and ' + (notStarted.length - 4) + ' more' : '') + '.'));
+  }
+  if (st.slaPct != null) ins.push(dbInsight(st.slaPct >= 80 ? 'good' : (st.slaPct >= 50 ? 'warn' : 'bad'), '<b>' + st.slaPct + '% of activities were on time</b> (' + st.slaYes + ' of ' + (st.slaYes + st.slaNo) + ' answered).'));
+  if (low) ins.push(dbInsight('bad', '<b>' + pills(low, 'review is', 'reviews are') + ' below 50%.</b> These people may need support.'));
+  if (st.gap != null && st.gap >= 15) ins.push(dbInsight('warn', '<b>People rate themselves ' + st.gap + ' points higher</b> than the manager\u2019s ratings give them.'));
+  var acts = applyRoleFilter(DB.goals, 'goal').filter(function (g) { return (!S.year || g.year === S.year) && (!S.dept || g.dept === S.dept); });
+  var noTarget = acts.filter(function (g) { return sgPure(g.target) == null; }).length;
+  if (acts.length && noTarget) ins.push(dbInsight('warn', '<b>' + noTarget + ' of ' + acts.length + ' activities have no target</b>, so they are scored on quality alone.'));
 
   var tiles = '<div class="db-tiles">'
-    + dbTile('Average performance', (avg == null ? '\u2014' : avg + '%') + dbDelta(avg, prevAvg, ' pts'), scored.length ? 'across ' + scored.length + ' scored' : 'no scored reviews', avg == null ? 'var(--text3)' : pctColor(avg), avg)
-    + dbTile('Reviews filed', filed, 'with at least one score', '#2F6FE4')
-    + dbTile('Awaiting manager', awaiting.length, 'self-scored, not yet scored', awaiting.length ? '#D97706' : '#16A34A')
-    + dbTile('Manager scored', scored.length, 'complete', '#16A34A')
-    + dbTile('80% or more', high, 'strong performance', '#16A34A')
+    + dbTile('Average performance', (avg == null ? '\u2014' : avg + '%') + dbDelta(avg, prevAvg, ' pts'), scored.length ? 'across ' + scored.length + ' rated' : 'no rated reviews', avg == null ? 'var(--text3)' : pctColor(avg), avg)
+    + dbTile('Quantity', st.donePct == null ? '\u2014' : st.donePct + '%', st.rated ? 'of the work done' : 'nothing rated yet', st.donePct == null ? 'var(--text3)' : pctColor(st.donePct), st.donePct)
+    + dbTile('Quality', st.qualityPct == null ? '\u2014' : st.qualityPct + '%', st.rated ? 'of what was done' : 'nothing rated yet', st.qualityPct == null ? 'var(--text3)' : pctColor(st.qualityPct), st.qualityPct)
+    + dbTile('SLA on time', st.slaPct == null ? '\u2014' : st.slaPct + '%', (st.slaYes + st.slaNo) ? st.slaYes + ' of ' + (st.slaYes + st.slaNo) + ' on time' : 'no answers yet', st.slaPct == null ? 'var(--text3)' : pctColor(st.slaPct), st.slaPct)
+    + dbTile('Awaiting rating', awaiting.length, 'filled in, not yet rated', awaiting.length ? '#D97706' : '#16A34A')
     + dbTile('Below 50%', low, 'needs support', low ? '#DC2626' : '#16A34A')
     + '</div>';
 
-  var mix = dbStack([{ label: '80% or more', value: high, color: '#16A34A' }, { label: '50 to 79%', value: scored.length - high - low, color: '#D97706' }, { label: 'Below 50%', value: low, color: '#DC2626' }, { label: 'Awaiting manager', value: awaiting.length, color: '#93C5FD' }]);
+  // ── quantity and quality side by side ──
+  var qvBody = st.rated
+    ? '<div class="db-qv"><div class="db-qvr"><span>Quantity</span>' + dbMeter(st.donePct) + '</div><div class="db-qvr"><span>Quality</span>' + dbMeter(st.qualityPct) + '</div></div>'
+      + '<p class="db-note">An activity\u2019s points are its max score \u00D7 quantity \u00D7 quality. Low quantity means work is missing. Low quality means the work that was done is weak.</p>'
+    : '<div class="db-empty">Nothing has been rated with a letter yet.</div>';
   var trend = AY_MONTHS.map(function (m) {
     var sc = _annReviews(inDept.filter(function (r) { return r.month === m; })).filter(function (x) { return x.status === 'scored'; });
     return { m: m, n: sc.length, pct: sc.length ? Math.round(sc.reduce(function (s, x) { return s + x.perf; }, 0) / sc.length) : null };
   });
 
-  // goals: where people score best and worst
+  // ── ratings given ──
+  var L = st.letters, letterTot = L.A + L.B + L.C + L.D;
+  var letters = dbStack([{ label: 'A', value: L.A, color: '#16A34A' }, { label: 'B', value: L.B, color: '#0284C7' }, { label: 'C', value: L.C, color: '#D97706' }, { label: 'D', value: L.D, color: '#DC2626' }]);
+  if (letterTot && L.A / letterTot >= 0.7) letters += '<p class="db-note">' + Math.round(L.A / letterTot * 100) + '% of the ratings are A. If that is more than you expected, ask whether the bar is set high enough.</p>';
+
+  // ── goals ──
   var gmap = {};
   scored.forEach(function (x) { computeGoalScores(x.r).forEach(function (gs) { if (gs.scorePct == null) return; var o = gmap[gs.goal] || (gmap[gs.goal] = { goal: gs.goal, sum: 0, n: 0 }); o.sum += gs.scorePct; o.n++; }); });
   var goals = Object.keys(gmap).map(function (k) { var o = gmap[k]; o.avg = Math.round(o.sum / o.n); return o; }).sort(function (a, b) { return a.avg - b.avg; });
   var gbar = function (o) { return '<div class="db-gbar"><span title="' + esc(o.goal) + '">' + esc(o.goal) + '</span><div class="db-meter" style="min-width:0"><span><i style="width:' + o.avg + '%;background:' + pctColor(o.avg) + '"></i></span></div><b style="color:' + pctColor(o.avg) + '">' + o.avg + '%</b></div>'; };
   var goalsHtml = goals.length ? '<div class="sgp-hint" style="margin:0 0 4px;font-weight:700;color:var(--text2)">Weakest goals</div>' + goals.slice(0, 5).map(gbar).join('')
     + (goals.length > 5 ? '<div class="sgp-hint" style="margin:12px 0 4px;font-weight:700;color:var(--text2)">Strongest goals</div>' + goals.slice(-3).reverse().map(gbar).join('') : '')
-    : '<div class="db-empty">No scored goals yet.</div>';
+    : '<div class="db-empty">No rated goals yet.</div>';
 
+  // ── who needs something from someone ──
   var aw = awaiting.slice(0, 6).map(function (x) {
-    return dbLink('dbOpenReview', x.r.id, '<div class="db-lm"><b>' + esc(x.r.member) + '</b><small>' + esc(x.r.dept) + ' \u00B7 ' + esc(x.r.month) + (x.r.reviewer ? ' \u00B7 Reviewer ' + esc(x.r.reviewer) : '') + '</small></div><span class="db-pill wait">Awaiting</span>');
-  }).join('') || '<div class="db-empty" style="color:#166534">Nothing is waiting for a manager score.</div>';
+    return dbLink('dbOpenReview', x.r.id, '<div class="db-lm"><b>' + esc(x.r.member) + '</b><small>' + esc(x.r.dept) + ' \u00B7 ' + esc(x.r.month) + '</small></div><span class="db-pill wait">Needs a rating</span>');
+  }).join('');
+  aw += notStarted.slice(0, 6).map(function (m) {
+    return '<div class="db-li"><div class="db-lm"><b>' + esc(m.name) + '</b><small>No review for ' + esc(S.month) + '</small></div><span class="db-pill">Not started</span></div>';
+  }).join('');
+  if (!aw) aw = '<div class="db-empty" style="color:#166534">All clear. Nothing is waiting for a rating.</div>';
 
-  // people / departments
-  var tDept = dbTableDept(S), refMonth = S.month;
+  // ── people (or departments) ──
+  var refMonth = S.month;
   if (!refMonth) {
     for (var i = AY_MONTHS.length - 1; i >= 0; i--) { var mm = AY_MONTHS[i]; if (_annReviews(inDept.filter(function (r) { return r.month === mm; })).some(function (x) { return x.status === 'scored'; })) { refMonth = mm; break; } }
   }
   var table = '';
-  if (!refMonth) table = '<div class="db-empty">No scored reviews yet.</div>';
+  if (!refMonth) table = '<div class="db-empty">No rated reviews yet.</div>';
   else {
-    var p1 = ayPrevMonth(refMonth), p2 = p1 ? ayPrevMonth(p1) : null;
-    var perf = function (filterFn, mo) { return mo ? _avgScoredPerf(inDept.filter(function (r) { return r.month === mo && filterFn(r); })) : null; };
-    var list = tDept ? scopedMembers(tDept).map(function (m) { return { label: _memberLink(m.name, tDept), f: function (r) { return r.member === m.name && r.dept === tDept; }, name: m.name }; })
-                     : deptsInScope('').map(function (d) { return { label: '<b>' + esc(d) + '</b>', f: function (r) { return r.dept === d; }, name: d }; });
-    var rowsR = list.map(function (o) { var a = perf(o.f, refMonth), b = perf(o.f, p1), c = perf(o.f, p2); return { o: o, a: a, b: b, c: c, flag: (a != null && b != null && a < 50 && b < 50) }; });
-    rowsR.sort(function (x, y) { return ((y.flag ? 1 : 0) - (x.flag ? 1 : 0)) || ((x.a == null ? 101 : x.a) - (y.a == null ? 101 : y.a)); });
-    table = '<div class="db-scroll"><table class="db-tbl"><thead><tr><th>' + (tDept ? 'Person' : 'Department') + '</th><th class="c">' + refMonth + '</th><th class="c">' + (p1 || '\u2014') + '</th><th class="c">' + (p2 || '\u2014') + '</th><th class="c">Trend</th></tr></thead><tbody>'
+    var p1 = ayPrevMonth(refMonth);
+    var list = tDept ? scopedMembers(tDept).map(function (m) { return { label: _memberLink(m.name, tDept), f: function (r) { return r.member === m.name && r.dept === tDept; } }; })
+                     : deptsInScope('').map(function (dd) { return { label: '<b>' + esc(dd) + '</b>', f: function (r) { return r.dept === dd; } }; });
+    var rowsR = list.map(function (o) {
+      var inM = inDept.filter(function (r) { return r.month === refMonth && o.f(r); });
+      var a = _avgScoredPerf(inM), b = p1 ? _avgScoredPerf(inDept.filter(function (r) { return r.month === p1 && o.f(r); })) : null, s2 = dbReviewStats(inM);
+      return { o: o, a: a, b: b, s: s2, flags: [] };
+    });
+    rowsR.forEach(function (r) {
+      if (r.a != null && r.b != null && r.a < 50 && r.b < 50) r.flags.push(['bad', 'Low 2 months']);
+      if (r.s.donePct != null && r.s.qualityPct != null) {
+        if (r.s.donePct >= 80 && r.s.qualityPct < 60) r.flags.push(['warn', 'Much done, low quality']);
+        if (r.s.donePct < 60 && r.s.qualityPct >= 80) r.flags.push(['warn', 'Good quality, little done']);
+      }
+      if (r.s.gap != null && r.s.gap >= 20) r.flags.push(['warn', 'Rates self high']);
+    });
+    rowsR.sort(function (x, y) { return (y.flags.length - x.flags.length) || ((x.a == null ? 101 : x.a) - (y.a == null ? 101 : y.a)); });
+    table = '<div class="db-scroll"><table class="db-tbl"><thead><tr><th>' + (tDept ? 'Person' : 'Department') + '</th><th class="c">' + refMonth + '</th><th class="c">' + (p1 || '\u2014') + '</th><th class="c">Change</th><th class="c">Quantity' + hpTip(HP_TIPS['Quantity']) + '</th><th class="c">Quality' + hpTip(HP_TIPS['Quality']) + '</th><th class="c">SLA' + hpTip(HP_TIPS['SLA on time']) + '</th><th class="c">Self vs manager</th></tr></thead><tbody>'
       + rowsR.map(function (r) {
         var tr = (r.a != null && r.b != null) ? (r.a === r.b ? '<span style="color:var(--text3)">\u2014</span>' : (r.a > r.b ? '<span class="db-d up">\u25B2 +' + (r.a - r.b) + '</span>' : '<span class="db-d down">\u25BC ' + (r.a - r.b) + '</span>')) : '<span style="color:var(--text3)">\u2014</span>';
-        return '<tr><td>' + r.o.label + (r.flag ? ' <span class="db-pill bad" title="Below 50% two months running">Low 2 months</span>' : '') + '</td><td class="c">' + dbPctText(r.a) + '</td><td class="c">' + dbPctText(r.b) + '</td><td class="c">' + dbPctText(r.c) + '</td><td class="c">' + tr + '</td></tr>';
+        var sla = r.s.slaPct == null ? '<span style="color:var(--text3)">\u2014</span>' : '<b style="color:' + pctColor(r.s.slaPct) + '" title="' + r.s.slaYes + ' of ' + (r.s.slaYes + r.s.slaNo) + ' on time">' + r.s.slaYes + '/' + (r.s.slaYes + r.s.slaNo) + '</b>';
+        var gap = r.s.gap == null ? '<span style="color:var(--text3)">\u2014</span>' : '<span class="db-gap ' + (r.s.gap >= 20 ? 'up' : '') + '" title="Self score minus the points the manager gave, out of 100">' + (r.s.gap > 0 ? '+' : '') + r.s.gap + '</span>';
+        return '<tr><td>' + r.o.label + r.flags.map(function (f) { return ' <span class="db-pill ' + f[0] + '">' + f[1] + '</span>'; }).join('') + '</td><td class="c">' + dbPctText(r.a) + '</td><td class="c">' + dbPctText(r.b) + '</td><td class="c">' + tr + '</td><td class="c">' + dbPctText(r.s.donePct) + '</td><td class="c">' + dbPctText(r.s.qualityPct) + '</td><td class="c">' + sla + '</td><td class="c">' + gap + '</td></tr>';
       }).join('') + '</tbody></table></div>';
   }
 
   el.innerHTML = '<div class="db-ins">' + ins.join('') + '</div>' + tiles
-    + '<div class="db-grid">' + dbCard('Performance mix', esc(scopeTxt), mix) + dbCard('Average performance by month', 'academic year, ' + (S.dept ? esc(S.dept) : 'all departments'), dbCols(trend, S.month)) + '</div>'
-    + '<div class="db-grid">' + dbCard('Goals', 'average score of each SMART Goal', goalsHtml) + dbCard('Waiting for a manager score', 'self-scored reviews', aw) + '</div>'
-    + dbCard(tDept ? 'People in ' + esc(tDept) : 'Departments', refMonth ? 'performance in ' + refMonth + ' and the two months before' : '', table);
+    + '<div class="db-grid">' + dbCard('Quantity and quality', esc(scopeTxt), qvBody) + dbCard('Average performance by month', 'academic year, ' + (S.dept ? esc(S.dept) : 'all departments'), dbCols(trend, S.month)) + '</div>'
+    + '<div class="db-grid">' + dbCard('Ratings given', 'how the manager rated each activity', letters) + dbCard('Goals', 'average result of each SMART Goal', goalsHtml) + '</div>'
+    + dbCard('Needs attention', 'waiting for a rating, or not started', aw)
+    + dbCard(tDept ? 'People in ' + esc(tDept) : 'Departments', refMonth ? 'results for ' + refMonth + ', with quantity, quality and SLA' : '', table);
 }
 
 // Only an admin can look at other departments on the Dashboard: everyone else is kept to their own, and sees it as a label.
@@ -1582,43 +1394,7 @@ function dashLockDept() {
 }
 function renderDashboard() {
   dashLockDept();
-  const year = document.getElementById('dash-year-filter')?.value || '';
-  const month = document.getElementById('dash-month-filter')?.value || '';
-  const deptFilter = document.getElementById('dash-dept-filter')?.value || currentDept;
-
-  let tasks = DB.tasks;
-  tasks = applyRoleFilter(tasks, 'task');
-  if (deptFilter) tasks = tasks.filter(t=>t.dept===deptFilter);
-  if (year) tasks = tasks.filter(t=>t.year===year);
-  if (month) tasks = tasks.filter(t=>t.month===month);
-
-  const total=tasks.length, done=tasks.filter(t=>t.status==='Completed').length;
-  const ip=tasks.filter(t=>t.status==='In Process').length;
-  const pend=tasks.filter(t=>t.status==='Pending').length;
-  const planned=tasks.filter(t=>t.planned==='Yes').length;
-  const unplanned=tasks.filter(t=>t.planned==='No').length;
-  const pct=total>0?Math.round(done/total*100):0;
-  const overdue = tasks.filter(isTaskOverdue).length;
-  const onhold = tasks.filter(t=>t.status==='On Hold').length;
-  const cancelled = tasks.filter(t=>t.status==='Cancelled').length;
-  const hv = computeHoursVariance(tasks);
-  const ic = computeItemsCompletion(tasks);
-  const hvTxt = hv.variancePct==null ? '—' : (hv.variancePct>0?'+':'')+hv.variancePct+'%';
-
-  var _dm=document.getElementById('dash-metrics'); if(_dm) _dm.innerHTML=`
-    <div class="metric-card"><div class="metric-label">Total Tasks</div><div class="metric-val">${total}</div></div>
-    <div class="metric-card"><div class="metric-label">Completed</div><div class="metric-val" style="color:var(--green)">${done}</div>
-      <div class="bar"><div class="bar-fill" style="width:${pct}%;background:var(--green)"></div></div>
-      <div class="metric-sub">${pct}% completion</div></div>
-    <div class="metric-card"><div class="metric-label">In Process</div><div class="metric-val" style="color:var(--amber)">${ip}</div></div>
-    <div class="metric-card"><div class="metric-label">Pending</div><div class="metric-val" style="color:var(--red)">${pend}</div></div>
-    <div class="metric-card"><div class="metric-label">On Hold / Cancelled</div><div class="metric-val">${onhold}<span style="color:var(--text3)"> / </span>${cancelled}</div></div>
-    <div class="metric-card"><div class="metric-label">Overdue</div><div class="metric-val" style="color:var(--red)">${overdue}</div><div class="metric-sub">past target, not done</div></div>
-    <div class="metric-card"><div class="metric-label">Est vs Actual Hrs</div><div class="metric-val" style="color:${varColor(hv.variancePct)}">${hvTxt}</div><div class="metric-sub">${hv.estTotal||0}h → ${hv.actualTotal||0}h</div></div>
-    <div class="metric-card"><div class="metric-label">Items Delivered</div><div class="metric-val">${ic.ratioPct==null?'—':ic.ratioPct+'%'}</div><div class="metric-sub">${ic.actualTotal||0} / ${ic.plannedTotal||0} items</div></div>`;
-
   renderPlanOverview();
-
   renderReviewOverview();
   renderDataQuality();
 }
@@ -1678,11 +1454,12 @@ function sgpPick(name) {
   el.value = name; renderSmartGoals(); hpSwap();
   if (window.innerWidth <= 860) { var m = document.getElementById('smart-goals-list'); if (m && m.scrollIntoView) m.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
 }
-function sgpToggleAll() {
-  var cards = document.querySelectorAll('#smart-goals-list .sgp-card'); if (!cards.length) return;
-  var anyClosed = Array.prototype.some.call(cards, function (c) { return !c.classList.contains('is-open'); });
-  Array.prototype.forEach.call(cards, function (c) { c.classList.toggle('is-open', anyClosed); });
-}
+document.addEventListener('keydown', function (e) {
+  if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+  var t = e.target; if (!t || t.tagName !== 'INPUT') return;
+  var m = t.closest && t.closest('#add-goal-modal, #goalgroup-modal, #goal-modal, #task-modal'); if (!m) return;
+  var go = m.querySelector('.modal-foot .btn-primary'); if (go) { e.preventDefault(); go.click(); }
+});
 function sgpToggle(hd) { var c = hd.closest('.sgp-card'); if (c) c.classList.toggle('is-open'); }
 
 function renderSgPeople() {
@@ -1773,10 +1550,10 @@ function renderSgDetail() {
 
   var html = '<div class="sgp-head"><div class="hp-av">' + esc(hpInitials(member)) + '</div>'
     + '<div class="sgp-hn"><h2>' + esc(member) + '</h2><p>' + esc(dept) + ' \u00B7 ' + esc(academicYearShort(year)) + (rec.managerName ? ' \u00B7 Reports to ' + esc(rec.managerName) : '') + '</p></div>'
-    + (canEdit ? '<div class="sgp-ha"><button class="btn btn-secondary" onclick="openCopyGoals()">Copy goals</button><button class="btn btn-primary" onclick="openAddGoalModal()">+ Add SMART Goal</button></div>' : '')
+    + (canEdit ? '<div class="sgp-ha"><button class="btn btn-primary" onclick="openAddGoalModal()">+ Add SMART Goal</button></div>' : '')
     + '</div>';
 
-  html += '<div class="sgp-meter"><div class="sgp-mt"><b>Weightage ' + total + '% of 100%' + hpTip(HP_TIPS.weightage) + '</b><span>' + groups.length + (groups.length === 1 ? ' goal' : ' goals') + (groups.length > 1 ? ' \u00B7 <button type="button" class="sgp-link" onclick="sgpToggleAll()">Expand / collapse all</button>' : '') + '</span></div>'
+  html += '<div class="sgp-meter"><div class="sgp-mt"><b>Weightage ' + total + '% of 100%' + hpTip(HP_TIPS.weightage) + '</b><span>' + groups.length + (groups.length === 1 ? ' goal' : ' goals') + '</span></div>'
     + '<div class="sgp-bar-t">' + groups.map(function (g, i) { return '<i title="' + esc(g.goal) + ' ' + g.weightage + '%" style="width:' + Math.min(parseFloat(g.weightage) || 0, 100) + '%;background:' + SGP_COLORS[i % SGP_COLORS.length] + '"></i>'; }).join('') + '</div>'
     + '<div class="sgp-msg ' + st.cls + '">' + msg + '</div></div>';
 
@@ -1785,18 +1562,17 @@ function renderSgDetail() {
     var maxTotal = grp.rows.reduce(function (t, r) { return t + (parseFloat(r.maxScore) || 0); }, 0);
     html += '<article class="sgp-card is-open"><div class="sgp-ch" onclick="sgpToggle(this)">'
       + '<span class="sgp-dot" style="background:' + SGP_COLORS[i % SGP_COLORS.length] + '"></span>'
-      + '<div class="sgp-ct"><h3>' + esc(grp.goal) + '</h3><p>' + esc(r0.description || (grp.rows.length + (grp.rows.length === 1 ? ' activity' : ' activities') + ' \u00B7 max score ' + maxTotal)) + '</p></div>'
+      + '<div class="sgp-ct"><h3>' + esc(grp.goal) + '</h3><p>' + esc(grp.rows.length + (grp.rows.length === 1 ? ' activity' : ' activities') + ' \u00B7 max score ' + maxTotal) + '</p></div>'
       + '<span class="sgp-w">' + grp.weightage + '%</span>'
-      + '<span class="sgp-actions" onclick="event.stopPropagation()">' + sgSuccessEyeBtn(r0.year, r0.dept, r0.member, grp.goal, r0.id)
-      + (canEdit ? '<button class="btn btn-secondary btn-sm" title="Edit goal" onclick="editGoalGroup(\'' + escJs(r0.year) + '\',\'' + escJs(r0.dept) + '\',\'' + escJs(r0.member) + '\',\'' + escJs(grp.goal) + '\')">' + sgIc('edit') + '</button>'
+      + '<span class="sgp-actions" onclick="event.stopPropagation()">' + (canEdit ? '<button class="btn btn-secondary btn-sm" title="Edit goal" onclick="editGoalGroup(\'' + escJs(r0.year) + '\',\'' + escJs(r0.dept) + '\',\'' + escJs(r0.member) + '\',\'' + escJs(grp.goal) + '\')">' + sgIc('edit') + '</button>'
         + '<button class="btn btn-danger btn-sm" title="Delete goal" onclick="deleteGoalGroup(\'' + escJs(r0.year) + '\',\'' + escJs(r0.dept) + '\',\'' + escJs(r0.member) + '\',\'' + escJs(grp.goal) + '\')">' + sgIc('trash') + '</button>' : '')
       + '</span><span class="sgp-chev">\u203A</span></div>'
-      + '<div class="sgp-body"><div class="sgp-act is-h"><span>Activity</span><span>Particulars</span><span style="text-align:center">Max' + hpTip(HP_TIPS.maxMarks) + '</span><span></span></div>'
+      + '<div class="sgp-body"><div class="sgp-act is-h"><span>Activity</span><span>Particulars</span><span style="text-align:center" title="How much is expected, as a number. Empty means it cannot be counted.">Target</span><span style="text-align:center" title="The most marks this activity can give">Max marks</span><span></span></div>'
       + grp.rows.map(function (r) {
-          return '<div class="sgp-act"><b>' + esc(r.cat) + '</b><span class="sgp-pt">' + esc(r.particulars || '\u2014') + '</span><span class="sgp-mx">' + r.maxScore + '</span>'
+          return '<div class="sgp-act"><b>' + esc(r.cat) + '</b><span class="sgp-pt">' + esc(r.particulars || '\u2014') + '</span><span class="sgp-tg' + (r.target === '' || r.target == null ? ' is-none' : '') + '">' + (r.target === '' || r.target == null ? '\u2014' : r.target) + '</span><span class="sgp-mx">' + r.maxScore + '</span>'
             + '<span class="sgp-ac">' + (canEdit ? '<button class="btn btn-secondary btn-sm" title="Edit" onclick="openGoalModal(\'' + r.id + '\')">' + sgIc('edit') + '</button><button class="btn btn-danger btn-sm" title="Delete" onclick="deleteGoal(\'' + r.id + '\')">' + sgIc('trash') + '</button>' : '') + '</span></div>';
         }).join('')
-      + (canEdit ? '<button class="btn btn-secondary btn-sm sgp-add" onclick="openGoalModal(null,{year:\'' + escJs(r0.year) + '\',dept:\'' + escJs(r0.dept) + '\',member:\'' + escJs(r0.member) + '\',goal:\'' + escJs(grp.goal) + '\',weightage:' + grp.weightage + ',description:\'' + escJs(r0.description || '') + '\'})">+ Add activity</button>' : '')
+      + (canEdit ? '<button class="btn btn-secondary btn-sm sgp-add" onclick="openGoalModal(null,{year:\'' + escJs(r0.year) + '\',dept:\'' + escJs(r0.dept) + '\',member:\'' + escJs(r0.member) + '\',goal:\'' + escJs(grp.goal) + '\',weightage:' + grp.weightage + '})">+ Add activity</button>' : '')
       + '</div></article>';
   });
   listEl.innerHTML = html;
@@ -1807,16 +1583,76 @@ function sgAgRow(vals) {
   vals = vals || {};
   var host = document.getElementById('ag-acts'); if (!host) return;
   var d = document.createElement('div'); d.className = 'sgp-ag-r';
-  d.innerHTML = '<input class="ag-cat" list="cats-list" placeholder="Activity" value="' + esc(vals.cat || '') + '" autocomplete="off">'
-    + '<input class="ag-max" type="number" min="0" placeholder="Max" value="' + esc(vals.max == null ? '' : vals.max) + '">'
-    + '<textarea class="ag-part sgp-ag-p" placeholder="Particulars (optional)">' + esc(vals.part || '') + '</textarea>'
-    + '<button type="button" class="hp-x" title="Remove" onclick="sgAgRemoveRow(this)">\u2715</button>';
+  d.innerHTML = '<div class="sgp-ag-top"><b class="sgp-ag-n"></b><button type="button" class="hp-x" title="Remove this activity" aria-label="Remove this activity" onclick="sgAgRemoveRow(this)">\u2715</button></div>'
+    + '<div class="sgp-ag-g">'
+    + '<div class="field"><label>Activity <span class="req">*</span></label><input class="ag-cat" list="cats-list" placeholder="e.g. Data validation" value="' + esc(vals.cat || '') + '" autocomplete="off" oninput="sgErrClear(this)"></div>'
+    + '<div class="field"><label>Max score <span class="req">*</span></label><input class="ag-max" type="number" min="0" placeholder="e.g. 10" value="' + esc(vals.max == null ? '' : vals.max) + '" oninput="sgErrClear(this);sgAgSum()"></div>'
+    + '<div class="field"><label>Target <span class="opt">(optional)</span></label><input class="ag-target" type="number" min="0" step="any" placeholder="e.g. 10" value="' + esc(vals.target == null ? '' : vals.target) + '" oninput="sgErrClear(this)"></div>'
+    + '</div>'
+    + '<div class="field"><label>Particulars <span class="opt">(optional)</span></label><textarea class="ag-part" rows="2" placeholder="What exactly is expected for this activity">' + esc(vals.part || '') + '</textarea></div>';
   host.appendChild(d);
+  sgAgSum();
 }
 function sgAgRemoveRow(btn) {
   var host = document.getElementById('ag-acts');
-  if (host.children.length <= 1) { toast('A goal needs at least one activity'); return; }
+  if (host.children.length <= 1) { sgErr('ag-err', 'A goal needs at least one activity.'); return; }
   btn.closest('.sgp-ag-r').remove();
+  sgAgSum();
+}
+// Numbers the activities and shows how many there are and their total max score.
+function sgAgSum() {
+  var rows = document.querySelectorAll('#ag-acts .sgp-ag-r'), tot = 0;
+  Array.prototype.forEach.call(rows, function (r, i) {
+    r.querySelector('.sgp-ag-n').textContent = 'Activity ' + (i + 1);
+    var v = parseFloat(r.querySelector('.ag-max').value); if (!isNaN(v)) tot += v;
+    r.querySelector('.hp-x').style.visibility = rows.length > 1 ? '' : 'hidden';
+  });
+  var el = document.getElementById('ag-sum');
+  if (el) el.textContent = rows.length + (rows.length === 1 ? ' activity' : ' activities') + ' \u00B7 total max score ' + (Math.round(tot * 100) / 100);
+}
+// Validation shows inside the popup, next to the buttons, and marks the field that needs fixing.
+function sgErr(boxId, msg, field) {
+  var box = document.getElementById(boxId);
+  if (box) { box.textContent = msg; box.hidden = false; }
+  if (field) { field.classList.add('is-bad'); try { field.focus(); } catch (e) {} }
+}
+function sgErrClear(field) {
+  if (field && field.classList) field.classList.remove('is-bad');
+  var m = field && field.closest ? field.closest('.modal') : null;
+  var box = m && m.querySelector('.sgp-err'); if (box) box.hidden = true;
+}
+var _agLeft = 100, _ggMax = 100;
+function sgAgWt() { sgWtHint('ag-weightage', 'ag-remaining', _agLeft); }
+function sgGgWt() { sgWtHint('gg-weightage', 'gg-hint', _ggMax); }
+function sgWtHint(inputId, hintId, room) {
+  var el = document.getElementById(inputId), hint = document.getElementById(hintId); if (!el || !hint) return;
+  var v = parseFloat(el.value), r2 = function (n) { return Math.round(n * 100) / 100; };
+  hint.classList.remove('bad');
+  if (el.value === '' || isNaN(v)) { hint.textContent = room > 0 ? r2(room) + '% left to allocate' : 'Already at 100%. Reduce another goal first.'; return; }
+  if (v > room + 0.0001) { hint.textContent = 'Over by ' + r2(v - room) + '%. Only ' + r2(room) + '% is left.'; hint.classList.add('bad'); return; }
+  hint.textContent = r2(room - v) + '% will be left after this goal';
+}
+// How many tasks are filed under a goal (and, when given, an activity) for one person in one year.
+function sgTaskCount(year, dept, member, goal, cat) {
+  return DB.tasks.filter(function (t) { return t.year === year && t.dept === dept && t.member === member && t.goal === goal && (cat == null || t.cat === cat); }).length;
+}
+// When a goal or an activity is renamed, the tasks and review lines that carry the old name follow it,
+// so nothing is left pointing at a name that no longer exists.
+function sgFollowRename(year, dept, member, oldGoal, newGoal, oldCat, newCat) {
+  DB.tasks.forEach(function (t) {
+    if (t.year !== year || t.dept !== dept || t.member !== member || t.goal !== oldGoal) return;
+    if (oldCat != null && t.cat !== oldCat) return;
+    if (newGoal != null) t.goal = newGoal;
+    if (newCat != null) t.cat = newCat;
+  });
+  (DB.reviews || []).forEach(function (r) {
+    if (r.year !== year || r.dept !== dept || r.member !== member) return;
+    (r.items || []).forEach(function (i) {
+      if (i.goal !== oldGoal || (oldCat != null && i.cat !== oldCat)) return;
+      if (newGoal != null) i.goal = newGoal;
+      if (newCat != null) i.cat = newCat;
+    });
+  });
 }
 function sgAgLeft(year, dept, member) {
   return Math.round((100 - sgpTotal(sgpGroups(year, dept, member))) * 100) / 100;
@@ -1828,9 +1664,11 @@ function openAddGoalModal() {
   document.getElementById('ag-context').textContent = member + ' \u00B7 ' + dept + ' \u00B7 ' + academicYearShort(year);
   document.getElementById('ag-goal').value = '';
   document.getElementById('ag-weightage').value = '';
-  document.getElementById('ag-description').value = '';
   var left = sgAgLeft(year, dept, member);
-  document.getElementById('ag-remaining').textContent = left > 0 ? left + '% left to allocate' : 'Already at 100%. Reduce another goal first.';
+  _agLeft = left;
+  sgWtHint('ag-weightage', 'ag-remaining', left);
+  document.getElementById('ag-err').hidden = true;
+  Array.prototype.forEach.call(document.querySelectorAll('#add-goal-modal .is-bad'), function (x) { x.classList.remove('is-bad'); });
   document.getElementById('ag-acts').innerHTML = '';
   sgAgRow();
   openModal('add-goal-modal');
@@ -1838,88 +1676,41 @@ function openAddGoalModal() {
 }
 function saveNewGoal() {
   var year = document.getElementById('sg-year-filter').value, dept = document.getElementById('sg-dept-filter').value, member = document.getElementById('sg-member-filter').value;
-  var goal = document.getElementById('ag-goal').value.trim();
-  var weightage = parseFloat(document.getElementById('ag-weightage').value);
-  var description = document.getElementById('ag-description').value.trim();
-  if (!canEditGoal({ dept: dept, member: member })) { toast('You can only add goals for yourself, or for your department if you lead it'); return; }
-  if (!goal) { toast('Enter the goal name'); return; }
-  if (isNaN(weightage) || weightage <= 0) { toast('Enter the weightage'); return; }
+  var gEl = document.getElementById('ag-goal'), wEl = document.getElementById('ag-weightage');
+  var goal = gEl.value.trim();
+  var weightage = parseFloat(wEl.value);
+  if (!canEditGoal({ dept: dept, member: member })) { sgErr('ag-err', 'You can only add goals for yourself, or for your department if you lead it.'); return; }
+  if (!goal) { sgErr('ag-err', 'Enter the goal name.', gEl); return; }
+  if (isNaN(weightage) || weightage <= 0) { sgErr('ag-err', 'Enter how much this goal counts, as a percentage.', wEl); return; }
   var left = sgAgLeft(year, dept, member);
-  if (weightage > left) { toast('Only ' + left + '% is left. Lower the weightage or reduce another goal.'); return; }
-  if (sgpGroups(year, dept, member).some(function (g) { return g.goal === goal; })) { toast('This person already has "' + goal + '". Use + Add activity on that goal.'); return; }
-  var acts = [], bad = false;
+  if (weightage > left + 0.0001) { sgErr('ag-err', 'Only ' + left + '% is left. Lower this weightage, or reduce another goal first.', wEl); return; }
+  if (sgpGroups(year, dept, member).some(function (g) { return g.goal === goal; })) { sgErr('ag-err', '"' + goal + '" is already one of this person\u2019s goals. Use + Add activity on that goal instead.', gEl); return; }
+  var acts = [], badName = null, badMax = null, badTarget = null;
   Array.prototype.forEach.call(document.querySelectorAll('#ag-acts .sgp-ag-r'), function (r) {
-    var cat = r.querySelector('.ag-cat').value.trim(), mx = parseFloat(r.querySelector('.ag-max').value), part = r.querySelector('.ag-part').value.trim();
+    var cEl = r.querySelector('.ag-cat'), mEl = r.querySelector('.ag-max'), tEl = r.querySelector('.ag-target');
+    var cat = cEl.value.trim(), mx = parseFloat(mEl.value), part = r.querySelector('.ag-part').value.trim();
     if (!cat && isNaN(mx) && !part) return;          // empty row: ignore
-    if (!cat || isNaN(mx)) { bad = true; return; }
-    acts.push({ cat: cat, maxScore: mx, particulars: part });
+    if (!cat) { if (!badName) badName = cEl; return; }
+    if (isNaN(mx)) { if (!badMax) badMax = mEl; return; }
+    var tg = tEl ? tEl.value.trim() : '';
+    if (tg !== '' && (isNaN(Number(tg)) || Number(tg) < 0)) { if (!badTarget) badTarget = tEl; return; }
+    acts.push({ cat: cat, maxScore: mx, particulars: part, target: tg === '' ? '' : Number(tg), el: cEl });
   });
-  if (bad) { toast('Each activity needs a name and a max score'); return; }
-  if (!acts.length) { toast('Add at least one activity'); return; }
+  var seen = {}, dup = null;
+  acts.forEach(function (a) { var k = a.cat.toLowerCase(); if (seen[k] && !dup) dup = a; seen[k] = 1; });
+  if (dup) { sgErr('ag-err', 'Two activities are both called "' + dup.cat + '". Give each one its own name.', dup.el); return; }
+  if (badName) { sgErr('ag-err', 'Give each activity a name.', badName); return; }
+  if (badMax) { sgErr('ag-err', 'Give each activity a max score.', badMax); return; }
+  if (badTarget) { sgErr('ag-err', 'A target must be a number, 0 or more.', badTarget); return; }
+  if (!HAS_MEASURES && acts.some(function (a) { return a.target !== ''; })) { sgErr('ag-err', sgMigrateMsg()); return; }
+  if (!acts.length) { sgErr('ag-err', 'Add at least one activity.', document.querySelector('#ag-acts .ag-cat')); return; }
   if (!DB.settings.goalNames.includes(goal)) DB.settings.goalNames.push(goal);
   acts.forEach(function (a) {
     if (!DB.settings.categories.includes(a.cat)) DB.settings.categories.push(a.cat);
-    DB.goals.push({ id: uid(), year: year, dept: dept, member: member, goal: goal, weightage: weightage, description: description, cat: a.cat, particulars: a.particulars, maxScore: a.maxScore });
+    DB.goals.push({ id: uid(), year: year, dept: dept, member: member, goal: goal, weightage: weightage, description: '', cat: a.cat, particulars: a.particulars, maxScore: a.maxScore, target: a.target });
   });
   save(); populateAllSelects(); closeModal('add-goal-modal'); renderSmartGoals(); renderSidebar(); hpFlashNow('.sgp-meter');
-  toast('SMART Goal added');
-}
-
-// ── Copy goals from another person or an earlier year ──
-function openCopyGoals() {
-  var year = document.getElementById('sg-year-filter').value, dept = document.getElementById('sg-dept-filter').value, member = document.getElementById('sg-member-filter').value;
-  if (!dept || !member) { toast('Select a person first'); return; }
-  if (!canEditGoal({ dept: dept, member: member })) { toast('You do not have access to change this person\u2019s goals'); return; }
-  document.getElementById('cp-context').textContent = 'Into ' + member + ' \u00B7 ' + dept + ' \u00B7 ' + academicYearShort(year) + '. Goals this person already has are skipped.';
-  var names = scopedMemberNames(dept).slice().sort(function (x, y) { return x.localeCompare(y); });
-  document.getElementById('cp-from').innerHTML = names.map(function (n) { return '<option value="' + esc(n) + '"' + (n === member ? ' selected' : '') + '>' + esc(n === member ? n + ' (earlier year)' : n) + '</option>'; }).join('');
-  sgCpFromChange();
-  openModal('copy-goals-modal');
-}
-function sgCpFromChange() {
-  var year = document.getElementById('sg-year-filter').value, dept = document.getElementById('sg-dept-filter').value, member = document.getElementById('sg-member-filter').value;
-  var from = document.getElementById('cp-from').value;
-  var yrs = {}; DB.goals.forEach(function (g) { if (g.dept === dept && g.member === from && !(from === member && g.year === year)) yrs[g.year] = 1; });
-  var list = Object.keys(yrs).sort().reverse();
-  document.getElementById('cp-year').innerHTML = list.length ? list.map(function (y) { return '<option value="' + esc(y) + '">' + esc(ayLabel(y)) + '</option>'; }).join('') : '<option value="">No goals found</option>';
-  sgCpUpdate();
-}
-function sgCpPlan() {
-  var year = document.getElementById('sg-year-filter').value, dept = document.getElementById('sg-dept-filter').value, member = document.getElementById('sg-member-filter').value;
-  var from = document.getElementById('cp-from').value, fy = document.getElementById('cp-year').value;
-  if (!fy) return { items: [], skipped: [], total: 0, after: 0 };
-  var have = {}; sgpGroups(year, dept, member).forEach(function (g) { have[g.goal] = 1; });
-  var src = sgpGroups(fy, dept, from);
-  var items = src.filter(function (g) { return !have[g.goal]; }), skipped = src.filter(function (g) { return have[g.goal]; });
-  var add = sgpTotal(items);
-  return { items: items, skipped: skipped, add: add, after: sgpTotal(sgpGroups(year, dept, member)) + add };
-}
-function sgCpUpdate() {
-  var pl = sgCpPlan(), box = document.getElementById('cp-preview'), go = document.getElementById('cp-go');
-  if (!pl.items.length) {
-    box.innerHTML = '<div class="hp-empty"><b>Nothing to copy</b>' + (pl.skipped.length ? 'This person already has all of these goals.' : 'Pick a person and year that have goals.') + '</div>';
-    go.disabled = true; return;
-  }
-  var over = pl.after > 100.0001;
-  box.innerHTML = '<div class="sgp-prev">' + pl.items.map(function (g) { return '<div><span>' + esc(g.goal) + ' <span style="color:var(--text3)">\u00B7 ' + g.rows.length + (g.rows.length === 1 ? ' activity' : ' activities') + '</span></span><b>' + g.weightage + '%</b></div>'; }).join('') + '</div>'
-    + '<p class="sgp-msg ' + (over ? 'over' : (Math.abs(pl.after - 100) < 0.001 ? 'ok' : 'part')) + '" style="margin-top:10px">Total after copying: ' + pl.after + '%' + (over ? '. This is over 100%, so it can\u2019t be copied.' : '') + '</p>'
-    + (pl.skipped.length ? '<p class="sgp-hint">' + pl.skipped.length + ' already there, skipped.</p>' : '');
-  go.disabled = over;
-}
-function saveCopyGoals() {
-  var year = document.getElementById('sg-year-filter').value, dept = document.getElementById('sg-dept-filter').value, member = document.getElementById('sg-member-filter').value;
-  if (!canEditGoal({ dept: dept, member: member })) { toast('You do not have access to change this person\u2019s goals'); return; }
-  var pl = sgCpPlan();
-  if (!pl.items.length || pl.after > 100.0001) return;
-  pl.items.forEach(function (g) {
-    g.rows.forEach(function (r) {
-      var n = { id: uid(), year: year, dept: dept, member: member, goal: r.goal, weightage: r.weightage, description: r.description || '', cat: r.cat, particulars: r.particulars || '', maxScore: r.maxScore };
-      if (r.successMeasures !== undefined) n.successMeasures = r.successMeasures;
-      DB.goals.push(n);
-    });
-  });
-  save(); populateAllSelects(); closeModal('copy-goals-modal'); renderSmartGoals(); renderSidebar();
-  toast(pl.items.length + (pl.items.length === 1 ? ' goal copied' : ' goals copied'));
+  toast('Goal added');
 }
 
 function openGoalModal(id, prefill) {
@@ -1944,6 +1735,7 @@ function openGoalModal(id, prefill) {
       document.getElementById('gf-description').value = g.description || '';
       document.getElementById('gf-cat').value = g.cat;
       document.getElementById('gf-maxscore').value = g.maxScore;
+      document.getElementById('gf-target').value = (g.target == null ? '' : g.target);
       document.getElementById('gf-particulars').value = g.particulars || '';
     }
   } else if (prefill) {
@@ -1956,6 +1748,7 @@ function openGoalModal(id, prefill) {
     document.getElementById('gf-description').value = prefill.description || '';
     document.getElementById('gf-cat').value = '';
     document.getElementById('gf-maxscore').value = '';
+    document.getElementById('gf-target').value = '';
     document.getElementById('gf-particulars').value = '';
   } else {
     document.getElementById('gf-year').value = currentAcademicYearGuess();
@@ -1969,10 +1762,13 @@ function openGoalModal(id, prefill) {
     document.getElementById('gf-description').value = '';
     document.getElementById('gf-cat').value = '';
     document.getElementById('gf-maxscore').value = '';
+    document.getElementById('gf-target').value = '';
     document.getElementById('gf-particulars').value = '';
   }
   var _c = document.getElementById('gf-context');
   if (_c) _c.textContent = [document.getElementById('gf-member').value, (document.getElementById('gf-goal').value || '') + (document.getElementById('gf-weightage').value ? ' (' + document.getElementById('gf-weightage').value + '%)' : '')].filter(Boolean).join(' \u00B7 ');
+  document.getElementById('gf-err').hidden = true;
+  Array.prototype.forEach.call(document.querySelectorAll('#goal-modal .is-bad'), function (x) { x.classList.remove('is-bad'); });
   openModal('goal-modal');
 }
 
@@ -1992,9 +1788,13 @@ function saveGoal() {
   const maxScore = parseFloat(document.getElementById('gf-maxscore').value);
   const particulars = document.getElementById('gf-particulars').value.trim();
 
-  if (!year||!dept||!member||!goal||isNaN(weightage)||!cat||isNaN(maxScore)) {
-    toast('Please fill all mandatory fields (*)'); return;
-  }
+  if (!cat) { sgErr('gf-err', 'Give the activity a name.', document.getElementById('gf-cat')); return; }
+  if (DB.goals.some(function (x) { return x.id !== editingGoalId && x.year === year && x.dept === dept && x.member === member && x.goal === goal && String(x.cat).trim().toLowerCase() === cat.toLowerCase(); })) { sgErr('gf-err', 'This goal already has an activity called "' + cat + '".', document.getElementById('gf-cat')); return; }
+  if (isNaN(maxScore) || maxScore < 0) { sgErr('gf-err', 'Give the activity a max score.', document.getElementById('gf-maxscore')); return; }
+  const targetRaw = document.getElementById('gf-target').value.trim();
+  if (targetRaw !== '' && (isNaN(Number(targetRaw)) || Number(targetRaw) < 0)) { sgErr('gf-err', 'A target must be a number, 0 or more.', document.getElementById('gf-target')); return; }
+  if (targetRaw !== '' && !HAS_MEASURES) { sgErr('gf-err', sgMigrateMsg(), document.getElementById('gf-target')); return; }
+  if (!year||!dept||!member||!goal||isNaN(weightage)) { sgErr('gf-err', 'This activity is not linked to a goal. Close this window and try again.'); return; }
   // Permission: you can only add/edit SMART Goals you own (or, for a dept head,
   // in your department; admins may edit anyone's).
   if (!canEditGoal({ dept: dept, member: member })) {
@@ -2008,22 +1808,32 @@ function saveGoal() {
   const prevRow = editingGoalId ? DB.goals.find(x=>x.id===editingGoalId) : null;
   const sibling = DB.goals.find(x=>x.year===year && x.dept===dept && x.member===member && x.goal===goal && x.successMeasures);
   const successMeasures = (prevRow && prevRow.goal===goal && prevRow.successMeasures) || (sibling && sibling.successMeasures) || (prevRow && prevRow.successMeasures);
-  const g = { id: editingGoalId||uid(), year, dept, member, goal, weightage, description, cat, particulars, maxScore };
+  const g = { id: editingGoalId||uid(), year, dept, member, goal, weightage, description, cat, particulars, maxScore, target: targetRaw === '' ? '' : Number(targetRaw) };
   if (successMeasures !== undefined) g.successMeasures = successMeasures;
+  if (prevRow && prevRow.goal === goal && prevRow.cat !== cat) sgFollowRename(year, dept, member, goal, null, prevRow.cat, cat);
   if (editingGoalId) { const i=DB.goals.findIndex(x=>x.id===editingGoalId); if(i>-1) DB.goals[i]=g; }
   else DB.goals.push(g);
   save(); populateAllSelects(); closeModal('goal-modal'); renderSmartGoals(); renderSidebar();
-  toast('SMART Goal saved');
+  toast(editingGoalId ? 'Activity updated' : 'Activity added');
 }
 
+// The extra line in a delete pop-up: tasks that point at what is being deleted, and a goal's last activity.
+function sgDeleteNote(row, wholeGoal) {
+  if (!row) return '';
+  var n = sgTaskCount(row.year, row.dept, row.member, row.goal, wholeGoal ? null : row.cat), note = '';
+  if (!wholeGoal && DB.goals.filter(function (x) { return x.year === row.year && x.dept === row.dept && x.member === row.member && x.goal === row.goal; }).length === 1)
+    note += ' This is the goal\u2019s last activity, so the goal goes too.';
+  if (n) note += ' ' + n + (n === 1 ? ' task' : ' tasks') + ' in the Monthly Plan use' + (n === 1 ? 's' : '') + ' ' + (wholeGoal ? 'it' : 'this activity') + ' and will stay, but no longer belong to ' + (wholeGoal ? 'a goal' : 'it') + '.';
+  return note;
+}
 function deleteGoal(id) {
   const g0 = DB.goals.find(g=>g.id===id);
   if (g0 && !canEditGoal(g0)) { toast('You can only delete your own SMART Goals'); return; }
-  sgConfirm('Are you sure you want to delete this record?', {title:'Delete activity', danger:true, okText:'Delete'}).then(function (ok) {
+  sgConfirm('Delete the activity "' + ((g0 && g0.cat) || 'this activity') + '"? This cannot be undone.' + sgDeleteNote(g0, false), {title:'Delete activity', danger:true, okText:'Delete'}).then(function (ok) {
     if (!ok) return;
     DB.goals = DB.goals.filter(g=>g.id!==id);
     save(); populateAllSelects(); renderSmartGoals(); renderSidebar();
-    toast('Deleted');
+    toast('Activity deleted');
   });
 }
 
@@ -2045,13 +1855,12 @@ function editGoalGroup(year, dept, member, goal) {
   editingGoalGroup = { year, dept, member, goal };
   document.getElementById('gg-goal').value = goal;
   document.getElementById('gg-weightage').value = rows.length ? rows[0].weightage : '';
-  document.getElementById('gg-description').value = rows.length ? (rows[0].description || '') : '';
-  const smRow = rows.find(x => x.successMeasures);
-  const smBtn = document.getElementById('gg-success-btn');
-  if (smBtn) smBtn.innerHTML = smRow ? sgIc('eye') + ' View / Edit Success Measures' : '+ Add Success Measures';
   document.getElementById('gg-context').textContent = `${member} · ${dept} · ${academicYearShort(year)}`;
   var _others = sgpGroups(year, dept, member).filter(function (g) { return g.goal !== goal; }).reduce(function (t, g) { return t + (parseFloat(g.weightage) || 0); }, 0);
-  var _h = document.getElementById('gg-hint'); if (_h) _h.textContent = 'Up to ' + (Math.round((100 - _others) * 100) / 100) + '% available';
+  _ggMax = Math.round((100 - _others) * 100) / 100;
+  sgWtHint('gg-weightage', 'gg-hint', _ggMax);
+  document.getElementById('gg-err').hidden = true;
+  Array.prototype.forEach.call(document.querySelectorAll('#goalgroup-modal .is-bad'), function (x) { x.classList.remove('is-bad'); });
   openModal('goalgroup-modal');
 }
 function saveGoalGroup() {
@@ -2059,28 +1868,30 @@ function saveGoalGroup() {
   const { year, dept, member, goal: oldGoal } = editingGoalGroup;
   const newGoal = document.getElementById('gg-goal').value.trim();
   const weightage = parseFloat(document.getElementById('gg-weightage').value);
-  const description = document.getElementById('gg-description').value.trim();
-  if (!newGoal || isNaN(weightage)) { toast('SMART Goal name and weightage are required'); return; }
+  if (!newGoal) { sgErr('gg-err', 'Enter the goal name.', document.getElementById('gg-goal')); return; }
+  if (isNaN(weightage) || weightage <= 0) { sgErr('gg-err', 'Enter how much this goal counts, as a percentage.', document.getElementById('gg-weightage')); return; }
   var othersTotal = sgpGroups(year, dept, member).filter(function (g) { return g.goal !== oldGoal; }).reduce(function (t, g) { return t + (parseFloat(g.weightage) || 0); }, 0);
-  if (othersTotal + weightage > 100.0001) { toast('The total would be ' + (Math.round((othersTotal + weightage) * 100) / 100) + '%. The most this goal can have is ' + (Math.round((100 - othersTotal) * 100) / 100) + '%.'); return; }
+  if (othersTotal + weightage > 100.0001) { sgErr('gg-err', 'The goals would add up to ' + (Math.round((othersTotal + weightage) * 100) / 100) + '%. The most this goal can have is ' + (Math.round((100 - othersTotal) * 100) / 100) + '%.', document.getElementById('gg-weightage')); return; }
+  if (newGoal !== oldGoal && sgpGroups(year, dept, member).some(function (g) { return g.goal === newGoal; })) { sgErr('gg-err', '"' + newGoal + '" is already one of this person\u2019s goals.', document.getElementById('gg-goal')); return; }
   if (!DB.settings.goalNames.includes(newGoal)) DB.settings.goalNames.push(newGoal);
   DB.goals.forEach(g => {
     if (g.year===year && g.dept===dept && g.member===member && g.goal===oldGoal) {
-      g.goal = newGoal; g.weightage = weightage; g.description = description;
+      g.goal = newGoal; g.weightage = weightage;
     }
   });
+  if (newGoal !== oldGoal) sgFollowRename(year, dept, member, oldGoal, newGoal, null, null);
   editingGoalGroup = null;
   save(); populateAllSelects(); closeModal('goalgroup-modal'); renderSmartGoals(); renderSidebar(); hpFlashNow('.sgp-meter');
-  toast('SMART Goal updated');
+  toast('Goal updated');
 }
 function deleteGoalGroup(year, dept, member, goal) {
   if (!canEditGoal({ dept: dept, member: member })) { toast('You can only delete your own SMART Goals'); return; }
   const rows = DB.goals.filter(g => g.year===year && g.dept===dept && g.member===member && g.goal===goal);
-  sgConfirm(`Are you sure you want to delete SMART Goal "${goal}" and all ${rows.length} activit${rows.length===1?'y':'ies'}? This cannot be undone.`, {title:'Delete SMART Goal', danger:true, okText:'Delete'}).then(function (ok) {
+  sgConfirm(`Delete the goal "${goal}" and its ${rows.length} activit${rows.length===1?'y':'ies'}? This cannot be undone.` + sgDeleteNote(rows[0], true), {title:'Delete goal', danger:true, okText:'Delete'}).then(function (ok) {
     if (!ok) return;
     DB.goals = DB.goals.filter(g => !(g.year===year && g.dept===dept && g.member===member && g.goal===goal));
     save(); populateAllSelects(); renderSmartGoals(); renderSidebar();
-    toast('SMART Goal deleted');
+    toast('Goal deleted');
   });
 }
 
@@ -2099,13 +1910,6 @@ function canEditMgrTaskFields(t) {
   if (currentUser.role === ROLES.ADMIN) return true;
   return isBelowMe(t.member, t.dept);
 }
-// Academic-year-aware month position (June=0 … May=11) for sorting reviews latest-first.
-function sgAyMonthPos(month) { var i = MONTHS.indexOf(month); return i < 0 ? -1 : (i - 5 + 12) % 12; }
-function sgReviewSortKey(a, b) {
-  var ya = String(a.year || ''), yb = String(b.year || '');
-  if (ya !== yb) return yb.localeCompare(ya);            // newer academic year first
-  return sgAyMonthPos(b.month) - sgAyMonthPos(a.month);  // later month in the year first
-}
 // Generic review-summary callout (blank value renders nothing).
 function sgReviewNoteHtml(icon, label, val) {
   if (!val || !String(val).trim()) return '';
@@ -2113,164 +1917,15 @@ function sgReviewNoteHtml(icon, label, val) {
 }
 
 // ── MONTHLY PLAN ──
-const COL_DEFS = [
-  {key:'year',      grp:'plan',   label:'Academic Year', w:125},
-  {key:'month',     grp:'plan',   label:'Month', w:75},
-  {key:'week',      grp:'plan',   label:'Week', w:65},
-  {key:'dept',      grp:'plan',   label:'Dept', w:90},
-  {key:'member',    grp:'plan',   label:'Member', w:130},
-  {key:'goal',      grp:'plan',   label:'SMART Goal', w:140},
-  {key:'cat',       grp:'plan',   label:'Activity', w:120},
-  {key:'subcat',    grp:'plan',   label:'Sub-Activity', w:120},
-  {key:'action',    grp:'plan',   label:'Action Point', w:230},
-  {key:'planned',   grp:'plan',   label:'Planned', w:70},
-  {key:'plannedItems', grp:'plan',label:'Planned Items', w:80},
-  {key:'est',       grp:'plan',   label:'Est Hrs', w:70},
-  {key:'tgtDate',   grp:'plan',   label:'Target Date', w:110},
-  {key:'compDate',  grp:'status', label:'Comp Date', w:115},
-  {key:'actualHrs', grp:'status', label:'Actual Hrs', w:85},
-  {key:'actualItems',grp:'status',label:'Actual Items', w:90},
-  {key:'status',    grp:'status', label:'Status', w:120},
-  {key:'deviation', grp:'status', label:'Deviation', w:140},
-  {key:'helpNeeded',grp:'status', label:'Help Needed', w:140},
-  {key:'revisedTgtDate', grp:'status', label:'Revised Date', w:110},
-  {key:'managerGrade',   grp:'mgr', label:'Mgr Grade', w:95},
-  {key:'managerComment', grp:'mgr', label:'Mgr Comment', w:110},
-  {key:'actions',   grp:'act',    label:'Actions', w:130}
+// The columns of the Excel download, in order.
+const PLAN_EXPORT_COLS = [
+  {key:'year', label:'Academic Year', w:125}, {key:'month', label:'Month', w:75}, {key:'week', label:'Week', w:65},
+  {key:'dept', label:'Dept', w:90}, {key:'member', label:'Member', w:130}, {key:'goal', label:'SMART Goal', w:140},
+  {key:'cat', label:'Activity', w:120}, {key:'action', label:'Action Point', w:230}, {key:'planned', label:'Planned', w:70},
+  {key:'plannedItems', label:'Planned Items', w:80}, {key:'est', label:'Est Hrs', w:70}, {key:'tgtDate', label:'Target Date', w:110},
+  {key:'compDate', label:'Completed On', w:115}, {key:'actualHrs', label:'Actual Hrs', w:85}, {key:'actualItems', label:'Actual Items', w:90},
+  {key:'status', label:'Status', w:120}, {key:'deviation', label:'Reason for delay or change', w:160}, {key:'helpNeeded', label:'Help Needed', w:140}
 ];
-const GRP_LABEL = {plan:'Plan', status:'Status Update', mgr:'Manager', act:'Actions'};
-const GRP_CLASS = {plan:'plan', status:'status', mgr:'mgr', act:'act'};
-
-function isColHidden(key) { return (DB.uiPrefs.hiddenPlanCols||[]).includes(key); }
-function toggleColumn(key, show) {
-  if (!DB.uiPrefs) DB.uiPrefs = { hiddenPlanCols: [] };
-  const set = new Set(DB.uiPrefs.hiddenPlanCols||[]);
-  if (show) set.delete(key); else set.add(key);
-  DB.uiPrefs.hiddenPlanCols = [...set];
-  saveUiPrefs();   // persist the choice immediately (per-user), survives refresh
-  save(); renderPlan();
-}
-function toggleColsPanel() {
-  const panel = document.getElementById('cols-panel');
-  if (!panel.classList.contains('open')) renderColsPanel();
-  panel.classList.toggle('open');
-}
-document.addEventListener('click', e => {
-  const wrap = document.querySelector('.cols-panel-wrap');
-  if (wrap && !wrap.contains(e.target)) document.getElementById('cols-panel')?.classList.remove('open');
-});
-function renderColsPanel() {
-  let html = '';
-  ['plan','status'].forEach(grp => {
-    html += `<div class="cols-panel-group">${GRP_LABEL[grp]}</div>`;
-    COL_DEFS.filter(c=>c.grp===grp).forEach(c => {
-      html += `<label><input type="checkbox" ${isColHidden(c.key)?'':'checked'} onchange="toggleColumn('${c.key}', this.checked)"> ${esc(c.label)}</label>`;
-    });
-  });
-  document.getElementById('cols-panel').innerHTML = html;
-}
-
-// Manager Grade/Comment columns are visible ONLY to admins, dept heads, and
-// anyone who is a reporting manager (has reportees). Plain members never see them.
-function canSeeMgrCols() {
-  return currentUser.role === ROLES.ADMIN || amIManager();
-}
-function visibleCols() {
-  return COL_DEFS.filter(c => {
-    if (c.grp === 'mgr') return true;   // Manager columns visible to all; members see them view-only
-    return c.grp === 'act' || !isColHidden(c.key);
-  });
-}
-
-function renderPlanHead() {
-  const cols = visibleCols();
-  const grpCounts = {};
-  cols.forEach(c => grpCounts[c.grp] = (grpCounts[c.grp]||0)+1);
-  let grpRow = '<tr class="grp-hd">';
-  ['plan','status','mgr','act'].forEach(g => { if (grpCounts[g]) grpRow += `<th class="g-${g}" colspan="${grpCounts[g]}">${GRP_LABEL[g]}</th>`; });
-  grpRow += '</tr>';
-  let colRow = '<tr class="col-hd">' + cols.map(c => `<th class="h-${c.grp==='act'?'act':c.grp}" data-col="${c.key}">${esc(c.label)}</th>`).join('') + '</tr>';
-  // Fixed column widths: colgroup + table-layout:fixed so columns never grow/shrink
-  // with content; long text wraps to the next line instead.
-  const tbl = document.getElementById('plan-thead').parentElement;
-  if (tbl) {
-    let cg = tbl.querySelector('colgroup.plan-cg');
-    if (!cg) { cg = document.createElement('colgroup'); cg.className = 'plan-cg'; tbl.insertBefore(cg, tbl.firstChild); }
-    cg.innerHTML = cols.map(c => `<col style="width:${c.w||100}px">`).join('');
-    tbl.style.tableLayout = 'fixed';
-    tbl.style.width = cols.reduce((a,c)=>a+(c.w||100),0) + 'px';
-  }
-  document.getElementById('plan-thead').innerHTML = grpRow + colRow;
-}
-
-function dateChip(val) { return `<span style="font-size:11px;color:var(--text2);white-space:nowrap">${val?formatDate(val):'—'}</span>`; }
-function dateCellEditable(id, field, val) {
-  const label = val ? formatDate(val) : 'Set date';
-  return `<td class="c-status" style="white-space:nowrap">
-    <button type="button" class="sg-date-btn" onclick="sgToggleDate(this)" title="Set date">${sgIc('calendar')} <span class="sg-date-val">${label}</span></button>
-    <input class="tbl-input sg-date-input" type="date" value="${val||''}" data-id="${id}" data-field="${field}" onchange="sgSyncDate(this)" style="display:none;min-width:130px">
-  </td>`;
-}
-
-function planCellHtml(t, key) {
-  const ed = canEditTask(t);
-  switch(key) {
-    case 'year': return `<td class="c-plan" style="font-size:11px;color:var(--text3)">${esc(t.year)}</td>`;
-    case 'month': return `<td class="c-plan" style="white-space:nowrap;font-size:12px">${esc(t.month)}</td>`;
-    case 'week': return `<td class="c-plan" style="white-space:nowrap;font-size:12px;font-weight:600">${esc(t.week)}</td>`;
-    case 'dept': return `<td class="c-plan" style="font-size:11px;color:var(--text2)">${esc(t.dept)}</td>`;
-    case 'member': return `<td class="c-plan" style="font-weight:500">${esc(t.member)}</td>`;
-    case 'goal': return `<td class="c-plan"><span class="goal-pill ${goalColor(t.goal)}">${esc(t.goal)}</span></td>`;
-    case 'cat': return `<td class="c-plan" style="font-size:11px;color:var(--text2)">${esc(t.cat||'—')}</td>`;
-    case 'subcat': return `<td class="c-plan" style="font-size:11px">${esc(t.subcat||'—')}</td>`;
-    case 'action': return `<td class="c-plan" style="font-size:12px">${esc(t.action)}</td>`;
-    case 'planned': return `<td class="c-plan">${planBadge(t.planned)}</td>`;
-    case 'plannedItems': return `<td class="c-plan" style="text-align:right">${t.plannedItems===''||t.plannedItems==null?'—':t.plannedItems}</td>`;
-    case 'est': return `<td class="c-plan" style="text-align:right;font-weight:600">${t.est||0}</td>`;
-    case 'tgtDate': return `<td class="c-plan" style="font-size:11px;white-space:nowrap;color:var(--text2)">${formatDate(t.tgtDate)}</td>`;
-    case 'compDate': return ed ? dateCellEditable(t.id,'compDate',t.compDate)
-      : `<td class="c-status" style="white-space:nowrap">${dateChip(t.compDate)}</td>`;
-    case 'actualHrs': return ed
-      ? `<td class="c-status"><input class="tbl-input" type="number" step="0.5" min="0" value="${t.actualHrs||0}" data-id="${t.id}" data-field="actualHrs" style="width:100%"></td>`
-      : `<td class="c-status" style="text-align:right">${t.actualHrs||0}</td>`;
-    case 'actualItems': return ed
-      ? `<td class="c-status"><input class="tbl-input" type="number" min="0" value="${t.actualItems===''||t.actualItems==null?'':t.actualItems}" data-id="${t.id}" data-field="actualItems" style="width:100%"></td>`
-      : `<td class="c-status" style="text-align:right">${t.actualItems===''||t.actualItems==null?'—':t.actualItems}</td>`;
-    case 'status': return ed
-      ? `<td class="c-status"><select class="tbl-select" data-id="${t.id}" data-field="status" style="width:100%">${['Planned','Completed','In Process','Pending','On Hold','Cancelled'].map(s=>`<option value="${s}"${t.status===s?' selected':''}>${s}</option>`).join('')}</select></td>`
-      : `<td class="c-status">${statusBadge(t.status)}</td>`;
-    case 'deviation': return ed
-      ? `<td class="c-status"><input class="tbl-input" type="text" value="${esc(t.deviation||'')}" placeholder="Deviation…" data-id="${t.id}" data-field="deviation" style="width:100%"></td>`
-      : `<td class="c-status" style="font-size:11px;color:var(--text2)">${esc(t.deviation||'—')}</td>`;
-    case 'helpNeeded': return ed
-      ? `<td class="c-status"><input class="tbl-input" type="text" value="${esc(t.helpNeeded||'')}" placeholder="Help needed…" data-id="${t.id}" data-field="helpNeeded" style="width:100%"></td>`
-      : `<td class="c-status" style="font-size:11px;color:var(--text2)">${esc(t.helpNeeded||'—')}</td>`;
-    case 'managerGrade': {
-      const _gt = gradeTitle(t.managerGrade);
-      if (canEditMgrTaskFields(t)) {
-        return `<td class="c-mgr" style="text-align:center" title="${esc(_gt)}"><select class="tbl-select" onchange="sgSetGrade('${t.id}',this.value)" style="width:100%">${['','A','B','C'].map(x=>`<option value="${x}"${t.managerGrade===x?' selected':''}>${x||'—'}</option>`).join('')}</select></td>`;
-      }
-      return `<td class="c-mgr" style="text-align:center">${t.managerGrade?`<span title="${esc(_gt)}" style="display:inline-block;min-width:22px;padding:2px 8px;border-radius:20px;font-weight:700;font-size:11px;background:var(--surface2);border:1px solid var(--border2)">${esc(t.managerGrade)}</span>`:`<span style="color:var(--text3)" title="No grade">—</span>`}</td>`;
-    }
-    case 'managerComment': {
-      const _has = !!(t.managerComment && String(t.managerComment).trim());
-      const _ed = canEditMgrTaskFields(t);
-      const _icon = _ed ? sgIc('edit') : sgIc('eye');
-      const _ttl = _ed ? 'View / edit manager comment' : 'View manager comment';
-      return `<td class="c-mgr" style="text-align:center"><button type="button" class="btn btn-secondary btn-sm" onclick="openMgrComment('${t.id}')" title="${_ttl}" style="padding:2px 9px">${_icon}${_has?' •':''}</button></td>`;
-    }
-    case 'revisedTgtDate': return ed ? dateCellEditable(t.id,'revisedTgtDate',t.revisedTgtDate)
-      : `<td class="c-status" style="white-space:nowrap">${dateChip(t.revisedTgtDate)}</td>`;
-    case 'actions': return ed ? `<td class="c-act">
-      <div class="actions-cell">
-        <button class="btn btn-save btn-sm" onclick="saveInlineRow('${t.id}')" title="Save row">${sgIc('save')}</button>
-        <button class="btn btn-secondary btn-sm" onclick="openEditTask('${t.id}')" title="Edit task">${sgIc('edit')}</button>
-        <button class="btn btn-danger btn-sm" onclick="deleteTask('${t.id}')" title="Delete">${sgIc('trash')}</button>
-      </div>
-    </td>` : `<td class="c-act"><span style="font-size:11px;color:var(--text3)">View only</span></td>`;
-    default: return '<td></td>';
-  }
-}
 
 // ══════════ MONTHLY PLAN: people list on the left, task cards on the right ══════════
 var mpPerson = '', mpSynced = '', mpOpen = {}, _mpQ = '';
@@ -2300,7 +1955,7 @@ function mpDept(name) {
   refreshMpDeptScopedDropdowns(); renderPlan();
 }
 function mpWeek(w) { document.getElementById('mp-week').value = w; renderPlan(); }
-function mpToggle(id) { mpOpen[id] = !mpOpen[id]; var c = document.getElementById('row-' + id); if (c) c.classList.toggle('is-open', !!mpOpen[id]); }
+function mpToggle(id) { mpOpen[id] = !mpOpen[id]; var c = document.getElementById('row-' + id); if (c) { c.classList.toggle('is-open', !!mpOpen[id]); var m = c.querySelector('.mpt-main'); if (m) m.setAttribute('aria-expanded', mpOpen[id] ? 'true' : 'false'); } }
 
 function renderPlan() {
   var yEl = document.getElementById('mp-year'), mEl = document.getElementById('mp-month'), dEl = document.getElementById('mp-dept');
@@ -2373,7 +2028,6 @@ function renderMpMain(year, month, dept) {
   // summary
   var live = all.filter(function (t) { return t.status !== 'Cancelled'; });
   var done = live.filter(function (t) { return t.status === 'Completed'; }).length;
-  var open = live.filter(function (t) { return t.status !== 'Completed' && t.status !== 'On Hold'; }).length;
   var late = all.filter(isTaskOverdue).length;
   var est = all.reduce(function (a, t) { return a + (parseFloat(t.est) || 0); }, 0), act = all.reduce(function (a, t) { return a + (parseFloat(t.actualHrs) || 0); }, 0);
   var r2 = function (v) { v = Math.round(v * 100) / 100; return v; };
@@ -2385,7 +2039,6 @@ function renderMpMain(year, month, dept) {
     + '<div class="mp-tiles">'
     + '<div class="mp-tile"><span>Tasks' + hpTip(HP_TIPS.mpTasks) + '</span><b>' + all.length + '</b><em>' + (all.length - live.length ? (all.length - live.length) + ' cancelled' : 'this month') + '</em></div>'
     + '<div class="mp-tile"><span>Completed' + hpTip(HP_TIPS.mpDone) + '</span><b>' + done + '</b><em>' + pct + '% of ' + live.length + '</em><div class="mp-prog"><i style="width:' + pct + '%"></i></div></div>'
-    + '<div class="mp-tile"><span>Open' + hpTip(HP_TIPS.mpOpen) + '</span><b>' + open + '</b><em>to do or in progress</em></div>'
     + '<div class="mp-tile' + (late ? ' is-late' : '') + '"><span>Overdue' + hpTip(HP_TIPS.mpLate) + '</span><b>' + late + '</b><em>past target, not done</em></div>'
     + '<div class="mp-tile"><span>Hours' + hpTip(HP_TIPS.mpHours) + '</span><b>' + r2(act) + ' / ' + r2(est) + '</b><em>actual / estimated</em></div></div>';
 
@@ -2404,11 +2057,14 @@ function renderMpMain(year, month, dept) {
   tasks.sort(function (a, b) {
     var wa = WEEKS.indexOf(a.week), wb = WEEKS.indexOf(b.week);
     if (wa !== wb) return wa - wb;
+    // soonest target date first, then the order they were added
+    var da = a.tgtDate || '9999', db = b.tgtDate || '9999';
+    if (da !== db) return da < db ? -1 : 1;
     var ca = a.createdAt || '', cb = b.createdAt || '';
-    return ca === cb ? 0 : (ca < cb ? 1 : -1);
+    return ca === cb ? 0 : (ca < cb ? -1 : 1);
   });
   if (!tasks.length) {
-    listEl.innerHTML = '<div class="hp-empty" style="background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:40px 16px;margin-top:14px"><b>' + (all.length ? 'No tasks match' : 'No tasks planned') + '</b>' + (all.length ? 'Change the week, status or search.' : (canAdd ? 'Use \u201C+ Add task\u201D to plan ' + esc(month) + '. Each task is linked to one of your SMART Goals, so add your goals first if you have not.' : 'Nothing has been planned for ' + esc(month) + ' yet.')) + '</div>';
+    listEl.innerHTML = '<div class="hp-empty" style="background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:40px 16px;margin-top:14px"><b>' + (all.length ? 'No tasks match' : 'No tasks planned') + '</b>' + (all.length ? 'Change the week, status or search.' : (canAdd ? 'Plan ' + esc(month) + ' by adding the tasks you will do. Each task is linked to one of your goals, so set your goals first if you have not.<br><button type="button" class="btn btn-primary" style="margin-top:16px" onclick="openAddTask()">+ Add the first task</button>' : 'Nothing has been planned for ' + esc(month) + ' yet.')) + '</div>';
     return;
   }
   var html = '', lastWeek = null;
@@ -2424,65 +2080,71 @@ function renderMpMain(year, month, dept) {
   if (hpFlashId) { var _fc = document.getElementById('row-' + hpFlashId); if (_fc) _fc.classList.add('hp-flash'); hpFlashId = null; }
 }
 
+function mpLateText(t) {
+  var n = sgDaysLate(t.tgtDate, mpTodayStr());
+  return !n || n < 1 ? 'today' : n + (n === 1 ? ' day' : ' days');
+}
+function mpMetaHtml(t) {
+  return '<span class="goal-pill ' + goalColor(t.goal) + '">' + esc(t.goal) + '</span>'
+    + (t.cat ? '<span>' + esc(t.cat) + '</span>' : '')
+    + '<span>Target ' + esc(formatDate(t.tgtDate)) + '</span>'
+    + (t.status === 'Completed' && t.compDate ? '<span>Done ' + esc(formatDate(t.compDate)) + '</span>' : '')
+    + '<span>' + (t.est || 0) + ' h est</span>'
+    + (isTaskOverdue(t) ? '<span class="mpt-lt">Late by ' + mpLateText(t) + '</span>' : '');
+}
 function mpCard(t) {
-  var ed = canEditTask(t), mg = canEditMgrTaskFields(t), late = isTaskOverdue(t);
+  var ed = canEditTask(t), late = isTaskOverdue(t);
   var sc = String(t.status || 'Planned').replace(/\s+/g, '-');
   var id = t.id, isOpen = !!mpOpen[id];
-  var meta = '<span class="goal-pill ' + goalColor(t.goal) + '">' + esc(t.goal) + '</span>'
-    + (t.cat ? '<span>' + esc(t.cat) + (t.subcat ? ' \u203A ' + esc(t.subcat) : '') + '</span>' : '')
-    + '<span>Target ' + esc(formatDate(t.tgtDate)) + '</span><span>' + (t.est || 0) + ' h est</span>'
-    + (t.managerGrade ? '<span>Grade ' + esc(t.managerGrade) + '</span>' : '');
+  var meta = mpMetaHtml(t);
   var f = function (label, key, type, val, extra) {
     if (!ed) return '<div><label>' + label + '</label><div class="mpt-ro">' + (val === '' || val == null ? '\u2014' : esc(type === 'date' ? formatDate(val) : val)) + '</div></div>';
-    return '<div' + (extra || '') + '><label>' + label + '</label><input data-f="' + key + '" type="' + type + '" value="' + esc(val == null ? '' : val) + '"' + (type === 'number' ? ' min="0" step="0.5"' : '') + '></div>';
+    return '<div' + (extra || '') + '><label>' + label + '</label><input data-f="' + key + '" type="' + type + '" value="' + esc(val == null ? '' : val) + '"' + (type === 'number' ? ' min="0" step="0.5"' : '') + ' oninput="mpErrClear(this)"></div>';
   };
   var statusField = ed
-    ? '<div><label>Status</label><select data-f="status" onchange="mpStatusChange(this,\'' + id + '\')">' + MP_STATUS.map(function (x) { return '<option' + (t.status === x ? ' selected' : '') + '>' + x + '</option>'; }).join('') + '</select></div>'
+    ? '<div><label>Status</label><select data-f="status">' + MP_STATUS.map(function (x) { return '<option' + (t.status === x ? ' selected' : '') + '>' + x + '</option>'; }).join('') + '</select></div>'
     : '<div><label>Status</label><div class="mpt-ro">' + statusBadge(t.status) + '</div></div>';
   var body = '<h5 class="mpt-h">Status update</h5><div class="mpt-g">' + statusField
-    + f('Completed on', 'compDate', 'date', t.compDate) + f('Actual hours', 'actualHrs', 'number', t.actualHrs || 0) + f('Actual items', 'actualItems', 'number', t.actualItems)
-    + f('New target date', 'revisedTgtDate', 'date', t.revisedTgtDate) + f('Why it changed', 'deviation', 'text', t.deviation, ' class="w2"') + f('Help needed', 'helpNeeded', 'text', t.helpNeeded) + '</div>'
-    + (ed ? '<div class="mpt-bar"><button class="btn btn-primary btn-sm" onclick="mpSave(\'' + id + '\')">Save update</button><span class="sp"></span>'
+    + f('Actual hours', 'actualHrs', 'number', t.actualHrs || 0) + f('Actual items', 'actualItems', 'number', t.actualItems)
+    + f('Reason for delay or change', 'deviation', 'text', t.deviation, ' class="w2"') + f('Help needed', 'helpNeeded', 'text', t.helpNeeded, ' class="w2"') + '</div>'
+    + (ed ? '<div class="mpt-bar"><button class="btn btn-primary btn-sm" onclick="mpSave(\'' + id + '\')">Save update</button><span class="mpt-err" role="alert" hidden></span><span class="sp"></span>'
         + '<button class="btn btn-secondary btn-sm" onclick="openEditTask(\'' + id + '\')">' + sgIc('edit') + ' Edit task</button>'
         + '<button class="btn btn-danger btn-sm" onclick="deleteTask(\'' + id + '\')">' + sgIc('trash') + ' Delete</button></div>' : '');
-  // manager feedback
-  var hasC = !!(t.managerComment && String(t.managerComment).trim());
-  if (mg || t.managerGrade || hasC) {
-    body += '<div class="mpt-mgr"><h5 class="mpt-h">Manager feedback</h5>';
-    if (mg) {
-      body += '<span class="mpt-grades">' + ['A', 'B', 'C'].map(function (g) { return '<button type="button" class="mpt-gr' + (t.managerGrade === g ? ' is-on' : '') + '" title="' + esc(gradeTitle(g)) + '" onclick="sgSetGrade(\'' + id + '\',\'' + (t.managerGrade === g ? '' : g) + '\')">' + g + '</button>'; }).join('') + '</span>'
-        + '<span style="font-size:12px;color:var(--text3)">' + (t.managerGrade ? esc(gradeTitle(t.managerGrade)) : 'Choose a grade') + '</span>'
-        + '<textarea data-mc="' + id + '" placeholder="Comment for ' + esc(t.member) + '">' + esc(t.managerComment || '') + '</textarea>'
-        + '<div class="mpt-bar"><button class="btn btn-secondary btn-sm" onclick="mpSaveComment(\'' + id + '\')">Save comment</button></div>';
-    } else {
-      body += (t.managerGrade ? '<div class="mpt-ro"><b>Grade ' + esc(t.managerGrade) + '</b> \u2014 ' + esc(gradeTitle(t.managerGrade).replace(/^[ABC] \u2014 /, '')) + '</div>' : '') + (hasC ? '<div class="mpt-ro">' + esc(t.managerComment) + '</div>' : '');
-    }
-    body += '</div>';
-  }
   var done = ed && t.status !== 'Completed' && t.status !== 'Cancelled'
     ? '<button type="button" class="mpt-done" onclick="event.stopPropagation();mpDone(\'' + id + '\')">Mark done</button>' : '';
   return '<article class="mpt s-' + sc + (late ? ' is-late' : '') + (isOpen ? ' is-open' : '') + '" id="row-' + id + '">'
-    + '<div class="mpt-main" onclick="mpToggle(\'' + id + '\')"><div class="mpt-t"><h4>' + esc(t.action) + '</h4><p>' + meta + '</p></div>'
-    + (late ? '<span class="mpt-late">Overdue</span>' : '') + statusBadge(t.status) + done + '<span class="mpt-chev">\u203A</span></div>'
+    + '<div class="mpt-main" role="button" tabindex="0" aria-expanded="' + (isOpen ? 'true' : 'false') + '" onclick="mpToggle(\'' + id + '\')" onkeydown="if(event.target===this&&(event.key===\'Enter\'||event.key===\' \')){event.preventDefault();mpToggle(\'' + id + '\')}"><div class="mpt-t"><h4>' + esc(t.action) + '</h4><p>' + meta + '</p></div>'
+    + statusBadge(t.status) + done + '<span class="mpt-chev">\u203A</span></div>'
     + '<div class="mpt-body">' + body + '</div></article>';
 }
 
-function mpStatusChange(sel, id) {
-  var card = document.getElementById('row-' + id); if (!card) return;
-  var comp = card.querySelector('[data-f="compDate"]');
-  if (sel.value === 'Completed' && comp && !comp.value) comp.value = mpTodayStr();
+function mpErr(card, msg, field) {
+  var e = card.querySelector('.mpt-err'); if (e) { e.textContent = msg; e.hidden = false; }
+  var el = field ? card.querySelector('[data-f="' + field + '"]') : null;
+  if (el) { el.classList.add('is-bad'); try { el.focus(); } catch (x) {} }
+}
+function mpErrClear(el) {
+  if (el && el.classList) el.classList.remove('is-bad');
+  var card = el && el.closest ? el.closest('.mpt') : null, e = card && card.querySelector('.mpt-err'); if (e) e.hidden = true;
 }
 function mpSave(id) {
   var t = DB.tasks.find(function (x) { return x.id === id; }); if (!t) { toast('Task not found'); return; }
   if (!canEditTask(t)) { toast('You can only edit your own plan'); return; }
   var card = document.getElementById('row-' + id); if (!card) return;
-  card.querySelectorAll('[data-f]').forEach(function (el) {
-    var k = el.dataset.f, v = el.value;
+  var vals = {};
+  card.querySelectorAll('[data-f]').forEach(function (el) { vals[el.dataset.f] = el.value; el.classList.remove('is-bad'); });
+  var e0 = card.querySelector('.mpt-err'); if (e0) e0.hidden = true;
+  var why = String(vals.deviation || '').trim();
+  // a task that is cancelled should say why, so the plan keeps its story
+  if (vals.status === 'Cancelled' && !why) { mpErr(card, 'Say why this task was cancelled, in \u201CReason for delay or change\u201D.', 'deviation'); return; }
+  Object.keys(vals).forEach(function (k) {
+    var v = vals[k];
     if (k === 'actualHrs') t[k] = parseFloat(v) || 0;
     else if (k === 'actualItems') t[k] = v === '' ? '' : (parseFloat(v) || 0);
     else t[k] = v;
   });
-  if (t.status === 'Completed' && !t.compDate) t.compDate = mpTodayStr();
+  // the completion date follows the status: set the first time it is completed, cleared if it is reopened
+  if (t.status === 'Completed') { if (!t.compDate) t.compDate = mpTodayStr(); } else t.compDate = '';
   save(); hpFlashId = id; renderPlan(); toast('Update saved');
 }
 function mpDone(id) {
@@ -2491,30 +2153,6 @@ function mpDone(id) {
   t.status = 'Completed'; if (!t.compDate) t.compDate = mpTodayStr();
   save(); hpFlashId = id; renderPlan(); toast('Marked as completed');
 }
-function mpSaveComment(id) {
-  var t = DB.tasks.find(function (x) { return x.id === id; }); if (!t) return;
-  if (!canEditMgrTaskFields(t)) { toast('Not allowed'); return; }
-  var ta = document.querySelector('[data-mc="' + id + '"]'); if (!ta) return;
-  t.managerComment = ta.value; save(); hpFlashId = id; renderPlan(); toast('Comment saved');
-}
-
-// Total row — shown at the bottom of the Monthly Plan table.
-// Only these four numeric columns are summed: Planned Items, Est Hrs, Actual Hrs, Actual Items.
-// All other columns in the Total row are left blank; the first eligible column carries the "Total" label.
-function planTotalRowHtml(tasks, cols) {
-  const sumKeys = ['plannedItems','est','actualHrs','actualItems'];
-  const totals = {};
-  sumKeys.forEach(k => totals[k] = tasks.reduce((a,t)=>a + (parseFloat(t[k])||0), 0));
-  const fmt = v => { const r = Math.round(v*100)/100; return r % 1 === 0 ? r : r.toFixed(2); };
-  const labelIdx = cols.findIndex(c => c.grp !== 'act' && !sumKeys.includes(c.key));
-  const cells = cols.map((c,i) => {
-    if (sumKeys.includes(c.key)) return `<td class="plan-total-cell" style="text-align:right">${fmt(totals[c.key])}</td>`;
-    if (i === labelIdx) return `<td class="plan-total-cell">Total</td>`;
-    return `<td class="plan-total-cell"></td>`;
-  }).join('');
-  return `<tr class="plan-total-row">${cells}</tr>`;
-}
-
 // ── Monthly Plan → Excel export ──
 // Downloads exactly what is on screen: the SAME filter pipeline as renderPlan()
 // and the SAME visible columns (Actions column excluded), plus the Total row.
@@ -2540,7 +2178,6 @@ function planCellValue(t, key) {
     case 'status':       return t.status || '';
     case 'deviation':    return t.deviation || '';
     case 'helpNeeded':   return t.helpNeeded || '';
-    case 'revisedTgtDate': return t.revisedTgtDate ? formatDate(t.revisedTgtDate) : '';
     case 'managerGrade': return t.managerGrade || '';
     case 'managerComment': return t.managerComment || '';
     default: return '';
@@ -2596,7 +2233,7 @@ async function exportPlanExcel() {
   if (!tasks.length) { toast('No tasks to export for this selection'); return; }
 
   // Columns exactly as shown on screen, minus the Actions column.
-  const cols = visibleCols().filter(c => c.grp !== 'act');
+  const cols = PLAN_EXPORT_COLS;
 
   let XLSX;
   try { XLSX = await ensureXLSX(); }
@@ -2629,69 +2266,6 @@ async function exportPlanExcel() {
   toast('Excel downloaded');
 }
 
-
-function saveInlineRow(id) {
-  const t=DB.tasks.find(x=>x.id===id); if(!t){toast('Task not found');return;}
-  if(!canEditTask(t)){toast('You can only edit your own plan');return;}
-  const row=document.getElementById('row-'+id); if(!row){toast('Row not found');return;}
-  row.querySelectorAll('[data-id]').forEach(el=>{
-    const field=el.dataset.field;
-    if (field==='actualHrs') t[field]=parseFloat(el.value)||0;
-    else if (field==='actualItems') t[field]= el.value===''?'':parseFloat(el.value)||0;
-    else t[field]=el.value;
-  });
-  save();
-  toast('Row saved');
-  row.style.outline='2px solid #7FA6F0';
-  setTimeout(()=>row.style.outline='',1200);
-}
-
-// ── Manager Comment popup (Monthly Plan) ──
-let _mgrCommentTaskId = null;
-function openMgrComment(id) {
-  const t = DB.tasks.find(x=>x.id===id); if (!t) { toast('Task not found'); return; }
-  const editable = canEditMgrTaskFields(t);
-  _mgrCommentTaskId = id;
-  document.getElementById('mc-title').textContent = editable ? 'Manager Comment' : 'Manager Comment (view only)';
-  document.getElementById('mc-sub').textContent = (t.member||'') + (t.action ? (' — ' + t.action) : (t.goal ? (' — ' + t.goal) : ''));
-  const ta = document.getElementById('mc-text');
-  ta.value = t.managerComment || '';
-  ta.readOnly = !editable;
-  document.getElementById('mc-save').style.display = editable ? '' : 'none';
-  openModal('mgr-comment-modal');
-}
-function saveMgrComment() {
-  const t = DB.tasks.find(x=>x.id===_mgrCommentTaskId); if (!t) return;
-  if (!canEditMgrTaskFields(t)) { toast('Not allowed'); return; }
-  t.managerComment = document.getElementById('mc-text').value;
-  save(); closeModal('mgr-comment-modal'); renderPlan(); toast('Comment saved');
-}
-// Manager Grade auto-saves on change (a reporting manager may not have the row's save button).
-function sgSetGrade(id, val) {
-  const t = DB.tasks.find(x=>x.id===id); if (!t) return;
-  if (!canEditMgrTaskFields(t)) { toast('Not allowed'); renderPlan(); return; }
-  t.managerGrade = val || '';
-  save(); hpFlashId = id; renderPlan(); toast('Grade saved');
-}
-
-// Compact date field: chip shows the value; clicking expands the picker in-cell.
-function sgToggleDate(btn) {
-  const cell = btn.parentNode;
-  const input = cell.querySelector('.sg-date-input');
-  if (!input) return;
-  btn.style.display = 'none';
-  input.style.display = '';
-  try { if (typeof input.showPicker === 'function') input.showPicker(); else input.focus(); } catch (e) { input.focus(); }
-}
-function sgSyncDate(input) {
-  const cell = input.closest('td'); if (!cell) return;
-  const btn = cell.querySelector('.sg-date-btn');
-  const span = cell.querySelector('.sg-date-val');
-  if (span) span.textContent = input.value ? formatDate(input.value) : 'Set date';
-  input.style.display = 'none';
-  if (btn) btn.style.display = '';
-}
-
 // Set a select only when it has that option (a stale filter value must not blank the field).
 function sgPickOption(id, val) {
   const el = document.getElementById(id);
@@ -2720,7 +2294,6 @@ function openAddTask() {
     document.getElementById('tf-week').value = document.getElementById('tf-month').value === thisMonth
       ? 'Week ' + Math.min(5, Math.ceil(now.getDate()/7)) : 'Week 1';
   }
-  document.getElementById('tf-subcat').value='';
   document.getElementById('tf-action').value='';
   document.getElementById('tf-planneditems').value='';
   document.getElementById('tf-est').value='';
@@ -2735,6 +2308,7 @@ function openAddTask() {
   populateTaskGoalDropdown();
   if (sgPickOption('tf-goal', mp('mp-goal'))) populateCatDropdown();
   mpTaskCtx();
+  sgTfReset();
   openModal('task-modal');
 }
 
@@ -2753,35 +2327,61 @@ function openEditTask(id) {
   document.getElementById('tf-goal').value=t.goal;
   populateCatDropdown();
   document.getElementById('tf-cat').value=t.cat||'';
-  document.getElementById('tf-subcat').value=t.subcat||'';
   document.getElementById('tf-action').value=t.action;
   document.getElementById('tf-planned').value=t.planned;
   document.getElementById('tf-planneditems').value=t.plannedItems===''||t.plannedItems==null?'':t.plannedItems;
   document.getElementById('tf-est').value=t.est||'';
   document.getElementById('tf-tgtdate').value=t.tgtDate||'';
   mpTaskCtx();
+  sgTfReset();
   openModal('task-modal');
 }
 
+// The first and last day of the month being planned, as yyyy-mm-dd.
+function sgMonthRange(year, month) {
+  var yrs = String(year || '').match(/\d{4}/g), i = MONTHS.indexOf(month);
+  if (!yrs || yrs.length < 2 || i < 0) return null;
+  var y = i >= 5 ? +yrs[0] : +yrs[1], pad = function (n) { return String(n).padStart(2, '0'); };
+  return { min: y + '-' + pad(i + 1) + '-01', max: y + '-' + pad(i + 1) + '-' + pad(new Date(y, i + 1, 0).getDate()), y: y };
+}
+function sgTfRange() {
+  var el = document.getElementById('tf-tgtdate'), hint = document.getElementById('tf-date-hint'); if (!el) return;
+  var r = sgMonthRange(document.getElementById('tf-year').value, document.getElementById('tf-month').value);
+  if (r) { el.min = r.min; el.max = r.max; } else { el.removeAttribute('min'); el.removeAttribute('max'); }
+  if (hint) hint.textContent = r ? 'Any day in ' + document.getElementById('tf-month').value + ' ' + r.y : '';
+}
+// Choosing a date sets the week to match it (days 1 to 7 are Week 1, and so on).
+function sgTfDate() {
+  var v = document.getElementById('tf-tgtdate').value; if (!v) return;
+  var day = parseInt(v.split('-')[2], 10); if (!day) return;
+  var wk = document.getElementById('tf-week'), want = 'Week ' + Math.min(5, Math.ceil(day / 7));
+  if (wk && Array.prototype.some.call(wk.options, function (o) { return o.value === want; })) wk.value = want;
+}
+function sgTfReset() {
+  sgTfRange();
+  var e = document.getElementById('tf-err'); if (e) e.hidden = true;
+  Array.prototype.forEach.call(document.querySelectorAll('#task-modal .is-bad'), function (x) { x.classList.remove('is-bad'); });
+}
 function saveTask() {
-  const year=document.getElementById('tf-year').value;
-  const month=document.getElementById('tf-month').value;
-  const week=document.getElementById('tf-week').value;
-  const dept=document.getElementById('tf-dept').value;
-  const member=document.getElementById('tf-member').value;
-  const goal=document.getElementById('tf-goal').value;
-  const cat=document.getElementById('tf-cat').value;
-  const action=document.getElementById('tf-action').value.trim();
-  const planned=document.getElementById('tf-planned').value;
-  const est=document.getElementById('tf-est').value;
-  const tgtDate=document.getElementById('tf-tgtdate').value;
-  if(!year||!month||!week||!dept||!member||!goal||!cat||!action||!planned||est===''||!tgtDate){toast('Please fill all mandatory fields (*)');return;}
-  if(!canEditTask({dept:dept, member:member})){toast('You can only add or edit your own plan');return;}
+  const $ = id => document.getElementById(id);
+  const year=$('tf-year').value, month=$('tf-month').value, week=$('tf-week').value, dept=$('tf-dept').value, member=$('tf-member').value;
+  const goal=$('tf-goal').value, cat=$('tf-cat').value, action=$('tf-action').value.trim();
+  const planned=$('tf-planned').value, est=$('tf-est').value, tgtDate=$('tf-tgtdate').value;
+  if (!member) { sgErr('tf-err', 'Choose whose task this is.'); return; }
+  if (!action) { sgErr('tf-err', 'Say what will be done.', $('tf-action')); return; }
+  if (!goal) { sgErr('tf-err', 'Choose the goal this task belongs to.', $('tf-goal')); return; }
+  if (!cat) { sgErr('tf-err', 'Choose the activity this task belongs to.', $('tf-cat')); return; }
+  if (!tgtDate) { sgErr('tf-err', 'Choose a target date.', $('tf-tgtdate')); return; }
+  const rg = sgMonthRange(year, month), kept = editingTaskId && ((DB.tasks.find(x=>x.id===editingTaskId)||{}).tgtDate === tgtDate);
+  if (rg && !kept && (tgtDate < rg.min || tgtDate > rg.max)) { sgErr('tf-err', 'Pick a day in ' + month + ' ' + rg.y + ', the month you are planning.', $('tf-tgtdate')); return; }
+  if (est === '' || isNaN(parseFloat(est)) || parseFloat(est) < 0) { sgErr('tf-err', 'Enter your estimate in hours (0 or more).', $('tf-est')); return; }
+  if(!year||!month||!week||!dept||!planned){ sgErr('tf-err', 'Something is missing: close this window and try again.'); return; }
+  if(!canEditTask({dept:dept, member:member})){ sgErr('tf-err', 'You can only add or edit your own plan.'); return; }
   const existing=editingTaskId?DB.tasks.find(x=>x.id===editingTaskId):null;
-  const plannedItemsVal = document.getElementById('tf-planneditems').value;
+  const plannedItemsVal = $('tf-planneditems').value;
   const t={
     id:editingTaskId||uid(), year, month, week, dept, member, goal, cat,
-    subcat:document.getElementById('tf-subcat').value||'',
+    subcat: existing ? (existing.subcat||'') : '',
     action, planned,
     plannedItems: plannedItemsVal===''?'':parseFloat(plannedItemsVal)||0,
     est:parseFloat(est)||0, tgtDate,
@@ -2793,16 +2393,18 @@ function saveTask() {
     revisedTgtDate:existing?existing.revisedTgtDate:'',
     compDate:existing?existing.compDate:''
   };
+  if (existing) { ['managerGrade','managerComment','createdAt'].forEach(function (k) { if (existing[k] !== undefined) t[k] = existing[k]; }); }
   if(editingTaskId){const i=DB.tasks.findIndex(x=>x.id===editingTaskId);if(i>-1) DB.tasks[i]=t;}
   else DB.tasks.push(t);
+  const wasEdit = !!editingTaskId;
   save();populateAllSelects();closeModal('task-modal');renderPlan();renderSidebar();
-  toast(editingTaskId?'Task updated':'Task added');
+  toast(wasEdit?'Task updated':'Task added');
 }
 
 function deleteTask(id) {
   const t0=DB.tasks.find(t=>t.id===id);
   if(t0 && !canEditTask(t0)){toast('You can only delete your own plan');return;}
-  sgConfirm('Are you sure you want to delete this record?', {title:'Delete task', danger:true, okText:'Delete'}).then(function (ok) {
+  sgConfirm('Delete the task "' + ((t0 && t0.action) ? (t0.action.length > 70 ? t0.action.slice(0, 70) + '\u2026' : t0.action) : 'this task') + '"? This cannot be undone.', {title:'Delete task', danger:true, okText:'Delete'}).then(function (ok) {
     if (!ok) return;
     DB.tasks=DB.tasks.filter(t=>t.id!==id);
     save();renderPlan();toast('Task deleted');
@@ -2840,43 +2442,27 @@ function rvOf(year, month, p) {
 }
 // One review's numbers: each SMART Goal's performance = manager score / max score x weightage.
 function rvCalc(r) {
-  var items = r.items || [], rows = [], total = 0, wTotal = 0;
-  groupByGoal(items).forEach(function (grp) {
-    var gMax = grp.rows.reduce(function (a, x) { return a + (parseFloat(x.maxScore) || 0); }, 0);
-    var gMgr = grp.rows.reduce(function (a, x) { return a + (parseFloat(x.mgrScore) || 0); }, 0);
-    var gMem = grp.rows.reduce(function (a, x) { return a + (parseFloat(x.memberScore) || 0); }, 0);
-    var w = parseFloat(grp.weightage) || 0, perf = Math.round((gMax > 0 ? gMgr / gMax : 0) * w);
-    total += perf; wTotal += w;
-    rows.push({ grp: grp, gMax: gMax, gMgr: gMgr, gMem: gMem, w: w, perf: perf });
-  });
-  return { rows: rows, total: total, wTotal: wTotal,
-           mgrDone: items.some(function (i) { return sgScoreEntered(i.mgrScore); }), memDone: items.some(function (i) { return sgScoreEntered(i.memberScore); }) };
-}
-// Target and Actual for one activity, filled in from the Monthly Plan: the tasks planned, and the tasks completed,
-// for that goal and activity in that month. Cancelled tasks are left out.
-function rvAuto(year, month, dept, member, goal, cat) {
-  var ts = DB.tasks.filter(function (t) { return t.year === year && t.month === month && t.dept === dept && t.member === member && t.goal === goal && t.cat === cat && t.status !== 'Cancelled'; });
-  if (!ts.length) return { target: '', actual: '' };
-  var done = ts.filter(function (t) { return t.status === 'Completed'; }).length;
-  return { target: ts.length + (ts.length === 1 ? ' task' : ' tasks'), actual: done + (done === 1 ? ' task' : ' tasks') };
+  var items = r.items || [], m = sgReviewMath(items);
+  return { rows: m.rows, total: m.total, exact: m.exact, wTotal: m.wTotal, mgrDone: m.rated,
+           memDone: items.some(function (i) { return sgScoreEntered(i.memberScore) || sgPure(i.actual) != null; }) };
 }
 // How the Performance number is worked out, with the person's own figures.
 function rvHow(c) {
-  var r2 = function (v) { return Math.round(v * 100) / 100; };
-  if (!c.mgrDone) return '<div class="rv-how muted"><b>How the score is worked out.</b> For each goal: manager marks \u00F7 max marks \u00D7 weightage. Then the goals are added up. This panel shows the sums once the manager has scored.</div>';
+  var short = '<b>max score \u00D7 how much was done \u00D7 how well</b>. How much is the actual \u00F7 the target (never above 100%). How well is the manager\u2019s letter: A 100%, B 60%, C 20%, D 0.';
+  if (!c.mgrDone) return '<div class="rv-how muted"><b>How the score is worked out.</b> For each activity: ' + short + ' The sums appear here once the manager has rated.</div>';
   var rows = c.rows.map(function (g) {
-    var share = g.gMax > 0 ? Math.round(g.gMgr / g.gMax * 100) : 0;
-    return '<tr><td>' + esc(g.grp.goal) + '</td><td class="c">' + r2(g.gMgr) + ' of ' + r2(g.gMax) + '</td><td class="c">' + share + '%</td><td class="c">' + g.w + '%</td><td class="c"><b>' + g.perf + '</b></td></tr>';
+    return '<tr><td>' + esc(g.grp.goal) + '</td><td class="c">' + sgR1(g.gPts) + ' of ' + sgR1(g.gMax) + '</td><td class="c">' + Math.round(g.share * 100) + '%</td><td class="c">' + g.w + '%</td><td class="c"><b>' + sgR1(g.perf) + '</b></td></tr>';
   }).join('');
-  return '<details class="rv-how"><summary>How is this worked out?</summary><div class="rv-howb"><p>For each goal: <b>manager marks \u00F7 max marks \u00D7 weightage</b>. Then the goals are added up.</p>'
-    + '<div class="db-scroll"><table class="db-tbl"><thead><tr><th>Goal</th><th class="c">Manager marks</th><th class="c">Share</th><th class="c">Weightage</th><th class="c">Points</th></tr></thead><tbody>' + rows
+  return '<details class="rv-how"><summary>How is this worked out?</summary><div class="rv-howb"><p>For each activity: ' + short + '</p>'
+    + '<p>For each goal: the points earned \u00F7 the most it could earn = its result. The result \u00D7 the goal\u2019s weightage = its points. Then the goals are added up.</p>'
+    + '<div class="db-scroll"><table class="db-tbl"><thead><tr><th>Goal</th><th class="c">Points earned</th><th class="c">Result</th><th class="c">Weightage</th><th class="c">Goal points</th></tr></thead><tbody>' + rows
     + '<tr><td><b>Performance</b></td><td></td><td></td><td class="c">' + c.wTotal + '%</td><td class="c"><b>' + c.total + '%</b></td></tr></tbody></table></div></div></details>';
 }
 function rvStatus(r) {
   if (!r) return { cls: 'none', txt: 'Not started', pill: '' };
   var c = rvCalc(r);
   if (c.mgrDone) return { cls: c.total >= 80 ? 'ok' : (c.total >= 50 ? 'part' : 'over'), txt: c.total + '%', pill: '<span class="rv-st ok">Manager scored</span>' };
-  if (c.memDone) return { cls: 'wait', txt: 'Awaiting', pill: '<span class="rv-st wait">Awaiting manager score</span>' };
+  if (c.memDone) return { cls: 'wait', txt: 'Awaiting', pill: '<span class="rv-st wait">Awaiting manager rating</span>' };
   return { cls: 'none', txt: 'Draft', pill: '<span class="rv-st draft">Draft</span>' };
 }
 
@@ -2941,26 +2527,30 @@ function renderRvMain(year, month, p) {
   var html = head + '<div class="rv-score"><div class="rv-big"><b style="color:' + col + '">' + (c.mgrDone ? c.total + '%' : '\u2014') + '</b><span>Performance</span></div><div class="rv-bars">'
     + c.rows.map(function (g) {
       var pc = g.w > 0 ? Math.round(g.perf / g.w * 100) : 0;
-      return '<div class="rv-bar-r"><span title="' + esc(g.grp.goal) + '">' + esc(g.grp.goal) + ' \u00B7 ' + g.w + '%</span><div class="rv-bar-t"><i style="width:' + Math.min(pc, 100) + '%;background:' + pctColor(pc) + '"></i></div><b style="color:' + (c.mgrDone ? pctColor(pc) : 'var(--text3)') + '">' + (c.mgrDone ? g.perf + '%' : '\u2014') + '</b></div>';
+      return '<div class="rv-bar-r"><span title="' + esc(g.grp.goal) + '">' + esc(g.grp.goal) + ' \u00B7 ' + g.w + '%</span><div class="rv-bar-t"><i style="width:' + Math.min(pc, 100) + '%;background:' + pctColor(pc) + '"></i></div><b style="color:' + (c.mgrDone ? pctColor(pc) : 'var(--text3)') + '">' + (c.mgrDone ? sgR1(g.perf) : '\u2014') + '</b></div>';
     }).join('') + '</div></div>';
 
   html += rvHow(c);
   c.rows.forEach(function (g) {
-    var grp = g.grp, first = grp.rows[0];
+    var grp = g.grp, pc = g.share * 100;
     html += '<article class="rv-gcard"><div class="rv-gh" onclick="rvToggle(this)"><h3>' + esc(grp.goal) + '</h3><span class="rv-wt">Weightage ' + g.w + '%</span>'
-      + '<span class="score-badge" style="background:' + pctColor(g.gMax > 0 ? g.gMgr / g.gMax * 100 : 0) + '22;color:' + (c.mgrDone ? pctColor(g.gMax > 0 ? g.gMgr / g.gMax * 100 : 0) : 'var(--text3)') + '">' + (c.mgrDone ? g.perf + '% of ' + g.w + '%' : 'Not scored') + '</span>'
-      + sgSuccessEyeBtn(r.year, r.dept, r.member, grp.goal, first.goalItemId) + '<span class="sgp-chev">\u203A</span></div>'
-      + '<div class="rv-gbody"><div class="rv-row rv-hd"><span>Activity</span><span class="c">Target</span><span class="c">Actual</span><span>Remark</span><span class="c">Max</span><span class="c">Self score</span><span class="c">Manager score</span></div>'
+      + '<span class="score-badge" style="background:' + pctColor(pc) + '22;color:' + (c.mgrDone ? pctColor(pc) : 'var(--text3)') + '">' + (c.mgrDone ? sgR1(g.perf) + ' of ' + g.w + ' points' : 'Not rated') + '</span>'
+      + '<span class="sgp-chev">\u203A</span></div>'
+      + '<div class="rv-gbody"><div class="rv-row rv-hd"><span>Activity</span><span class="c" title="How much was expected, as a number">Target</span><span class="c" title="How much was really done">Actual</span><span class="c" title="The manager’s rating of how well it was done: A 100%, B 60%, C 20%, D 0">Quality</span><span class="c" title="Was it done on time? Yes or No. Shown for information only, not part of the score.">SLA</span><span class="c">Self score</span><span class="c">Points</span></div>'
       + grp.rows.map(function (i) {
-          var idx = items.indexOf(i), hasR = !!(i.remark && String(i.remark).trim()), au = rvAuto(r.year, r.month, r.dept, r.member, i.goal, i.cat);
-          return '<div class="rv-row"><span class="rv-act"><b>' + esc(i.cat) + '</b><small>' + esc(i.particulars || '') + '</small></span>'
-            + '<span class="c rv-t"><small class="rv-lb">Target</small>' + esc(i.target || au.target || '\u2014') + '</span><span class="c rv-a"><small class="rv-lb">Actual</small>' + esc(i.actual || au.actual || '\u2014') + '</span>'
-            + '<span class="rv-rm">' + (hasR ? esc(i.remark) : '<span style="color:var(--text3)">\u2014</span>') + (canRemark ? '<button type="button" title="' + (hasR ? 'Edit remark' : 'Add remark') + '" onclick="sgOpenItemRemarkModal(\'' + r.id + '\',' + idx + ')">' + sgIc('edit') + '</button>' : '') + '</span>'
-            + '<span class="c" style="font-weight:700"><small class="rv-lb">Max</small>' + i.maxScore + '</span>'
+          var idx = items.indexOf(i), hasR = !!(i.remark && String(i.remark).trim()), tgt = rvTargetOf(i), act = sgPure(i.actual), pts = sgItemPoints(i);
+          var slaChip = i.sla === 'Yes' ? '<span class="rv-slav y">Yes</span>' : (i.sla === 'No' ? '<span class="rv-slav n">No</span>' : '<span style="color:var(--text3)">\u2014</span>');
+          var qChip = i.quality ? '<span class="rv-q q-' + esc(i.quality) + '" title="' + esc(QUALITY_WORDS[i.quality] || '') + '">' + esc(i.quality) + '</span>' : '<span style="color:var(--text3)">\u2014</span>';
+          return '<div class="rv-row"><span class="rv-act"><b>' + esc(i.cat) + '</b><small>' + esc(i.particulars || '') + '</small>'
+            + (hasR || canRemark ? '<span class="rv-rm">' + (hasR ? esc(i.remark) : '<span style="color:var(--text3)">No remark</span>') + (canRemark ? '<button type="button" title="' + (hasR ? 'Edit remark' : 'Add remark') + '" onclick="sgOpenItemRemarkModal(\'' + r.id + '\',' + idx + ')">' + sgIc('edit') + '</button>' : '') + '</span>' : '') + '</span>'
+            + '<span class="c"><small class="rv-lb">Target</small>' + (tgt == null ? '\u2014' : tgt) + '</span>'
+            + '<span class="c"><small class="rv-lb">Actual</small>' + (tgt == null || act == null ? '\u2014' : act) + '</span>'
+            + '<span class="c"><small class="rv-lb">Quality</small>' + qChip + '</span>'
+            + '<span class="c"><small class="rv-lb">SLA</small>' + slaChip + '</span>'
             + '<span class="c"><small class="rv-lb">Self score</small><span class="score-badge ' + scoreClass(i.memberScore, i.maxScore) + '">' + (sgScoreEntered(i.memberScore) ? i.memberScore : '\u2014') + '</span></span>'
-            + '<span class="c"><small class="rv-lb">Manager score</small>' + (sgScoreEntered(i.mgrScore) ? '<span class="score-badge ' + scoreClass(i.mgrScore, i.maxScore) + '">' + i.mgrScore + '</span>' : '<span style="color:var(--text3)">\u2014</span>') + '</span></div>';
+            + '<span class="c" style="font-weight:700"><small class="rv-lb">Points</small>' + (pts == null ? '\u2014' : sgR1(pts) + ' / ' + i.maxScore) + '</span></div>';
         }).join('')
-      + '<div class="rv-row" style="font-weight:700;background:var(--surface2);border-radius:8px;padding-left:8px;padding-right:8px"><span style="grid-column:1/5">Total</span><span class="c">' + g.gMax + '</span><span class="c">' + g.gMem + '</span><span class="c">' + (g.gMgr > 0 ? g.gMgr : '\u2014') + '</span></div>'
+      + '<div class="rv-row" style="font-weight:700;background:var(--surface2);border-radius:8px;padding-left:8px;padding-right:8px"><span style="grid-column:1/6">Total</span><span class="c"><small class="rv-lb">Self score</small>' + g.gMem + '</span><span class="c"><small class="rv-lb">Points</small>' + (c.mgrDone ? sgR1(g.gPts) + ' / ' + sgR1(g.gMax) : '\u2014') + '</span></div>'
       + '</div></article>';
   });
 
@@ -2971,23 +2561,11 @@ function renderRvMain(year, month, p) {
   var first = el.querySelector('.rv-gcard'); if (first) first.classList.add('is-open');
 }
 
-// Reviews render collapsed (header line only); clicking the header expands the detail.
-function toggleReviewCard(hdEl) {
-  const card = hdEl.closest('.sg-review-card');
-  if (!card) return;
-  const body = card.querySelector('.card-body');
-  const chev = hdEl.querySelector('.sg-review-chevron');
-  const isOpen = card.classList.toggle('sg-open');
-  if (body) body.style.display = isOpen ? '' : 'none';
-  if (chev) chev.textContent = isOpen ? '▼' : '▶';
-}
-
 function openReviewModal(id) {
   editingReviewId = id || null;
-  ['rf-reviewer','rf-remarks','rf-sheetb'].forEach(fid => document.getElementById(fid).value = '');
-  document.getElementById('rf-date').value = new Date().toISOString().split('T')[0];
+  { var _re = document.getElementById('rv-err'); if (_re) _re.hidden = true; }
+  ['rf-remarks','rf-sheetb'].forEach(fid => document.getElementById(fid).value = '');
   document.getElementById('review-score-table').innerHTML = '';
-  var _ra=document.getElementById('review-assist'); if(_ra) _ra.innerHTML='';
   document.getElementById('rf-helpneeded').value = '';
   document.getElementById('rf-areas').value = '';
 
@@ -3001,8 +2579,6 @@ function openReviewModal(id) {
     if (r) {
       yearEl.value = r.year; monthEl.value = r.month||''; deptEl.value = r.dept;
       populateReviewMemberDropdown(); memberEl.value = r.member;
-      document.getElementById('rf-reviewer').value = r.reviewer||'';
-      document.getElementById('rf-date').value = r.date||'';
       document.getElementById('rf-remarks').value = r.remarks||'';
       document.getElementById('rf-sheetb').value = r.sheetBLink||'';
       document.getElementById('rf-helpneeded').value = r.helpNeeded||'';
@@ -3020,7 +2596,6 @@ function openReviewModal(id) {
     deptEl.value = currentDept || currentUser.dept || '';
     populateReviewMemberDropdown();
     memberEl.value = '';
-    document.getElementById('rf-reviewer').value = currentUser.role !== ROLES.ADMIN ? currentUser.name : '';
   }
 
   if (!id) {
@@ -3028,7 +2603,6 @@ function openReviewModal(id) {
     if (_p) {
       yearEl.value = document.getElementById('rv-year').value; monthEl.value = document.getElementById('rv-month').value;
       deptEl.value = _p.dept; populateReviewMemberDropdown(); memberEl.value = _p.name;
-      if (currentUser.role !== ROLES.ADMIN && _p.name !== currentUser.name) document.getElementById('rf-reviewer').value = currentUser.name;
     }
   }
   var _isSelf = currentUser.role !== ROLES.ADMIN && memberEl.value === currentUser.name;
@@ -3038,7 +2612,6 @@ function openReviewModal(id) {
   const lockMember = currentUser.role !== ROLES.ADMIN && memberEl.value === currentUser.name;
   memberEl.disabled = lockMember;
   deptEl.disabled = lockMember;
-  document.getElementById('rf-reviewer-row').style.display = 'none';   // the reviewer and the date are recorded automatically
 
   openModal('review-modal');
   loadGoalsForReview();
@@ -3058,51 +2631,73 @@ function loadGoalsForReview() {
     return;
   }
   const existing = editingReviewId ? DB.reviews.find(x=>x.id===editingReviewId) : null;
-  // Member score: the member themselves (or Admin). Manager score: Admin, that dept's head, or the assigned manager.
+  // The person fills in Actual and Self score. The manager (or an admin) rates the quality.
   const _scopeRef = { member: member, dept: dept };
-  const memberDisabled = canEditMemberScore(_scopeRef) ? '' : 'disabled';
-  const mgrDisabled   = canEditMgrScore(_scopeRef)   ? '' : 'disabled';
+  const canMem = canEditMemberScore(_scopeRef), canMgr = canEditMgrScore(_scopeRef);
+  const memberDisabled = canMem ? '' : 'disabled';
+  const actualDisabled = (canMem || canMgr) ? '' : 'disabled';
+  const qualityDisabled = canMgr ? '' : 'disabled';
 
   let html = '';
   groupByGoal(goalRows).forEach(grp => {
     html += `<div class="rv-mg"><div class="rv-mgh">${esc(grp.goal)} <span>Weightage ${grp.weightage}%</span></div>
-      <div class="rv-row rv-hd" style="padding:8px 14px 0"><span>Activity</span><span class="c">Target</span><span class="c">Actual</span><span>Remark</span><span class="c">Max</span><span class="c">Self score</span><span class="c">Manager score</span></div>`;
+      <div class="rv-row rv-hd" style="padding:8px 14px 0"><span>Activity</span><span class="c" title="How much was expected, as a number">Target</span><span class="c" title="How much was really done">Actual</span><span class="c" title="The manager’s rating of how well it was done: A 100%, B 60%, C 20%, D 0">Quality</span><span class="c" title="Was it done on time? Yes or No. Shown for information only, not part of the score.">SLA</span><span class="c">Self score</span><span class="c">Points</span></div>`;
     grp.rows.forEach(g => {
-      const ex = existing?.items?.find(i => i.goalItemId === g.id);
+      const ex = existing?.items?.find(i => i.goalItemId === g.id) || null;
       const maxVal = (ex && typeof ex.maxScore !== 'undefined') ? ex.maxScore : g.maxScore;
-      const _au = rvAuto(year, document.getElementById('rf-month').value, dept, member, g.goal, g.cat);
-      html += `<div class="rv-row review-score-row" data-goal-id="${g.id}" data-goal-name="${esc(g.goal)}" data-weightage="${g.weightage}" data-default-max="${g.maxScore}">
+      // a line that was already rated keeps the target it was rated against; otherwise the goal's current target
+      const tgt = (ex && ex.quality && sgPure(ex.target) != null) ? sgPure(ex.target) : sgPure(g.target);
+      const act = ex ? sgPure(ex.actual) : null;
+      const q = (ex && ex.quality) || '';
+      const sl = (ex && ex.sla) || '';
+      html += `<div class="rv-row review-score-row" data-goal-id="${g.id}" data-goal-name="${esc(g.goal)}" data-weightage="${g.weightage}" data-max="${maxVal}" data-target="${tgt == null ? '' : tgt}" data-legacy="${(ex && sgScoreEntered(ex.mgrScore)) ? ex.mgrScore : ''}">
         <span class="rv-act"><b>${esc(g.cat)}</b><small>${esc(g.particulars||'')}</small></span>
-        <label class="rv-f"><small>Target</small><input type="text" class="item-target" placeholder="Target" value="${esc((ex && ex.target) || _au.target)}"></label>
-        <label class="rv-f"><small>Actual</small><input type="text" class="item-actual" placeholder="Actual" value="${esc((ex && ex.actual) || _au.actual)}"></label>
-        <label class="rv-f"><small>Remark</small><input type="text" class="item-remark" placeholder="Remark" value="${esc(ex?.remark||'')}"></label>
-        <label class="rv-f"><small>Max</small><input type="number" min="0" class="item-maxscore" value="${maxVal}" title="Max score comes from SMART Goals and can be adjusted here" oninput="rvPreview()"></label>
+        <span class="c rv-t"><small class="rv-lb">Target</small>${tgt == null ? '\u2014' : tgt}</span>
+        ${tgt == null ? '<span class="c rv-t"><small class="rv-lb">Actual</small>\u2014</span>' : `<label class="rv-f"><small>Actual</small><input type="number" min="0" step="any" class="item-actual" value="${act == null ? '' : act}" ${actualDisabled} oninput="sgErrClear(this);rvPreview()"></label>`}
+        <div class="rv-f"><small>Quality</small><span class="rv-qs" role="group" aria-label="Quality rating" data-q="${q}">${['A','B','C','D'].map(l => `<button type="button" class="rv-qb${q === l ? ' on' : ''}" aria-pressed="${q === l}" data-v="${l}" title="${esc(QUALITY_WORDS[l])}" ${qualityDisabled} onclick="rvQ(this)">${l}</button>`).join('')}</span></div>
+        <div class="rv-f"><small>SLA</small><span class="rv-sl" role="group" aria-label="SLA, was it on time" data-s="${sl}">${['Yes','No'].map(v => `<button type="button" class="rv-sb${sl === v ? ' on' : ''}" aria-pressed="${sl === v}" data-v="${v}" title="${v === 'Yes' ? 'Done on time' : 'Delayed'}" ${actualDisabled} onclick="rvSla(this)">${v}</button>`).join('')}</span></div>
         <label class="rv-f"><small>Self score</small><input type="number" min="0" class="item-memberscore" value="${(ex && sgScoreEntered(ex.memberScore))?ex.memberScore:''}" ${memberDisabled} oninput="rvPreview()"></label>
-        <label class="rv-f"><small>Manager score</small><input type="number" min="0" class="item-mgrscore" value="${(ex && sgScoreEntered(ex.mgrScore))?ex.mgrScore:''}" ${mgrDisabled} oninput="rvPreview()"></label>
+        <span class="c rv-pt"><small class="rv-lb">Points</small><b class="item-pts">\u2014</b><span class="rv-of"> / ${maxVal}</span></span>
+        <label class="rv-f rv-remark"><small>Remark</small><input type="text" class="item-remark" placeholder="Remark (optional)" value="${esc(ex?.remark||'')}"></label>
       </div>`;
     });
     html += `</div>`;
   });
   host.innerHTML = html;
-  renderReviewAssist();
   rvPreview();
 }
-// Live total while scoring: the same maths as the saved review (manager score / max x weightage).
+// Picking a quality letter; clicking the chosen letter again clears it.
+function rvQ(btn) {
+  if (btn.disabled) return;
+  const box = btn.parentNode;
+  box.dataset.q = box.dataset.q === btn.dataset.v ? '' : btn.dataset.v;
+  Array.prototype.forEach.call(box.querySelectorAll('.rv-qb'), b => { const on = b.dataset.v === box.dataset.q; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+  sgErrClear(btn); rvPreview();
+}
+// SLA: was it done on time? Yes or No; clicking the chosen answer again clears it. Shown only, never part of the score.
+function rvSla(btn) {
+  if (btn.disabled) return;
+  const box = btn.parentNode;
+  box.dataset.s = box.dataset.s === btn.dataset.v ? '' : btn.dataset.v;
+  Array.prototype.forEach.call(box.querySelectorAll('.rv-sb'), b => { const on = b.dataset.v === box.dataset.s; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+  sgErrClear(btn);
+}
+// Live points and total while filling in: the same maths as the saved review.
 function rvPreview() {
   const box = document.getElementById('rv-live'); if (!box) return;
-  const by = {};
+  const items = [];
   document.querySelectorAll('#review-score-table .review-score-row').forEach(row => {
-    const k = row.dataset.goalName, w = parseFloat(row.dataset.weightage) || 0;
-    const o = by[k] || (by[k] = { w: w, max: 0, mgr: 0, mem: 0, anyM: false });
-    o.max += parseFloat(row.querySelector('.item-maxscore').value) || 0;
-    const mg = row.querySelector('.item-mgrscore').value, me = row.querySelector('.item-memberscore').value;
-    if (mg !== '') { o.mgr += parseFloat(mg) || 0; o.anyM = true; }
-    o.mem += parseFloat(me) || 0;
+    const ai = row.querySelector('.item-actual');
+    const it = { goalItemId: row.dataset.goalId, goal: row.dataset.goalName, weightage: row.dataset.weightage, maxScore: row.dataset.max,
+                 target: row.dataset.target, actual: ai ? ai.value : '', quality: row.querySelector('.rv-qs').dataset.q || '',
+                 mgrScore: row.dataset.legacy === '' ? null : row.dataset.legacy };
+    items.push(it);
+    const p = sgItemPoints(it);
+    row.querySelector('.item-pts').textContent = p == null ? '\u2014' : sgR1(p);
   });
-  const goals = Object.keys(by); if (!goals.length) { box.innerHTML = ''; return; }
-  let total = 0, any = false;
-  goals.forEach(k => { const o = by[k]; if (o.anyM) any = true; total += Math.round((o.max > 0 ? o.mgr / o.max : 0) * o.w); });
-  box.innerHTML = any ? `Performance so far <b>${total}%</b><span>from the manager scores entered</span>` : `Performance <b>\u2014</b><span>appears once a manager score is entered</span>`;
+  if (!items.length) { box.innerHTML = ''; return; }
+  const m = sgReviewMath(items);
+  box.innerHTML = m.rated ? `Performance so far <b>${m.total}%</b><span>from the ratings entered</span>` : `Performance <b>\u2014</b><span>appears once the manager rates an activity</span>`;
 }
 
 function saveReview() {
@@ -3110,24 +2705,9 @@ function saveReview() {
   const month = document.getElementById('rf-month').value;
   const dept = document.getElementById('rf-dept').value;
   const member = document.getElementById('rf-member').value;
-  if (!year||!month||!dept||!member) { toast('Academic Year, Month, Department and Member are required'); return; }
+  if (!year||!month||!dept||!member) { sgErr('rv-err', 'Academic year, month, department and person are all needed.'); return; }
   const rows = document.querySelectorAll('.review-score-row');
-  if (!rows.length) { toast('Load goals first'); return; }
-  const items = [];
-  rows.forEach(row => {
-    const gid = row.dataset.goalId;
-    const g = DB.goals.find(x=>x.id===gid); if (!g) return;
-    const maxScoreVal = parseFloat(row.querySelector('.item-maxscore').value);
-    items.push({
-      goalItemId: gid, goal: g.goal, weightage: g.weightage, description: g.description||'', cat: g.cat, particulars: g.particulars,
-      maxScore: isNaN(maxScoreVal) ? g.maxScore : maxScoreVal,
-      target: row.querySelector('.item-target').value,
-      actual: row.querySelector('.item-actual').value,
-      remark: row.querySelector('.item-remark').value,
-      memberScore: sgReadScore(row.querySelector('.item-memberscore').value),
-      mgrScore: sgReadScore(row.querySelector('.item-mgrscore').value)
-    });
-  });
+  if (!rows.length) { sgErr('rv-err', 'This person has no goals yet.'); return; }
 
   // avoid duplicate review records for the same year/month/dept/member
   let existingId = editingReviewId;
@@ -3135,13 +2715,41 @@ function saveReview() {
     const dup = DB.reviews.find(r=>r.year===year && r.month===month && r.dept===dept && r.member===member);
     if (dup) existingId = dup.id;
   }
+  const prev = existingId ? DB.reviews.find(x=>x.id===existingId) : null;
+
+  const items = []; let problem = null;
+  rows.forEach(row => {
+    if (problem) return;
+    const gid = row.dataset.goalId;
+    const g = DB.goals.find(x=>x.id===gid); if (!g) return;
+    const old = (prev && prev.items || []).find(i => i.goalItemId === gid) || {};
+    const ai = row.querySelector('.item-actual');
+    const actualRaw = ai ? ai.value.trim() : '';
+    const quality = row.querySelector('.rv-qs').dataset.q || '';
+    const sla = row.querySelector('.rv-sl').dataset.s || '';
+    const tgt = row.dataset.target;
+    if (ai && actualRaw !== '' && (isNaN(Number(actualRaw)) || Number(actualRaw) < 0)) { problem = { el: ai, msg: 'The actual must be a number, 0 or more.' }; return; }
+    if (quality && tgt !== '' && actualRaw === '') { problem = { el: ai, msg: 'Enter the actual number for \u201C' + g.cat + '\u201D before rating it.' }; return; }
+    if (quality && !HAS_MEASURES) { problem = { el: null, msg: sgMigrateMsg() }; return; }
+    if (sla && !HAS_SLA) { problem = { el: null, msg: sgMigrateMsg('sla') }; return; }
+    const mx = parseFloat(row.dataset.max);
+    items.push({
+      goalItemId: gid, goal: g.goal, weightage: g.weightage, description: g.description||'', cat: g.cat, particulars: g.particulars,
+      maxScore: isNaN(mx) ? g.maxScore : mx,
+      target: tgt, actual: actualRaw, quality: quality, sla: sla,
+      remark: row.querySelector('.item-remark').value,
+      memberScore: sgReadScore(row.querySelector('.item-memberscore').value),
+      mgrScore: old.mgrScore === undefined ? null : old.mgrScore     // marks typed the old way are kept
+    });
+  });
+  if (problem) { sgErr('rv-err', problem.msg, problem.el); return; }
+
   const rec = {
     id: existingId||uid(), year, month, dept, member,
-    // The reviewer is whoever enters the manager scores; the date is the day it was saved.
+    // The reviewer is whoever rates the work; the date is the day it was saved.
     reviewer: (function () {
-      var gave = [].some.call(document.querySelectorAll('.item-mgrscore'), function (i) { return i.value !== '' && !i.disabled; });
-      var was = (DB.reviews.find(function (x) { return x.id === existingId; }) || {}).reviewer;
-      return gave ? currentUser.name : (was || document.getElementById('rf-reviewer').value || '');
+      var rated = [].some.call(document.querySelectorAll('#review-score-table .rv-qs'), function (el) { var b = el.querySelector('button'); return el.dataset.q && b && !b.disabled; });
+      return rated ? currentUser.name : ((prev && prev.reviewer) || '');
     })(),
     date: new Date().toISOString().split('T')[0],
     remarks: document.getElementById('rf-remarks').value,
@@ -3153,333 +2761,6 @@ function saveReview() {
   if (existingId) { const i=DB.reviews.findIndex(x=>x.id===existingId); if(i>-1) DB.reviews[i]=rec; }
   else DB.reviews.push(rec);
   save(); closeModal('review-modal'); renderReviews(); hpFlashNow('.rv-score'); toast('Review saved');
-}
-
-// ── Progressive disclosure of a review's per-SMART-Goal detail tables ──
-// Each detail table renders collapsed (max-height:0) directly beneath its Summary row. Clicking the row
-// toggles it with a smooth max-height transition. Rows are located by id so any review id is safe.
-function sgToggleGoalDetail(reviewId, groupIndex) {
-  const wrap = document.getElementById('sgd-' + reviewId + '-' + groupIndex);
-  if (!wrap) return;
-  const row = document.getElementById('sgsum-' + reviewId + '-' + groupIndex);
-  const caret = row ? row.querySelector('.sg-sum-caret') : null;
-  const willOpen = !wrap.classList.contains('open');
-
-  // clear any pending post-open handler from a previous rapid toggle
-  if (wrap._sgEnd) { wrap.removeEventListener('transitionend', wrap._sgEnd); wrap._sgEnd = null; }
-
-  if (willOpen) {
-    wrap.classList.add('open');
-    if (row) row.classList.add('open');
-    if (caret) caret.textContent = '▾';
-    wrap.style.maxHeight = wrap.scrollHeight + 'px';   // animate 0 → content height
-    const onEnd = function (e) {
-      if (e.propertyName !== 'max-height') return;
-      if (wrap.classList.contains('open')) wrap.style.maxHeight = 'none'; // allow natural growth after open
-      wrap.removeEventListener('transitionend', onEnd);
-      wrap._sgEnd = null;
-    };
-    wrap._sgEnd = onEnd;
-    wrap.addEventListener('transitionend', onEnd);
-  } else {
-    wrap.style.maxHeight = wrap.scrollHeight + 'px';   // pin concrete height (in case it was 'none')
-    void wrap.offsetHeight;                            // force reflow so the next change animates
-    wrap.classList.remove('open');
-    if (row) row.classList.remove('open');
-    if (caret) caret.textContent = '▸';
-    wrap.style.maxHeight = '0px';                      // animate content height → 0
-  }
-}
-
-// ── Success Measures popup (eye icon on the Review summary and the SMART Goals tab) ──
-// Success Measures are stored per SMART Goal (copied on every activity row of that
-// goal, like Description) as plain text. Display rules, so plain text still reads
-// like the Org Chart annexures:
-//   a line with " | " is a table row (the first row of a run, if it does not start
-//   with "•", is the header); "▸ text" is a section row; a line starting with
-//   "Grading Schema" or "Annexure X —" is a heading; any other line is a bullet.
-function sgGoalGroupRows(year, dept, member, goal, goalItemId) {
-  let rows = DB.goals.filter(g => g.year===year && g.dept===dept && g.member===member && g.goal===goal);
-  if (!rows.length) rows = DB.goals.filter(g => g.year===year && g.member===member && g.goal===goal);
-  if (!rows.length && goalItemId) {
-    const g0 = DB.goals.find(g => g.id===goalItemId);
-    if (g0) rows = DB.goals.filter(g => g.year===g0.year && g.dept===g0.dept && g.member===g0.member && g.goal===g0.goal);
-  }
-  return rows;
-}
-function sgSmKey(year, member, goal) { return [year, member, goal].join('\u0001'); }
-function sgSuccessMeasuresOf(rows) { const r = rows.find(x => x.successMeasures); return r ? r.successMeasures : ''; }
-const SG_EYE_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>';
-function sgSuccessEyeBtn(year, dept, member, goal, goalItemId) {
-  const has = !!sgSuccessMeasuresOf(sgGoalGroupRows(year, dept, member, goal, goalItemId));
-  return `<button type="button" class="sm-eye-btn ${has?'has-sm':''}" data-smk="${esc(sgSmKey(year, member, goal))}" title="${has?'View Success Measures':'No Success Measures yet'}" onclick="event.stopPropagation();sgOpenSuccessMeasures('${escJs(year)}','${escJs(dept)}','${escJs(member)}','${escJs(goal)}','${escJs(goalItemId||'')}')">${SG_EYE_SVG}</button>`;
-}
-// ── Success Measures model ───────────────────────────────────────────────────
-// The stored text is parsed into ONE structure that both the view and the editor
-// use, so what you edit is exactly what you see:
-//   { points: ['…', …],                         ← free-text success measures
-//     blocks: [ { title: 'Annexure C — …',      ← one grading schema each
-//                 items: [ {type:'text', text, sub}            ← note / sub-heading
-//                        | {type:'table', head:[…]|null,
-//                           rows:[ {cells:[…]} | {section:'…'} ]} ] } ] }
-// Storage format (unchanged, plain text): a "Grading Schema — <title>" line starts a
-// block; inside a block "a | b | c" is a header row, "• a | b | c" a table row,
-// "▸ text" a section row (inside a table) or a sub-heading (outside one).
-function sgSmIsHeading(t) { return /^grading schema\b/i.test(t) || /^annexure\s+[a-z0-9]+\s*[—–-]/i.test(t); }
-function sgSmParse(text) {
-  const model = { points: [], blocks: [] };
-  let block = null, table = null;
-  const closeTable = () => { table = null; };
-  String(text || '').split(/\r?\n/).forEach(raw => {
-    const t = raw.trim();
-    if (!t) { closeTable(); return; }
-    if (sgSmIsHeading(t)) {
-      closeTable();
-      block = { title: t.replace(/^grading schema\s*[—–:-]?\s*/i, ''), items: [] };
-      model.blocks.push(block);
-      return;
-    }
-    if (!block) { model.points.push(t.replace(/^[•●▸]\s*/, '')); return; }
-    const isBullet = /^•/.test(t), isSection = /^▸/.test(t);
-    if (t.indexOf(' | ') > -1 || (table && isSection)) {
-      if (!table) { table = { type: 'table', head: null, rows: [] }; block.items.push(table); }
-      if (isSection) { table.rows.push({ section: t.replace(/^▸\s*/, '') }); return; }
-      // keep the spaces after the bullet so empty first cells ("•  | x") survive the split
-      const cells = (isBullet ? raw.replace(/^\s*•/, '') : raw).replace(/\s+$/, ' ').split(' | ').map(c => c.trim());
-      while (cells.length > 1 && cells[cells.length - 1] === '' && /\|\s*$/.test(raw)) cells.pop();
-      if (!isBullet && !table.head && !table.rows.length) table.head = cells;
-      else table.rows.push({ cells });
-      return;
-    }
-    closeTable();
-    block.items.push({ type: 'text', text: t.replace(/^[▸•●]\s*/, ''), sub: isSection });
-  });
-  model.blocks.forEach(b => b.items.forEach(it => { if (it.type === 'table') sgSmNormTable(it); }));
-  return model;
-}
-function sgSmCols(tb) {
-  let n = tb.head ? tb.head.length : 0;
-  tb.rows.forEach(r => { if (r.cells) n = Math.max(n, r.cells.length); });
-  return Math.max(n, 2);
-}
-function sgSmNormTable(tb) {
-  const n = sgSmCols(tb);
-  if (tb.head) while (tb.head.length < n) tb.head.push('');
-  tb.rows.forEach(r => { if (r.cells) while (r.cells.length < n) r.cells.push(''); });   // rows under a merged (rowspan) cell
-  return tb;
-}
-function sgSmSerialize(model) {
-  const clean = s => String(s == null ? '' : s).replace(/[\r\n]+/g, ' ').replace(/ \| /g, ' / ').trim();
-  const out = [];
-  (model.points || []).forEach(p => { p = clean(p); if (p) out.push(p); });
-  (model.blocks || []).forEach(b => {
-    const items = [];
-    (b.items || []).forEach(it => {
-      if (it.type === 'text') {
-        const lines = String(it.text || '').split(/\r?\n/).map(clean).filter(Boolean);
-        if (!lines.length) return;
-        items.push(lines.map((l, i) => (it.sub && i === 0 ? '▸ ' : '') + l).join('\n'));
-      } else {
-        const n = sgSmCols(it), rows = [];
-        const pad = a => { a = (a || []).map(clean); while (a.length < n) a.push(''); return a.slice(0, n); };
-        if (it.head && it.head.some(c => clean(c))) rows.push(pad(it.head).join(' | '));
-        (it.rows || []).forEach(r => {
-          if (r.section != null) { const s = clean(r.section); if (s) rows.push('▸ ' + s); return; }
-          const c = pad(r.cells);
-          if (!c.some(Boolean)) return;
-          while (c.length > 1 && c[c.length - 1] === '') c.pop();   // trailing blanks come back as padding
-          rows.push('• ' + c.join(' | '));
-        });
-        if (rows.length) items.push(rows.join('\n'));
-      }
-    });
-    const title = clean(b.title);
-    if (!title && !items.length) return;
-    out.push('');
-    out.push('Grading Schema — ' + (title || 'Untitled'));
-    items.forEach((s, i) => { if (i) out.push(''); out.push(s); });
-  });
-  return out.join('\n').replace(/^\n+/, '').replace(/\s+$/, '');
-}
-function sgSmIsEmpty(model) { return !sgSmSerialize(model); }
-
-// ── View ──
-function sgSuccessMeasuresHtml(text) {
-  const m = typeof text === 'string' ? sgSmParse(text) : text;
-  let html = '';
-  if (m.points.length) html += `<div class="sm-label">Success Measures</div>` + m.points.map(p => `<div class="sm-bullet">${esc(p)}</div>`).join('');
-  m.blocks.forEach(b => {
-    html += `<div class="sm-head">Grading Schema — ${esc(b.title || 'Untitled')}</div>`;
-    b.items.forEach(it => {
-      if (it.type === 'text') { html += it.sub ? `<div class="sm-sub">${esc(it.text)}</div>` : `<p class="sm-note">${esc(it.text)}</p>`; return; }
-      const n = sgSmCols(it);
-      let t = '<div class="sm-tbl-wrap"><table class="sm-tbl">';
-      if (it.head) t += `<thead><tr>${it.head.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>`;
-      t += '<tbody>' + it.rows.map(r => r.section != null
-        ? `<tr class="sm-sec"><td colspan="${n}">${esc(r.section)}</td></tr>`
-        : `<tr>${r.cells.map(c => `<td${c.length && c.length <= 8 ? ' class="nw"' : ''}>${esc(c)}</td>`).join('')}</tr>`).join('') + '</tbody>';
-      html += t + '</table></div>';
-    });
-  });
-  return html;
-}
-
-// ── Editor (free text in a text box, every table as an editable table) ──
-let sgSmTarget = null, sgSmModel = null;
-function sgOpenSuccessMeasures(year, dept, member, goal, goalItemId, startInEdit) {
-  const rows = sgGoalGroupRows(year, dept, member, goal, goalItemId);
-  const g0 = rows[0] || { year, dept, member, goal };
-  const editable = rows.length > 0 && canEditSuccessMeasures(g0);
-  sgSmTarget = { year: g0.year, dept: g0.dept, member: g0.member, goal: g0.goal, editable };
-  const text = sgSuccessMeasuresOf(rows);
-  sgSmModel = sgSmParse(text);
-  document.getElementById('sm-context').textContent = [g0.goal, g0.member, academicYearShort(g0.year)].filter(Boolean).join(' · ');
-  document.getElementById('sm-view').innerHTML = text ? sgSuccessMeasuresHtml(sgSmModel)
-    : `<p class="sm-empty">${rows.length ? 'No Success Measures have been added for this SMART Goal yet.' : 'This SMART Goal no longer exists in SMART Goals, so its Success Measures are not available.'}</p>`;
-  sgSmSetMode(startInEdit && editable ? 'edit' : 'view');
-  openModal('success-measures-modal');
-}
-function sgSmSetMode(mode) {
-  const edit = mode === 'edit' && sgSmTarget && sgSmTarget.editable;
-  document.getElementById('sm-view').style.display = edit ? 'none' : '';
-  document.getElementById('sm-edit').style.display = edit ? '' : 'none';
-  document.getElementById('sm-save-btn').style.display = edit ? '' : 'none';
-  document.getElementById('sm-edit-btn').style.display = (!edit && sgSmTarget && sgSmTarget.editable) ? '' : 'none';
-  document.getElementById('success-measures-modal-title').textContent = edit ? 'Edit Success Measures' : 'Success Measures';
-  const box = document.querySelector('#success-measures-modal .modal');
-  if (box) box.style.maxWidth = edit ? '1100px' : '760px';
-  if (edit) { sgSmRenderEditor(); setTimeout(() => { try { document.getElementById('sm-points').focus(); } catch (e) {} }, 30); }
-}
-function sgEditSuccessMeasures() { sgSmSetMode('edit'); }
-
-function sgSmCellBox(val, path, cls) {
-  return `<textarea rows="1" class="sm-cell ${cls || ''}" data-p="${path}" oninput="sgSmInput(this)">${esc(val)}</textarea>`;
-}
-function sgSmRenderEditor() {
-  const m = sgSmModel || (sgSmModel = { points: [], blocks: [] });
-  let h = `<div class="sm-ed-sec">
-      <div class="sm-label">Success Measures <span class="sm-hint">— one point per line</span></div>
-      <textarea id="sm-points" class="sm-points" rows="5" placeholder="e.g. &gt; 95% LAR (Light and Right) score for academic reports and forms." oninput="sgSmPoints(this)">${esc(m.points.join('\n'))}</textarea>
-    </div>`;
-  m.blocks.forEach((b, bi) => {
-    h += `<div class="sm-ed-block">
-      <div class="sm-ed-blockhd">
-        <span class="sm-label" style="margin:0">Grading Schema —</span>
-        <input class="sm-title" value="${esc(b.title)}" placeholder="e.g. Annexure C — Light and Right Academic Reports and Forms" data-p="${bi}.t" oninput="sgSmInput(this)">
-        <button type="button" class="btn btn-danger btn-sm" onclick="sgSmAct('delBlock',${bi})" title="Remove this grading schema">${sgIc('trash')}</button>
-      </div>`;
-    b.items.forEach((it, ii) => {
-      if (it.type === 'text') {
-        h += `<div class="sm-ed-item">
-          <div class="sm-ed-itemhd"><span>${it.sub ? 'Sub-heading' : 'Note'}</span>
-            <button type="button" class="sm-mini" onclick="sgSmAct('toggleSub',${bi},${ii})">${it.sub ? 'Make note' : 'Make sub-heading'}</button>
-            <button type="button" class="sm-mini sm-del" onclick="sgSmAct('delItem',${bi},${ii})" title="Remove">✕</button></div>
-          <textarea rows="2" class="sm-note-box ${it.sub ? 'is-sub' : ''}" data-p="${bi}.${ii}.x" oninput="sgSmInput(this)">${esc(it.text)}</textarea>
-        </div>`;
-        return;
-      }
-      const n = sgSmCols(it);
-      let t = `<div class="sm-ed-item"><div class="sm-ed-itemhd"><span>Table</span>
-          <button type="button" class="sm-mini" onclick="sgSmAct('addCol',${bi},${ii})">+ Column</button>
-          <button type="button" class="sm-mini" onclick="sgSmAct('delCol',${bi},${ii})" ${n <= 2 ? 'disabled' : ''}>− Column</button>
-          <button type="button" class="sm-mini sm-del" onclick="sgSmAct('delItem',${bi},${ii})" title="Remove table">✕ Table</button></div>
-        <div class="sm-tbl-wrap"><table class="sm-etbl">${sgSmColgroup(it)}<thead><tr>`;
-      for (let c = 0; c < n; c++) t += `<th>${sgSmCellBox(it.head ? it.head[c] : '', `${bi}.${ii}.h.${c}`, 'is-head')}</th>`;
-      t += `<th class="sm-x"></th></tr></thead><tbody>`;
-      it.rows.forEach((r, ri) => {
-        if (r.section != null) t += `<tr class="sm-sec"><td colspan="${n}">${sgSmCellBox(r.section, `${bi}.${ii}.${ri}.s`, 'is-sec')}</td>`;
-        else { t += '<tr>'; for (let c = 0; c < n; c++) t += `<td>${sgSmCellBox(r.cells[c], `${bi}.${ii}.${ri}.${c}`)}</td>`; }
-        t += `<td class="sm-x"><button type="button" class="sm-mini sm-del" onclick="sgSmAct('delRow',${bi},${ii},${ri})" title="Remove row">✕</button></td></tr>`;
-      });
-      t += `</tbody></table></div>
-        <div class="sm-ed-actions"><button type="button" class="sm-mini" onclick="sgSmAct('addRow',${bi},${ii})">+ Row</button>
-          <button type="button" class="sm-mini" onclick="sgSmAct('addSec',${bi},${ii})">+ Section row</button></div></div>`;
-      h += t;
-    });
-    h += `<div class="sm-ed-actions"><button type="button" class="btn btn-secondary btn-sm" onclick="sgSmAct('addTable',${bi})">+ Table</button>
-        <button type="button" class="btn btn-secondary btn-sm" onclick="sgSmAct('addNote',${bi})">+ Note</button></div></div>`;
-  });
-  h += `<div class="sm-ed-actions" style="margin-top:14px"><button type="button" class="btn btn-secondary btn-sm" onclick="sgSmAct('addBlock')">+ Add Grading Schema</button></div>`;
-  const box = document.getElementById('sm-edit');
-  box.innerHTML = h;
-  box.querySelectorAll('textarea.sm-cell, textarea.sm-note-box').forEach(sgSmAutoGrow);
-}
-// Column widths follow the content (a short "#" column stays narrow), with the
-// last 30px kept for the row's remove button.
-function sgSmColgroup(tb) {
-  const n = sgSmCols(tb), w = [];
-  for (let c = 0; c < n; c++) {
-    let mx = tb.head ? String(tb.head[c] || '').length : 0;
-    tb.rows.forEach(r => { if (r.cells) mx = Math.max(mx, String(r.cells[c] || '').length); });
-    w.push(Math.min(60, Math.max(9, mx)));
-  }
-  const tot = w.reduce((a, x) => a + x, 0);
-  return '<colgroup>' + w.map(x => `<col style="width:${(x / tot * 100).toFixed(1)}%">`).join('') + '<col style="width:30px"></colgroup>';
-}
-function sgSmAutoGrow(el) { el.style.height = 'auto'; el.style.height = (el.scrollHeight + 2) + 'px'; }
-function sgSmPoints(el) { sgSmModel.points = el.value.split(/\r?\n/); }
-function sgSmInput(el) {
-  const p = el.getAttribute('data-p').split('.');
-  const b = sgSmModel.blocks[+p[0]];
-  if (el.tagName === 'TEXTAREA') sgSmAutoGrow(el);
-  if (!b) return;
-  if (p[1] === 't') { b.title = el.value; return; }
-  const it = b.items[+p[1]];
-  if (!it) return;
-  if (p[2] === 'x') { it.text = el.value; return; }
-  if (p[2] === 'h') { it.head = it.head || new Array(sgSmCols(it)).fill(''); it.head[+p[3]] = el.value; return; }
-  const r = it.rows[+p[2]];
-  if (!r) return;
-  if (p[3] === 's') r.section = el.value; else r.cells[+p[3]] = el.value;
-}
-function sgSmAct(act, bi, ii, ri) {
-  const m = sgSmModel, b = m.blocks[bi], it = b && b.items[ii];
-  switch (act) {
-    case 'addBlock': m.blocks.push({ title: '', items: [{ type: 'table', head: ['#', 'Objective', 'Weightage'], rows: [{ cells: ['1', '', ''] }] }] }); break;
-    case 'delBlock': m.blocks.splice(bi, 1); break;
-    case 'addTable': b.items.push({ type: 'table', head: ['#', 'Objective', 'Weightage'], rows: [{ cells: ['1', '', ''] }] }); break;
-    case 'addNote':  b.items.push({ type: 'text', text: '', sub: false }); break;
-    case 'delItem':  b.items.splice(ii, 1); break;
-    case 'toggleSub': it.sub = !it.sub; break;
-    case 'addRow':   it.rows.push({ cells: new Array(sgSmCols(it)).fill('') }); break;
-    case 'addSec':   it.rows.push({ section: '' }); break;
-    case 'delRow':   it.rows.splice(ri, 1); break;
-    case 'addCol':   if (it.head) it.head.push(''); else it.head = new Array(sgSmCols(it) + 1).fill(''); it.rows.forEach(r => { if (r.cells) r.cells.push(''); }); break;
-    case 'delCol': {
-      const n = sgSmCols(it); if (n <= 2) break;
-      if (it.head) it.head.length = n - 1;
-      it.rows.forEach(r => { if (r.cells) r.cells.length = n - 1; });
-      break;
-    }
-  }
-  if (it && it.type === 'table') sgSmNormTable(it);
-  sgSmRenderEditor();
-}
-function sgSaveSuccessMeasures() {
-  if (!sgSmTarget || !sgSmTarget.editable) return;
-  const { year, dept, member, goal } = sgSmTarget;
-  const text = sgSmSerialize(sgSmModel);
-  const rows = DB.goals.filter(g => g.year===year && g.dept===dept && g.member===member && g.goal===goal);
-  if (!rows.length) { toast('This SMART Goal no longer exists'); return; }
-  rows.forEach(g => { g.successMeasures = text; });
-  save();
-  closeModal('success-measures-modal');
-  // Refresh the eye icons in place, so open review cards / goal groups stay open.
-  const key = sgSmKey(year, member, goal);
-  document.querySelectorAll('#sg-app .sm-eye-btn').forEach(b => {
-    if (b.getAttribute('data-smk') !== key) return;
-    b.classList.toggle('has-sm', !!text);
-    b.title = text ? 'View Success Measures' : 'No Success Measures yet';
-  });
-  const smBtn = document.getElementById('gg-success-btn');
-  if (smBtn && editingGoalGroup) smBtn.innerHTML = text ? sgIc('eye') + ' View / Edit Success Measures' : '+ Add Success Measures';
-  toast('Success Measures saved');
-}
-// From the Edit SMART Goal form: open the same structured editor.
-function sgEditGroupSuccessMeasures() {
-  if (!editingGoalGroup) return;
-  const g = editingGoalGroup;
-  sgOpenSuccessMeasures(g.year, g.dept, g.member, g.goal, '', true);
 }
 
 // ── Per-item Remark popup (view/add/edit a single row's remark without opening the full Edit modal) ──
@@ -4043,8 +3324,6 @@ function selectDeptAndMember(dept, member) {
 
 
 
-
-
 /* ================================================================
    OLF Staff Connect integration  (JSONP transport + diff sync)
    Added by build step — not part of the original prototype.
@@ -4211,6 +3490,8 @@ function loadAll(fresh) {
     return hpEmployees().then(function () { return data; }, function () { return data; });
   }).then(function (data) {
     data = data || {};
+    HAS_MEASURES = !(data.features && data.features.measures === false);
+    HAS_SLA = !(data.features && data.features.sla === false);
     var s = data.settings || {};
     var next = {
       settings: {
@@ -4549,7 +3830,21 @@ clearAll = function () { try { toast('Clear all is disabled in shared mode.'); }
 importData = function () { try { toast('Import is disabled in shared mode.'); } catch (e) {} };
 
 // ── MOUNT / PUBLIC API ──
+// The two new database columns come from sql/ho-plan-new-measures.sql. Until it has been run, targets and ratings cannot be saved.
+function sgMigrateMsg(kind) {
+  var f = kind === 'sla' ? 'sql/ho-plan-new-sla.sql' : 'sql/ho-plan-new-measures.sql';
+  return 'A database update is needed first. Run ' + f + ' in Supabase, then refresh.';
+}
+function sgMigrateNotice() {
+  var el = document.getElementById('sg-migrate'); if (!el) return;
+  var need = [];
+  if (!HAS_MEASURES) need.push('<code>sql/ho-plan-new-measures.sql</code> (targets and quality ratings)');
+  if (!HAS_SLA) need.push('<code>sql/ho-plan-new-sla.sql</code> (the SLA answer)');
+  el.hidden = !need.length;
+  if (need.length) el.innerHTML = '<b>A database update is needed.</b> Run ' + need.join(' and ') + ' in the Supabase SQL editor. Until then those cannot be saved. Everything else works as before.';
+}
 function afterLoadRender() {
+  sgMigrateNotice();
   resolveUser();
   populateAllSelects();
   renderUserBadge();
@@ -4635,16 +3930,11 @@ try { window.sgConfirmOk = sgConfirmOk; } catch(e){}
 try { window.sgConfirmCancel = sgConfirmCancel; } catch(e){}
 try { window.deleteReview = deleteReview; } catch(e){}
 try { window.sgOpenItemRemarkModal = sgOpenItemRemarkModal; } catch(e){}
-try { window.sgOpenSuccessMeasures = sgOpenSuccessMeasures; } catch(e){}
-try { window.sgEditSuccessMeasures = sgEditSuccessMeasures; } catch(e){}
-try { window.sgSaveSuccessMeasures = sgSaveSuccessMeasures; } catch(e){}
-try { window.sgSmSetMode = sgSmSetMode; } catch(e){}
-try { window.sgSmInput = sgSmInput; } catch(e){}
-try { window.sgSmPoints = sgSmPoints; } catch(e){}
-try { window.sgSmAct = sgSmAct; } catch(e){}
-try { window.sgEditGroupSuccessMeasures = sgEditGroupSuccessMeasures; } catch(e){}
+
+
+
+
 try { window.sgSaveItemRemark = sgSaveItemRemark; } catch(e){}
-try { window.sgToggleGoalDetail = sgToggleGoalDetail; } catch(e){}
 try { window.deleteTask = deleteTask; } catch(e){}
 try { window.esc = esc; } catch(e){}
 try { window.escJs = escJs; } catch(e){}
@@ -4695,22 +3985,15 @@ try { window.switchDashSubtab = switchDashSubtab; } catch(e){}
 try { window.renderDashboard = renderDashboard; } catch(e){}
 try { window.openMemberAnalytics = openMemberAnalytics; } catch(e){}
 try { window.renderPlan = renderPlan; } catch(e){}
-try { window.openMgrComment = openMgrComment; } catch(e){}
-try { window.saveMgrComment = saveMgrComment; } catch(e){}
-try { window.sgSetGrade = sgSetGrade; } catch(e){}
 try { window.renderReviews = renderReviews; } catch(e){}
-try { window.rvSearch = rvSearch; window.rvPick = rvPick; window.rvToggle = rvToggle; window.rvPreview = rvPreview; } catch(e){}
+try { window.rvSearch = rvSearch; window.rvPick = rvPick; window.rvToggle = rvToggle; window.rvPreview = rvPreview; window.rvQ = rvQ; window.rvSla = rvSla; } catch(e){}
 try { window.renderSmartGoals = renderSmartGoals; } catch(e){}
-try { window.mpSearchPeople = mpSearchPeople; window.mpPick = mpPick; window.mpDept = mpDept; window.mpWeek = mpWeek; window.mpToggle = mpToggle; window.mpStatusChange = mpStatusChange; window.mpSave = mpSave; window.mpDone = mpDone; window.mpSaveComment = mpSaveComment; } catch(e){}
+try { window.mpSearchPeople = mpSearchPeople; window.mpPick = mpPick; window.mpDept = mpDept; window.mpWeek = mpWeek; window.mpToggle = mpToggle; window.mpSave = mpSave; window.mpErrClear = mpErrClear; window.mpDone = mpDone; } catch(e){}
 try { window.dbOpenTask = dbOpenTask; window.dbOpenReview = dbOpenReview; } catch(e){}
-try { window.sgpDept = sgpDept; window.sgpSearch = sgpSearch; window.sgpPick = sgpPick; window.sgpToggle = sgpToggle; window.sgpToggleAll = sgpToggleAll; window.sgAgRow = sgAgRow; window.sgAgRemoveRow = sgAgRemoveRow; window.openAddGoalModal = openAddGoalModal; window.saveNewGoal = saveNewGoal; window.openCopyGoals = openCopyGoals; window.sgCpFromChange = sgCpFromChange; window.sgCpUpdate = sgCpUpdate; window.saveCopyGoals = saveCopyGoals; } catch(e){}
-try { window.toggleReviewCard = toggleReviewCard; } catch(e){}
+try { window.sgpDept = sgpDept; window.sgpSearch = sgpSearch; window.sgpPick = sgpPick; window.sgpToggle = sgpToggle; window.sgAgRow = sgAgRow; window.sgAgSum = sgAgSum; window.sgTfReset = sgTfReset; window.sgTfDate = sgTfDate; window.sgErrClear = sgErrClear; window.sgAgWt = sgAgWt; window.sgGgWt = sgGgWt; window.sgAgRemoveRow = sgAgRemoveRow; window.openAddGoalModal = openAddGoalModal; window.saveNewGoal = saveNewGoal; } catch(e){}
 try { window.sgRefresh = sgRefresh; } catch(e){}
 try { window.saveGoal = saveGoal; } catch(e){}
-try { window.saveInlineRow = saveInlineRow; } catch(e){}
 try { window.exportPlanExcel = exportPlanExcel; } catch(e){}
-try { window.sgToggleDate = sgToggleDate; } catch(e){}
-try { window.sgSyncDate = sgSyncDate; } catch(e){}
 try { window.saveNewAdmin = saveNewAdmin; } catch(e){}
 try { window.saveNewMember = saveNewMember; } catch(e){}
 try { window.saveReview = saveReview; } catch(e){}
@@ -4721,8 +4004,6 @@ try { window.selectDeptAndMember = selectDeptAndMember; } catch(e){}
 try { window.showPage = showPage; } catch(e){}
 try { window.hpHowOpen = hpHowOpen; } catch(e){}
 try { window.switchRole = switchRole; } catch(e){}
-try { window.toggleColsPanel = toggleColsPanel; } catch(e){}
-try { window.toggleColumn = toggleColumn; } catch(e){}
 try { window.toggleDept = toggleDept; } catch(e){}
 try { window.toggleSidebar = toggleSidebar; } catch(e){}
 try { window.updateMemberField = updateMemberField; } catch(e){}
