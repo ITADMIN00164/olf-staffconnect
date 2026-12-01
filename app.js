@@ -107,6 +107,12 @@ const CORE_FIELDS = [
     { key: "Mobile",            label: "Mobile",           placeholder: "Phone number"    },
     { key: "Reporting manager", label: "Reporting Manager",placeholder: "Manager's name"  },
 
+    // When the person joined OLF, stored as YYYY-MM-DD. Optional like the
+    // geography below, so a file made before it existed still uploads. OLF
+    // Forms reads it to fill a review's joining date and tenure band.
+    { key: "Joining date",      label: "Joining Date",     placeholder: "YYYY-MM-DD",
+                                optional: true, type: "date" },
+
     // Someone who leaves is marked Inactive rather than deleted, so their
     // record survives for history. Absent counts as Active: the directory
     // predates this field and nobody should have to backfill 166 rows.

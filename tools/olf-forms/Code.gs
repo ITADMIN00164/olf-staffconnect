@@ -1331,7 +1331,8 @@ function publicForm(form, isAdmin) {
       required: q.required, options: q.options,
       // Only the column heading it links to; the answers themselves are
       // fetched per employee by getPrevious.
-      prev: q.prev || ''
+      prev: q.prev || '',
+      autofill: q.autofill || ''
     };
     // Never ship the answer key to a non-admin.
     if (isAdmin) { copy.correct = q.correct; copy.points = q.points; }
@@ -1377,10 +1378,21 @@ function normalizeQuestions(list) {
       correct: (q.correct || []).map(function (c) { return String(c); }),
       points: Number(q.points || 0),
       // Heading of a Previous Answers column, or '' for no link.
-      prev: String(q.prev || '').replace(/\s+/g, ' ').trim()
+      prev: String(q.prev || '').replace(/\s+/g, ' ').trim(),
+      // What the page fills in by itself, still editable: 'today',
+      // 'employee:<Employees field or id>', 'tenure', or '' for nothing.
+      autofill: normAutofill(q.autofill)
     });
   }
   return out;
+}
+
+/** Only the auto-fill kinds the page knows; anything else is dropped. */
+function normAutofill(v) {
+  var t = String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+  if (t === 'today' || t === 'tenure') return t;
+  if (/^employee:[^:]{1,60}$/.test(t)) return t;
+  return '';
 }
 
 /**
@@ -2298,7 +2310,7 @@ function writeFormConfig(ss, form) {
     ['Questions', ''],
     ['#', 'Question', 'Type', 'Must be answered', 'Choices',
      'Correct answer', 'Marks', 'Question ID', 'Response column',
-     'Shows last answer from']
+     'Shows last answer from', 'Fills in by itself']
   ];
 
   var cols = questionColumns(form);
@@ -2308,7 +2320,7 @@ function writeFormConfig(ss, form) {
       (q.options || []).join(' | '),
       (q.correct || []).join(' | '),
       (q.correct && q.correct.length) ? (q.points || 1) : '',
-      q.id, cols[q.id] || '', q.prev || ''
+      q.id, cols[q.id] || '', q.prev || '', q.autofill || ''
     ]);
   });
 
