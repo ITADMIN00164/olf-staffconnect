@@ -56,10 +56,10 @@
   <script src="weekly-ops-data.js?v=20261106f"></script>
   <script src="weekly-ops-module.js?v=20261117k"></script>
   <script src="progress-data.js?v=20261116a"></script>
-  <script src="progress-module.js?v=20261119T"></script>
+  <script src="progress-module.js?v=20261201C"></script>
   <script src="orgchart-data.js?v=20261118U"></script>
   <script src="team-performance-data.js?v=20261106a"></script>
-  <script src="team-performance.js?v=20261119T"></script>
+  <script src="team-performance.js?v=20261120C"></script>
   <script>
     function simulateRole(val) {
       if (val === 'admin') {
@@ -100,7 +100,7 @@
     // Default simulation = Regular User (View-Only)
     simulateRole('user');
 
-    fetch('pages/team-performance.html?v=20261119T')
+    fetch('pages/team-performance.html?v=20261123AA')
       .then(res => res.text())
       .then(html => {
         document.getElementById('pageContent').innerHTML = html;
