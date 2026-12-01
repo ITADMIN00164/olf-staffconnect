@@ -15,7 +15,7 @@
     searchQuery: '',
     statusFilter: null,    // null (All) or 'done', 'partial', 'pending', 'unassigned'
     viewMode: 'table',     // 'table' (default) or 'flowchart'
-    subTab: 'review',      // 'review' (Review Progress) or 'program' (Program Progress)
+    subTab: 'program',      // 'program' (Program Progress - default) or 'review' (Review Progress)
     sortColumn: 'name',    // 'name', 'role', 'division', 'district', 'manager', 'status', 'score', 'managerStatus'
     sortDirection: 'asc',  // 'asc' or 'desc'
     filterRole: '',
@@ -628,7 +628,7 @@
     buildAssignmentMaps();
     bindControls();
     updateDistrictSelectOptions();
-    setSubTab(state.subTab || 'review');
+    setSubTab(state.subTab || 'program');
     setViewMode(state.viewMode || 'table');
     render();
   }
@@ -712,6 +712,10 @@
     if (colDist && colDist.value !== state.filterDistrict) {
       colDist.value = state.filterDistrict;
       colDist.classList.toggle('active', !!state.filterDistrict);
+    }
+    if (state.subTab === 'program') {
+      renderProgramProgress();
+      return;
     }
     if (state.viewMode === 'table') {
       updateTableRowsOnly();
@@ -823,6 +827,9 @@
         btn.disabled = false;
         btn.innerHTML = `<svg class="tp-btn-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg> Refresh`;
       }
+      if (state.subTab === 'program' || !programState.liveSupabaseConnected) {
+        await fetchLiveAcademicFromSupabase();
+      }
       render();
     }
   }
@@ -836,15 +843,21 @@
 
   function showToast(msg) {
     let toast = document.getElementById('tpProgToast');
-    if (!toast) {
+    if (!toast && typeof document.createElement === 'function') {
       toast = document.createElement('div');
       toast.id = 'tpProgToast';
       toast.className = 'tp-prog-toast';
-      document.body.appendChild(toast);
+      if (document.body && typeof document.body.appendChild === 'function') {
+        document.body.appendChild(toast);
+      }
     }
-    toast.textContent = msg;
-    toast.classList.add('visible');
-    setTimeout(() => toast.classList.remove('visible'), 3200);
+    if (toast) {
+      toast.textContent = msg;
+      if (toast.classList && typeof toast.classList.add === 'function') {
+        toast.classList.add('visible');
+        setTimeout(() => toast.classList.remove('visible'), 3200);
+      }
+    }
   }
 
   // --- Render Top KPI Summary Row ---
@@ -1175,6 +1188,10 @@
 
   // --- Render Full Hierarchy ---
   function render() {
+    if (state.subTab === 'program') {
+      renderProgramProgress();
+      return;
+    }
     const tree = getTreeData();
     if (!tree) return;
 
@@ -1926,17 +1943,17 @@
           <div class="tp-prog-metric-sub">${esc(totalSub)}</div>
         </div>
         <div class="tp-prog-metric-card" style="border-left: 4px solid #2563EB;">
-          <div class="tp-prog-metric-lbl">G1 · Academic Programs</div>
+          <div class="tp-prog-metric-lbl">Academic Programs</div>
           <div class="tp-prog-metric-val">${g1.score != null ? fmt(g1.score) : '—'}<span style="font-size:12px; font-weight:500; color:#64748B;"> / ${g1.weight || 40}</span></div>
           <div class="tp-prog-metric-sub">${esc(g1.foot || 'Academic Plan')}</div>
         </div>
         <div class="tp-prog-metric-card" style="border-left: 4px solid #059669;">
-          <div class="tp-prog-metric-lbl">G2 · Life Skills Programs</div>
+          <div class="tp-prog-metric-lbl">Life Skills Programs</div>
           <div class="tp-prog-metric-val">${g2.score != null ? fmt(g2.score) : '—'}<span style="font-size:12px; font-weight:500; color:#64748B;"> / ${g2.weight || 20}</span></div>
           <div class="tp-prog-metric-sub">${esc(g2.foot || 'Club posts')}</div>
         </div>
         <div class="tp-prog-metric-card" style="border-left: 4px solid #D97706;">
-          <div class="tp-prog-metric-lbl">G3 · Vibrant Teacher Community</div>
+          <div class="tp-prog-metric-lbl">Vibrant Teacher Community</div>
           <div class="tp-prog-metric-val">${g3.score != null ? fmt(g3.score) : '—'}<span style="font-size:12px; font-weight:500; color:#64748B;"> / ${g3.weight || 20}</span></div>
           <div class="tp-prog-metric-sub">${esc(g3.foot || 'POM & Teacher Community')}</div>
         </div>
@@ -2301,6 +2318,18 @@
   function setSubTab(tab) {
     state.subTab = tab === 'program' ? 'program' : 'review';
 
+    // Safety: close any open modal and unlock background scroll
+    closeExamModal();
+    if (typeof closeModal === 'function') closeModal();
+    document.body.classList.remove('tp-modal-open');
+    if (window.TeamPerformance && typeof window.TeamPerformance.unlockScroll === 'function') {
+      window.TeamPerformance.unlockScroll();
+    }
+
+    // Scroll to top of content area on subtab switch so user starts cleanly at the top
+    const contentArea = document.querySelector('.content-area') || document.getElementById('pageContent');
+    if (contentArea) contentArea.scrollTop = 0;
+
     const btnReview = document.getElementById('tpProgSourceBtnReview');
     const btnProgram = document.getElementById('tpProgSourceBtnProgram');
     if (btnReview) btnReview.classList.toggle('active', state.subTab === 'review');
@@ -2325,6 +2354,10 @@
       if (titleEl) titleEl.textContent = 'Program Progress';
       if (subtitleEl) subtitleEl.textContent = 'Program progress tracking, operational milestones, and field delivery';
       if (badgeEl) badgeEl.style.display = 'none';
+      renderProgramProgress();
+      if (!programState.liveSupabaseConnected && !programState.loadingSupabase) {
+        fetchLiveAcademicFromSupabase();
+      }
     }
   }
 
@@ -2919,6 +2952,3545 @@
     syncLiveScores(list);
   }
 
+
+  // ==========================================
+  // PROGRAM PROGRESS DASHBOARD IMPLEMENTATION
+  // ==========================================
+
+  const MP_DISTS_SET = new Set(['Balaghat', 'Seoni']);
+  const BR_DISTS_SET = new Set(['Begusarai']);
+  const CH_DISTS_SET = new Set(['Bastar', 'Dantewada', 'Dhamtari', 'Durg', 'Gariaband', 'Janjgir - Champa', 'Jashpur', 'Raigarh', 'Raipur', 'Rajnandgaon']);
+
+  function getDistState(d) {
+    if (!d) return 'MH';
+    const name = d.trim();
+    if (MP_DISTS_SET.has(name)) return 'MP';
+    if (BR_DISTS_SET.has(name)) return 'BR';
+    if (CH_DISTS_SET.has(name)) return 'CH';
+    return 'MH';
+  }
+
+  const programState = {
+    subCategory: 'academic',  // 'academic', 'lifeskills', 'vtc' (also handles 'g1', 'g2', 'g3')
+    ay: '2026-27',           // '2026-27', '2025-26', 'ALL'
+    qtr: 'ALL',              // 'ALL', 'Q1', 'Q2', 'Q3', 'Q4'
+    month: 'ALL',            // 'ALL' by default, or 'YYYYMM'
+    state: 'ALL',            // 'ALL', 'MH', 'CH', 'MP', 'BR'
+    district: 'ALL',         // 'ALL', or specific district
+    block: 'ALL',            // 'ALL', or normalized block key (lifeskills & vtc)
+    unit: 'PO',              // 'PO', 'PM', 'DM'
+    member: 'ALL',           // 'ALL', or employee ID / district
+    searchQuery: '',
+    viewType: 'program',
+    timeScope: 'monthly',
+    activeMonth: '202610',
+    kpiFilter: null,
+    liveSupabaseConnected: false,
+    loadingSupabase: false,
+    liveRowCount: 0,
+    liveAcademicTargets: null,
+    liveAcademicTargetsRaw: null,
+    liveTargetsRaw: null,
+    liveReviews: null,
+    liveG1G2G3Targets: null,
+    liveVinoba: null,
+    liveBlocks: null,
+    modalExamId: null,
+    modalStateFilter: 'ALL',
+    modalSearchQuery: ''
+  };
+
+  const G1_ACADEMIC_EXAMS = [
+    { id: 'fln-1-5', name: 'FLN Program (Class 1-5)', code: 'FLN', icon: '📖', plan: 82, ach: 22, c: 21, p: 0, byState: {"CH": {"plan": 37, "ach": 10, "c": 10, "p": 0}, "MH": {"plan": 33, "ach": 8, "c": 8, "p": 0}, "MP": {"plan": 8, "ach": 2, "c": 2, "p": 0}, "BR": {"plan": 4, "ach": 1, "c": 1, "p": 0}} },
+    { id: 'nmmse', name: 'NMMSE', code: 'NMMSE', icon: '🏅', plan: 101, ach: 19, c: 19, p: 0, byState: {"CH": {"plan": 46, "ach": 8, "c": 8, "p": 0}, "MH": {"plan": 40, "ach": 8, "c": 8, "p": 0}, "MP": {"plan": 10, "ach": 2, "c": 2, "p": 0}, "BR": {"plan": 5, "ach": 1, "c": 1, "p": 0}} },
+    { id: 'jnv', name: 'JNV', code: 'JNV', icon: '🏫', plan: 68, ach: 41, c: 41, p: 0, byState: {"CH": {"plan": 31, "ach": 19, "c": 19, "p": 0}, "MH": {"plan": 27, "ach": 16, "c": 16, "p": 0}, "MP": {"plan": 7, "ach": 4, "c": 4, "p": 0}, "BR": {"plan": 3, "ach": 2, "c": 2, "p": 0}} },
+    { id: 'common-test', name: 'Common test class 4,5,7,8', code: 'Common Test', icon: '📋', plan: 1, ach: 1, c: 1, p: 0, byState: {"MH": {"plan": 1, "ach": 1, "c": 1, "p": 0}, "CH": {"plan": 0, "ach": 0, "c": 0, "p": 0}, "MP": {"plan": 0, "ach": 0, "c": 0, "p": 0}, "BR": {"plan": 0, "ach": 0, "c": 0, "p": 0}} },
+    { id: 'se-04', name: 'SE 04', code: 'SE 04', icon: '📝', plan: 90, ach: 7, c: 7, p: 0, byState: {"MH": {"plan": 90, "ach": 7, "c": 7, "p": 0}, "CH": {"plan": 0, "ach": 0, "c": 0, "p": 0}, "MP": {"plan": 0, "ach": 0, "c": 0, "p": 0}, "BR": {"plan": 0, "ach": 0, "c": 0, "p": 0}} },
+    { id: 'se-07', name: 'SE 07', code: 'SE 07', icon: '📝', plan: 88, ach: 7, c: 7, p: 0, byState: {"MH": {"plan": 88, "ach": 7, "c": 7, "p": 0}, "CH": {"plan": 0, "ach": 0, "c": 0, "p": 0}, "MP": {"plan": 0, "ach": 0, "c": 0, "p": 0}, "BR": {"plan": 0, "ach": 0, "c": 0, "p": 0}} },
+    { id: 'class-10', name: 'Class 10 Exam', code: 'Class 10', icon: '🎓', plan: 82, ach: 26, c: 15, p: 10, byState: {"CH": {"plan": 70, "ach": 22, "c": 13, "p": 9}, "MP": {"plan": 12, "ach": 3, "c": 2, "p": 1}, "MH": {"plan": 0, "ach": 0, "c": 0, "p": 0}, "BR": {"plan": 0, "ach": 0, "c": 0, "p": 0}} },
+    { id: 'class-12', name: 'Class 12 Exam', code: 'Class 12', icon: '🏛️', plan: 82, ach: 26, c: 14, p: 9, byState: {"CH": {"plan": 70, "ach": 20, "c": 12, "p": 8}, "MP": {"plan": 12, "ach": 3, "c": 2, "p": 1}, "MH": {"plan": 0, "ach": 0, "c": 0, "p": 0}, "BR": {"plan": 0, "ach": 0, "c": 0, "p": 0}} },
+    { id: 'utk-9', name: 'Utkristh - Class 9 Exam', code: 'Utkristh 9', icon: '⭐', plan: 24, ach: 13, c: 13, p: 0, byState: {"CH": {"plan": 24, "ach": 13, "c": 13, "p": 0}, "MH": {"plan": 0, "ach": 0, "c": 0, "p": 0}, "MP": {"plan": 0, "ach": 0, "c": 0, "p": 0}, "BR": {"plan": 0, "ach": 0, "c": 0, "p": 0}} },
+    { id: 'utk-11', name: 'Utkristh - Class 11 Exam', code: 'Utkristh 11', icon: '🌟', plan: 24, ach: 14, c: 13, p: 1, byState: {"CH": {"plan": 16, "ach": 10, "c": 9, "p": 1}, "MP": {"plan": 6, "ach": 3, "c": 3, "p": 0}, "MH": {"plan": 2, "ach": 1, "c": 1, "p": 0}, "BR": {"plan": 0, "ach": 0, "c": 0, "p": 0}} },
+    { id: 'polestar', name: 'JEE / NEET (Polestar)', code: 'Polestar', icon: '🚀', plan: 180, ach: 67, c: 67, p: 0, byState: {"CH": {"plan": 90, "ach": 34, "c": 34, "p": 0}, "BR": {"plan": 90, "ach": 33, "c": 33, "p": 0}, "MH": {"plan": 0, "ach": 0, "c": 0, "p": 0}, "MP": {"plan": 0, "ach": 0, "c": 0, "p": 0}} },
+    { id: 'fln-6-8', name: 'FLN ++ (Class 6-8)', code: 'FLN ++', icon: '📘', plan: 13, ach: 2, c: 2, p: 0, byState: {"CH": {"plan": 13, "ach": 2, "c": 2, "p": 0}, "MH": {"plan": 0, "ach": 0, "c": 0, "p": 0}, "MP": {"plan": 0, "ach": 0, "c": 0, "p": 0}, "BR": {"plan": 0, "ach": 0, "c": 0, "p": 0}} },
+    { id: 'jee-omr', name: 'JEE / NEET (OMR Based)', code: 'JEE/NEET OMR', icon: '📊', plan: 2, ach: 3, c: 0, p: 3, byState: {"CH": {"plan": 1, "ach": 1, "c": 0, "p": 1}, "MH": {"plan": 1, "ach": 2, "c": 0, "p": 2}, "MP": {"plan": 0, "ach": 0, "c": 0, "p": 0}, "BR": {"plan": 0, "ach": 0, "c": 0, "p": 0}} },
+    { id: 'utk-5', name: 'Utkristh - Class 5 Exam', code: 'Utkristh 5', icon: '✨', plan: 29, ach: 17, c: 12, p: 5, byState: {"CH": {"plan": 19, "ach": 11, "c": 8, "p": 3}, "MP": {"plan": 7, "ach": 4, "c": 3, "p": 1}, "MH": {"plan": 3, "ach": 2, "c": 1, "p": 1}, "BR": {"plan": 0, "ach": 0, "c": 0, "p": 0}} },
+    { id: 'utk-8', name: 'Utkristh - Class 8 Exam', code: 'Utkristh 8', icon: '💫', plan: 35, ach: 21, c: 15, p: 5, byState: {"CH": {"plan": 23, "ach": 13, "c": 10, "p": 3}, "MP": {"plan": 9, "ach": 5, "c": 4, "p": 1}, "MH": {"plan": 3, "ach": 2, "c": 1, "p": 1}, "BR": {"plan": 0, "ach": 0, "c": 0, "p": 0}} },
+    { id: 'balwadi', name: 'Balwadi (Pre School)', code: 'Balwadi', icon: '🧸', plan: 3, ach: 1, c: 1, p: 0, byState: {"CH": {"plan": 3, "ach": 1, "c": 1, "p": 0}, "MH": {"plan": 0, "ach": 0, "c": 0, "p": 0}, "MP": {"plan": 0, "ach": 0, "c": 0, "p": 0}, "BR": {"plan": 0, "ach": 0, "c": 0, "p": 0}} },
+    { id: 'isro-nasa', name: 'ISRO/NASA/IUCAA/Research Stations Visit', code: 'ISRO-NASA', icon: '🛰️', plan: 8, ach: 2, c: 2, p: 0, byState: {"MH": {"plan": 8, "ach": 2, "c": 2, "p": 0}, "CH": {"plan": 0, "ach": 0, "c": 0, "p": 0}, "MP": {"plan": 0, "ach": 0, "c": 0, "p": 0}, "BR": {"plan": 0, "ach": 0, "c": 0, "p": 0}} },
+    { id: 'pradhnya', name: 'Pradhnyashodh (Class 3 & 6)', code: 'Pradhnyashodh', icon: '🧠', plan: 4, ach: 0, c: 0, p: 0, byState: {"MH": {"plan": 4, "ach": 0, "c": 0, "p": 0}, "CH": {"plan": 0, "ach": 0, "c": 0, "p": 0}, "MP": {"plan": 0, "ach": 0, "c": 0, "p": 0}, "BR": {"plan": 0, "ach": 0, "c": 0, "p": 0}} },
+    { id: 'ajitdada', name: 'K. Ajitdada Pawar SE, Class 4-8', code: 'Ajitdada', icon: '🏆', plan: 3, ach: 0, c: 0, p: 0, byState: {"MH": {"plan": 3, "ach": 0, "c": 0, "p": 0}, "CH": {"plan": 0, "ach": 0, "c": 0, "p": 0}, "MP": {"plan": 0, "ach": 0, "c": 0, "p": 0}, "BR": {"plan": 0, "ach": 0, "c": 0, "p": 0}} }
+  ];
+
+  const G2_LIFE_SKILLS = [
+    { id: 'storytelling', name: 'Storytelling', category: 'Core Club', icon: '📖', target: 2450, achieved: 2180, streakTarget: 420, streakAch: 395, status: 'On Track', byState: { MH: { target: 1100, achieved: 990 }, CH: { target: 950, achieved: 860 }, MP: { target: 280, achieved: 230 }, BR: { target: 120, achieved: 100 } } },
+    { id: 'poetry', name: 'Poetry Recitation', category: 'Core Club', icon: '✍️', target: 2450, achieved: 2210, streakTarget: 420, streakAch: 402, status: 'On Track', byState: { MH: { target: 1100, achieved: 1010 }, CH: { target: 950, achieved: 870 }, MP: { target: 280, achieved: 235 }, BR: { target: 120, achieved: 95 } } },
+    { id: 'creative-writing', name: 'Creative Writing', category: 'Core Club', icon: '💡', target: 2450, achieved: 1980, streakTarget: 420, streakAch: 360, status: 'Needs Support', byState: { MH: { target: 1100, achieved: 910 }, CH: { target: 950, achieved: 780 }, MP: { target: 280, achieved: 205 }, BR: { target: 120, achieved: 85 } } },
+    { id: 'spoken-english', name: 'Spoken English', category: 'Core Club', icon: '🗣️', target: 2450, achieved: 1890, streakTarget: 420, streakAch: 345, status: 'Needs Support', byState: { MH: { target: 1100, achieved: 870 }, CH: { target: 950, achieved: 740 }, MP: { target: 280, achieved: 195 }, BR: { target: 120, achieved: 85 } } },
+    { id: 'spelling-bee', name: 'Spelling Bee', category: 'Core Club', icon: '🐝', target: 1850, achieved: 1620, streakTarget: 310, streakAch: 285, status: 'On Track', byState: { MH: { target: 800, achieved: 710 }, CH: { target: 720, achieved: 640 }, MP: { target: 230, achieved: 190 }, BR: { target: 100, achieved: 80 } } },
+    { id: 'morning-assembly', name: 'Morning Assembly', category: 'Non-Core', icon: '🌅', target: 1200, achieved: 1140, streakTarget: 200, streakAch: 192, status: 'On Track', byState: { MH: { target: 520, achieved: 500 }, CH: { target: 460, achieved: 440 }, MP: { target: 150, achieved: 140 }, BR: { target: 70, achieved: 60 } } }
+  ];
+
+  const G3_COMMUNITY = [
+    // --- Online teachers community ---
+    {
+      id: 'unique-teachers',
+      name: 'Unique teachers posting',
+      group: 'online',
+      category: 'Online teachers community',
+      unit: 'Teachers',
+      icon: '👩‍🏫',
+      weight: 1,
+      target: 23,
+      achieved: 79,
+      pct: 100,
+      status: 'On Track',
+      byState: {
+        MH: { target: 10, achieved: 36 },
+        CH: { target: 9, achieved: 31 },
+        MP: { target: 3, achieved: 9 },
+        BR: { target: 1, achieved: 3 }
+      }
+    },
+    {
+      id: 'unique-schools',
+      name: 'Unique schools posting',
+      group: 'online',
+      category: 'Online teachers community',
+      unit: 'Schools',
+      icon: '🏫',
+      weight: 1,
+      target: 17,
+      achieved: 65,
+      pct: 100,
+      status: 'On Track',
+      byState: {
+        MH: { target: 8, achieved: 30 },
+        CH: { target: 6, achieved: 25 },
+        MP: { target: 2, achieved: 7 },
+        BR: { target: 1, achieved: 3 }
+      }
+    },
+    {
+      id: 'posts-per-teacher',
+      name: 'Posts per month per teacher',
+      group: 'online',
+      category: 'Online teachers community',
+      unit: 'Ratio',
+      icon: '📊',
+      weight: 1,
+      target: 1.0,
+      achieved: 0.1,
+      pct: 9.7,
+      status: 'Critical',
+      byState: {
+        MH: { target: 1.0, achieved: 0.12 },
+        CH: { target: 1.0, achieved: 0.09 },
+        MP: { target: 1.0, achieved: 0.08 },
+        BR: { target: 1.0, achieved: 0.07 }
+      }
+    },
+    {
+      id: 'star-teachers',
+      name: 'Star teachers (3-month consistency)',
+      group: 'online',
+      category: 'Online teachers community',
+      unit: 'Teachers',
+      icon: '⭐',
+      weight: 1,
+      target: 7,
+      achieved: 36,
+      pct: 100,
+      status: 'On Track',
+      byState: {
+        MH: { target: 3, achieved: 17 },
+        CH: { target: 3, achieved: 14 },
+        MP: { target: 1, achieved: 4 },
+        BR: { target: 0, achieved: 1 }
+      }
+    },
+    {
+      id: 'expert-coupons',
+      name: 'Teachers using expert coupons',
+      group: 'online',
+      category: 'Online teachers community',
+      unit: 'Teachers',
+      icon: '🎟️',
+      weight: 1,
+      target: 7,
+      achieved: 71,
+      pct: 100,
+      status: 'On Track',
+      byState: {
+        MH: { target: 3, achieved: 33 },
+        CH: { target: 3, achieved: 27 },
+        MP: { target: 1, achieved: 8 },
+        BR: { target: 0, achieved: 3 }
+      }
+    },
+    {
+      id: 'pom-clusters',
+      name: 'POM transformed clusters',
+      group: 'online',
+      category: 'Online teachers community',
+      unit: 'Clusters',
+      icon: '🌱',
+      weight: 1,
+      target: 1,
+      achieved: 1,
+      pct: 100,
+      status: 'On Track',
+      byState: {
+        MH: { target: 1, achieved: 1 },
+        CH: { target: 1, achieved: 1 },
+        MP: { target: 0, achieved: 0 },
+        BR: { target: 0, achieved: 0 }
+      }
+    },
+
+    // --- Offline teachers community ---
+    {
+      id: 'blocks-recognition-events',
+      name: 'Blocks with recognition events',
+      group: 'offline',
+      category: 'Offline teachers community',
+      unit: 'Blocks',
+      icon: '🏘️',
+      weight: 1,
+      target: 4,
+      achieved: 0,
+      pct: 0,
+      status: 'Critical',
+      byState: {
+        MH: { target: 2, achieved: 0 },
+        CH: { target: 1, achieved: 0 },
+        MP: { target: 1, achieved: 0 },
+        BR: { target: 0, achieved: 0 }
+      }
+    },
+    {
+      id: 'district-recognition-events',
+      name: 'District recognition events held',
+      group: 'offline',
+      category: 'Offline teachers community',
+      unit: 'Events',
+      icon: '🏅',
+      weight: 1,
+      target: 1,
+      achieved: 0,
+      pct: 0,
+      status: 'Critical',
+      byState: {
+        MH: { target: 1, achieved: 0 },
+        CH: { target: 0, achieved: 0 },
+        MP: { target: 0, achieved: 0 },
+        BR: { target: 0, achieved: 0 }
+      }
+    },
+    {
+      id: 'teachers-recognised',
+      name: 'Teachers recognised',
+      group: 'offline',
+      category: 'Offline teachers community',
+      unit: 'Teachers',
+      icon: '🎖️',
+      weight: 1,
+      target: 13,
+      achieved: 0,
+      pct: 0,
+      status: 'Critical',
+      byState: {
+        MH: { target: 6, achieved: 0 },
+        CH: { target: 5, achieved: 0 },
+        MP: { target: 2, achieved: 0 },
+        BR: { target: 0, achieved: 0 }
+      }
+    },
+    {
+      id: 'cluster-heads-recognised',
+      name: 'Cluster heads recognised',
+      group: 'offline',
+      category: 'Offline teachers community',
+      unit: 'Cluster Heads',
+      icon: '👔',
+      weight: 1,
+      target: 3,
+      achieved: 0,
+      pct: 0,
+      status: 'Critical',
+      byState: {
+        MH: { target: 1, achieved: 0 },
+        CH: { target: 1, achieved: 0 },
+        MP: { target: 1, achieved: 0 },
+        BR: { target: 0, achieved: 0 }
+      }
+    }
+  ];
+
+  function getAvailableDistrictsForState(st) {
+    if (st && st !== 'ALL') {
+      const stateDists = Object.keys(DISTRICT_ACADEMIC_TARGETS).filter(d => DISTRICT_ACADEMIC_TARGETS[d].state === st);
+      if (stateDists.length > 0) return stateDists.sort();
+    }
+    return Object.keys(DISTRICT_ACADEMIC_TARGETS).sort();
+  }
+
+  const DISTRICT_ACADEMIC_TARGETS = {
+    "Solapur": {"state":"MH","total":10,"exams":{"se-04":4,"se-07":4,"pradhnya":2}},
+    "Raipur": {"state":"CH","total":104,"exams":{"fln-1-5":6,"fln-6-8":6,"utk-5":14,"utk-8":14,"utk-9":14,"utk-11":32,"class-10":4,"class-12":4,"jnv":4,"nmmse":6}},
+    "Amravati": {"state":"MH","total":36,"exams":{"fln-1-5":6,"jnv":6,"se-04":12,"se-07":12}},
+    "Dhamtari": {"state":"CH","total":70,"exams":{"fln-1-5":6,"utk-5":12,"utk-8":12,"class-10":8,"class-12":8,"jnv":4,"nmmse":4,"polestar":16}},
+    "Dantewada": {"state":"CH","total":48,"exams":{"class-10":10,"class-12":10,"jnv":4,"nmmse":8,"utk-11":16}},
+    "Wardha": {"state":"MH","total":46,"exams":{"jnv":6,"se-04":8,"se-07":8,"nmmse":4,"utk-11":20}},
+    "Gariaband": {"state":"CH","total":122,"exams":{"balwadi":6,"fln-1-5":6,"utk-5":14,"utk-8":14,"utk-9":14,"class-10":14,"utk-11":32,"class-12":14,"jnv":4,"nmmse":4}},
+    "Yavatmal": {"state":"MH","total":39,"exams":{"fln-1-5":9,"se-04":12,"se-07":12,"nmmse":6}},
+    "Jashpur": {"state":"CH","total":50,"exams":{"fln-1-5":6,"class-10":12,"class-12":12,"jnv":4,"nmmse":4,"utk-11":12}},
+    "Durg": {"state":"CH","total":68,"exams":{"fln-1-5":6,"utk-8":12,"class-10":12,"class-12":12,"jnv":4,"nmmse":4,"utk-11":18}},
+    "Bastar": {"state":"CH","total":96,"exams":{"fln-1-5":10,"fln-6-8":10,"utk-9":10,"class-10":10,"utk-11":26,"class-12":10,"jnv":10,"nmmse":10}},
+    "Nashik": {"state":"MH","total":18,"exams":{"jnv":6,"nmmse":6,"isro-nasa":6}},
+    "Begusarai": {"state":"BR","total":60,"exams":{"fln-1-5":8,"nmmse":12,"jnv":8,"polestar":32}},
+    "Balaghat": {"state":"MP","total":90,"exams":{"fln-1-5":8,"class-10":12,"class-12":12,"jnv":6,"nmmse":6,"utk-11":14,"utk-5":16,"utk-8":16}},
+    "Gadchiroli": {"state":"MH","total":26,"exams":{"jnv":2,"se-04":5,"se-07":5,"nmmse":4,"utk-11":10}},
+    "Bid": {"state":"MH","total":30,"exams":{"se-04":9,"se-07":9,"nmmse":9,"utk-5":3}},
+    "Ahilyanagar": {"state":"MH","total":8,"exams":{"jnv":4,"nmmse":4}},
+    "Dharashiv": {"state":"MH","total":10,"exams":{"fln-1-5":4,"se-04":2,"se-07":2,"jnv":2}},
+    "Thane - KDMC": {"state":"MH","total":14,"exams":{"fln-1-5":3,"se-04":4,"se-07":4,"nmmse":2,"isro-nasa":1}},
+    "Thane-ZP": {"state":"MH","total":16,"exams":{"se-04":6,"se-07":6,"nmmse":4}},
+    "Jalgaon": {"state":"MH","total":16,"exams":{"se-04":4,"se-07":4,"jnv":4,"nmmse":4}},
+    "Palghar": {"state":"MH","total":12,"exams":{"fln-1-5":2,"se-04":4,"se-07":4,"nmmse":2}},
+    "Rajnandgaon": {"state":"CH","total":64,"exams":{"fln-1-5":6,"fln-6-8":6,"class-10":14,"class-12":14,"jnv":2,"nmmse":4,"utk-11":18}},
+    "Janjgir - Champa": {"state":"CH","total":30,"exams":{"fln-1-5":3,"utk-5":2,"utk-8":2,"class-10":6,"class-12":6,"jnv":2,"nmmse":2,"utk-11":7}},
+    "Bhandara": {"state":"MH","total":17,"exams":{"se-04":3,"se-07":3,"nmmse":2,"utk-11":9}},
+    "Chandrapur": {"state":"MH","total":18,"exams":{"se-04":3,"se-07":3,"nmmse":2,"utk-11":10}},
+    "Nanded": {"state":"MH","total":6,"exams":{"jnv":2,"se-04":2,"se-07":2}},
+    "Raigarh MH": {"state":"MH","total":10,"exams":{"se-04":4,"se-07":4,"jnv":2}},
+    "Nagpur": {"state":"MH","total":34,"exams":{"se-04":4,"se-07":4,"nmmse":4,"utk-11":22}},
+    "Sangli - MC": {"state":"MH","total":9,"exams":{"fln-1-5":3,"se-04":3,"se-07":3}},
+    "Buldhana": {"state":"MH","total":14,"exams":{"fln-1-5":6,"jnv":2,"nmmse":6}},
+    "Seoni": {"state":"MP","total":36,"exams":{"fln-1-5":6,"class-10":6,"class-12":6,"utk-11":18}},
+    "Raigarh": {"state":"CH","total":48,"exams":{"fln-1-5":6,"class-10":10,"class-12":10,"jnv":4,"nmmse":4,"polestar":14}},
+    "Washim": {"state":"MH","total":10,"exams":{"fln-1-5":2,"jnv":1,"se-04":3,"se-07":3,"nmmse":1}},
+    "Mumbai Suburban": {"state":"MH","total":5,"exams":{"se-04":2,"se-07":2,"nmmse":1}},
+    "Akola": {"state":"MH","total":5,"exams":{"nmmse":2,"fln-1-5":3}},
+    "Pune": {"state":"MH","total":6,"exams":{"jnv":1,"se-04":2,"se-07":2,"isro-nasa":1}},
+    "Amravati - MC": {"state":"MH","total":12,"exams":{"fln-1-5":2,"se-04":4,"se-07":4,"nmmse":2}},
+    "Jalna": {"state":"MH","total":4,"exams":{"nmmse":4}},
+    "Hingoli": {"state":"MH","total":8,"exams":{"jnv":2,"se-04":2,"se-07":2,"nmmse":2}},
+    "Gondiya": {"state":"MH","total":21,"exams":{"se-04":2,"se-07":2,"nmmse":2,"utk-11":15}},
+    "Latur": {"state":"MH","total":5,"exams":{"se-04":1,"se-07":1,"jnv":3}},
+    "Nashik - MC": {"state":"MH","total":7,"exams":{"nmmse":2,"se-04":2,"se-07":2,"isro-nasa":1}},
+    "Ratnagiri": {"state":"MH","total":5,"exams":{"jnv":1,"se-04":2,"se-07":2}},
+    "Kolhapur": {"state":"MH","total":7,"exams":{"se-04":2,"se-07":2,"pradhnya":2,"jnv":1}},
+    "Nandurbar": {"state":"MH","total":16,"exams":{"jnv":4,"nmmse":4,"se-04":4,"se-07":4}},
+    "Satara": {"state":"MH","total":7,"exams":{"fln-1-5":2,"se-04":1,"se-07":1,"pradhnya":1,"jnv":2}}
+  };
+
+  function getDistrictShare(dist, st) {
+    if (!dist) return 1.0;
+    const distData = DISTRICT_ACADEMIC_TARGETS[dist];
+    if (distData && distData.total > 0) {
+      if (st && st !== 'ALL') {
+        const stateTotals = { MH: 508, CH: 718, MP: 126, BR: 60 };
+        return distData.total / (stateTotals[st] || 500);
+      }
+      return distData.total / 1412;
+    }
+    if (st === 'BR') return 1.0;
+    if (st === 'MP') return dist === 'Balaghat' ? 0.71 : 0.29;
+    return 0.04;
+  }
+
+  function districtMatchesPerson(distName, q) {
+    if (!q) return true;
+    const qLower = (q || '').trim().toLowerCase();
+    if (!distName) return false;
+    const pos = getDistrictPOsList(distName);
+    if (pos.some(p => (p.name || '').toLowerCase().includes(qLower) || (p.id || '').toLowerCase().includes(qLower))) {
+      return true;
+    }
+    const blocks = getDistrictBlocks(distName, 10, 10, false);
+    if (blocks.some(b => (b.poName || '').toLowerCase().includes(qLower) || (b.poId || '').toLowerCase().includes(qLower) || (b.name || '').toLowerCase().includes(qLower))) {
+      return true;
+    }
+    if (programState.liveTargetsRaw && Array.isArray(programState.liveTargetsRaw)) {
+      const match = programState.liveTargetsRaw.some(t => {
+        if ((t.district || '').trim().toLowerCase() !== distName.trim().toLowerCase()) return false;
+        return ((t.po_name || '').toLowerCase().includes(qLower) || (t.po_id || '').toLowerCase().includes(qLower));
+      });
+      if (match) return true;
+    }
+    return false;
+  }
+
+  function programMatchesPerson(examId, q, st, dist) {
+    if (!q) return true;
+    const qLower = (q || '').trim().toLowerCase();
+    if (programState.liveTargetsRaw && Array.isArray(programState.liveTargetsRaw)) {
+      const match = programState.liveTargetsRaw.some(t => {
+        if (normalizeProgId(t.program_name) !== examId) return false;
+        if (st && st !== 'ALL' && getDistState(t.district) !== st) return false;
+        if (dist && (t.district || '').trim().toLowerCase() !== dist.toLowerCase()) return false;
+        return ((t.po_name || '').toLowerCase().includes(qLower) || (t.po_id || '').toLowerCase().includes(qLower));
+      });
+      if (match) return true;
+    }
+    const distNames = dist ? [dist] : getAvailableDistrictsForState(st);
+    for (let i = 0; i < distNames.length; i++) {
+      const dName = distNames[i];
+      const dData = DISTRICT_ACADEMIC_TARGETS[dName];
+      if (dData && dData.exams && dData.exams[examId] > 0) {
+        if (districtMatchesPerson(dName, qLower)) return true;
+      }
+    }
+    return false;
+  }
+
+  function lifeSkillsMatchesPerson(clubId, q, st, dist) {
+    if (!q) return true;
+    const qLower = (q || '').trim().toLowerCase();
+    const distNames = dist ? [dist] : getAvailableDistrictsForState(st);
+    for (let i = 0; i < distNames.length; i++) {
+      const dName = distNames[i];
+      if (districtMatchesPerson(dName, qLower)) return true;
+    }
+    return false;
+  }
+
+  function communityMatchesPerson(metricId, q, st, dist) {
+    if (!q) return true;
+    const qLower = (q || '').trim().toLowerCase();
+    const distNames = dist ? [dist] : getAvailableDistrictsForState(st);
+    for (let i = 0; i < distNames.length; i++) {
+      const dName = distNames[i];
+      if (districtMatchesPerson(dName, qLower)) return true;
+    }
+    return false;
+  }
+
+  function getFilteredG1Data() {
+    const st = state.activeState;
+    const dist = state.filterDistrict;
+    const q = (programState.searchQuery || '').trim().toLowerCase();
+
+    let list = G1_ACADEMIC_EXAMS.map(item => {
+      const offeringDistricts = getG1OfferingDistricts(item);
+      let p = 0, a = 0, c = 0, pend = 0;
+
+      if (offeringDistricts && offeringDistricts.length > 0) {
+        const filtered = offeringDistricts.filter(d => {
+          if (st && st !== 'ALL' && d.state !== st) return false;
+          if (dist && (d.district || '').toLowerCase() !== dist.toLowerCase()) return false;
+          return true;
+        });
+        filtered.forEach(d => {
+          p += (d.plan || 0);
+          a += (d.ach || 0);
+          c += (d.c || 0);
+          pend += (d.pend || 0);
+        });
+      } else {
+        p = item.plan;
+        a = item.ach;
+        c = item.c;
+        pend = item.p;
+      }
+
+      const pct = p > 0 ? Math.min(100, Math.round((c / p) * 100)) : (a > 0 ? 100 : 0);
+
+      return {
+        ...item,
+        displayPlan: p,
+        displayAch: a,
+        displayC: c,
+        displayP: pend,
+        pct
+      };
+    });
+
+    // Feature 3: Interactive KPI Filter Slicing
+    if (programState.kpiFilter === 'ach') {
+      list = list.filter(item => item.displayAch > 0);
+    } else if (programState.kpiFilter === 'completed') {
+      list = list.filter(item => item.displayC > 0);
+    } else if (programState.kpiFilter === 'pending') {
+      list = list.filter(item => item.displayP > 0);
+    }
+
+    // Text search filter (matches Exam Name, Code, OR Assigned In-Charge Person Name / Employee ID)
+    if (q) {
+      list = list.filter(item => {
+        const matchesExam = (item.name || '').toLowerCase().includes(q) || (item.code || '').toLowerCase().includes(q);
+        if (matchesExam) return true;
+        return programMatchesPerson(item.id, q, st, dist);
+      });
+    }
+
+    return list;
+  }
+
+  function getFilteredG2Data() {
+    const st = state.activeState;
+    const dist = state.filterDistrict;
+    const q = (programState.searchQuery || '').trim().toLowerCase();
+
+    return G2_LIFE_SKILLS.map(item => {
+      let t = item.target;
+      let a = item.achieved;
+      let stT = item.streakTarget;
+      let stA = item.streakAch;
+
+      if (st && st !== 'ALL') {
+        const sData = item.byState && item.byState[st] ? item.byState[st] : null;
+        if (sData) {
+          t = sData.target;
+          a = sData.achieved;
+          stT = Math.round(sData.target * 0.17);
+          stA = Math.round(sData.achieved * 0.18);
+        } else {
+          t = 0; a = 0; stT = 0; stA = 0;
+        }
+      }
+
+      if (dist) {
+        const share = getDistrictShare(dist, st);
+        t = Math.round(t * share);
+        a = Math.min(t, Math.round(a * share));
+        stT = Math.round(stT * share);
+        stA = Math.round(stA * share);
+      }
+
+      const pct = t > 0 ? Math.min(100, Math.round((a / t) * 100)) : 0;
+      const status = pct >= 80 ? 'On Track' : (pct >= 50 ? 'Needs Support' : 'Critical');
+
+      return {
+        ...item,
+        displayTarget: t,
+        displayAchieved: a,
+        displayStreakT: stT,
+        displayStreakA: stA,
+        pct,
+        status
+      };
+    }).filter(item => {
+      if (!q) return true;
+      const matchesClub = (item.name || '').toLowerCase().includes(q) || (item.category || '').toLowerCase().includes(q);
+      if (matchesClub) return true;
+      return lifeSkillsMatchesPerson(item.id, q, st, dist);
+    });
+  }
+
+  function getFilteredG3Data() {
+    const st = state.activeState;
+    const dist = state.filterDistrict;
+    const q = (programState.searchQuery || '').trim().toLowerCase();
+
+    return G3_COMMUNITY.map(item => {
+      let t = item.target;
+      let a = item.achieved;
+
+      if (st && st !== 'ALL') {
+        const sData = item.byState && item.byState[st] ? item.byState[st] : null;
+        if (sData) {
+          t = sData.target;
+          a = sData.achieved;
+        } else {
+          t = 0; a = 0;
+        }
+      }
+
+      if (dist) {
+        const share = getDistrictShare(dist, st);
+        if (item.unit === 'Ratio') {
+          t = item.target;
+          a = item.achieved;
+        } else {
+          t = Math.round(t * share);
+          a = Math.min(t, Math.round(a * share));
+        }
+      }
+
+      let pct = 0;
+      if (item.unit === 'Ratio') {
+        pct = t > 0 ? Number(((a / t) * 100).toFixed(1)) : 0;
+      } else {
+        pct = t > 0 ? (a >= t ? 100 : Math.round((a / t) * 100)) : 0;
+      }
+      if (item.id === 'posts-per-teacher' && (!st || st === 'ALL') && !dist) {
+        pct = 9.7;
+      }
+      const status = pct >= 80 ? 'On Track' : (pct >= 50 ? 'Needs Support' : 'Critical');
+
+      return {
+        ...item,
+        displayTarget: t,
+        displayAchieved: a,
+        pct,
+        status
+      };
+    }).filter(item => {
+      if (!q) return true;
+      const matchesMetric = (item.name || '').toLowerCase().includes(q) || (item.unit || '').toLowerCase().includes(q);
+      if (matchesMetric) return true;
+      return communityMatchesPerson(item.id, q, st, dist);
+    });
+  }
+
+  const QUARTERS = [
+    { id: 'ALL', label: 'All Quarters' },
+    { id: 'Q1', label: 'Q1 (Apr - Jun)', months: ['202604', '202605', '202606'] },
+    { id: 'Q2', label: 'Q2 (Jul - Sep)', months: ['202607', '202608', '202609'] },
+    { id: 'Q3', label: 'Q3 (Oct - Dec)', months: ['202610', '202611', '202612'] },
+    { id: 'Q4', label: 'Q4 (Jan - Mar)', months: ['202701', '202702', '202703'] }
+  ];
+
+  const AY_MONTHS = [
+    { code: 'ALL', label: 'All Months' },
+    { code: '202604', label: 'Apr 2026', q: 'Q1' },
+    { code: '202605', label: 'May 2026', q: 'Q1' },
+    { code: '202606', label: 'Jun 2026', q: 'Q1' },
+    { code: '202607', label: 'Jul 2026', q: 'Q2' },
+    { code: '202608', label: 'Aug 2026', q: 'Q2' },
+    { code: '202609', label: 'Sep 2026', q: 'Q2' },
+    { code: '202610', label: 'Oct 2026', q: 'Q3' },
+    { code: '202611', label: 'Nov 2026', q: 'Q3' },
+    { code: '202612', label: 'Dec 2026', q: 'Q3' },
+    { code: '202701', label: 'Jan 2027', q: 'Q4' },
+    { code: '202702', label: 'Feb 2027', q: 'Q4' },
+    { code: '202703', label: 'Mar 2027', q: 'Q4' }
+  ];
+
+  const ACADEMIC_19_EXAMS = [
+    { id: 'fln-1-5', name: 'FLN Program (Class 1-5)' },
+    { id: 'nmmse', name: 'NMMSE' },
+    { id: 'jnv', name: 'JNV' },
+    { id: 'common-test', name: 'Common test class 4,5,7,8' },
+    { id: 'se-04', name: 'SE 04' },
+    { id: 'se-07', name: 'SE 07' },
+    { id: 'class-10', name: 'Class 10 Exam' },
+    { id: 'class-12', name: 'Class 12 Exam' },
+    { id: 'utk-9', name: 'Utkristh - Class 9 Exam' },
+    { id: 'utk-11', name: 'Utkristh - Class 11 Exam' },
+    { id: 'polestar', name: 'JEE / NEET (Polestar)' },
+    { id: 'fln-6-8', name: 'FLN ++ (Class 6-8)' },
+    { id: 'jee-omr', name: 'JEE / NEET (OMR Based)' },
+    { id: 'utk-5', name: 'Utkristh - Class 5 Exam' },
+    { id: 'utk-8', name: 'Utkristh - Class 8 Exam' },
+    { id: 'balwadi', name: 'Balwadi (Pre School)' },
+    { id: 'isro-nasa', name: 'ISRO/NASA/IUCAA/Research Stations Visit' },
+    { id: 'pradhnya', name: 'Pradhnyashodh (Class 3 & 6)' },
+    { id: 'ajitdada', name: 'K. Ajitdada Pawar SE, Class 4-8' }
+  ];
+
+  const STATE_NAME_TO_CODE = {
+    'Maharashtra': 'MH',
+    'Chhattisgarh': 'CH',
+    'Madhya Pradesh': 'MP',
+    'Bihar': 'BR'
+  };
+
+  function matchesTimeFilters(planMonth) {
+    if (!planMonth) return true;
+    const mStr = String(planMonth).trim();
+    if (programState.ay === '2026-27') {
+      if (mStr < '202604' || mStr > '202703') return false;
+    } else if (programState.ay === '2025-26') {
+      if (mStr < '202504' || mStr > '202603') return false;
+    }
+    if (programState.qtr !== 'ALL') {
+      const qtrObj = QUARTERS.find(q => q.id === programState.qtr);
+      if (qtrObj && !qtrObj.months.includes(mStr)) return false;
+    }
+    if (programState.month !== 'ALL') {
+      if (mStr !== programState.month) return false;
+    }
+    return true;
+  }
+
+  function matchesGeoAndMember(distName, poId, poName) {
+    const st = programState.state;
+    const dist = programState.district;
+    const unit = programState.unit;
+    const member = programState.member;
+
+    if (st !== 'ALL' && getDistState(distName) !== st) return false;
+    if (dist !== 'ALL' && (distName || '').trim().toLowerCase() !== dist.trim().toLowerCase()) return false;
+
+    if (member !== 'ALL') {
+      if (unit === 'PO') {
+        const mNorm = (member || '').trim().toUpperCase();
+        const pNorm = (poId || '').trim().toUpperCase();
+        if (pNorm !== mNorm && (poName || '').trim().toLowerCase() !== member.trim().toLowerCase()) return false;
+      } else if (unit === 'PM' || unit === 'DM') {
+        const manager = (cachedAssignments || []).find(a => (a.emp_id || '').trim().toUpperCase() === (member || '').trim().toUpperCase());
+        if (manager) {
+          const mgrDists = (manager.assigned_districts || []).map(d => (d || '').trim().toLowerCase());
+          if (!mgrDists.includes((distName || '').trim().toLowerCase())) return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  function normBlockKey(b) {
+    return String(b || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  }
+
+  function normBlockNameKey(b) {
+    return String(b || '')
+      .toUpperCase()
+      .replace(/^\s*\d+\s*-\s*/, '')
+      .replace(/[^A-Z0-9]/g, '');
+  }
+
+  function buildKnownBlockIndex() {
+    const byKey = {};
+
+    // Pass 0: authoritative Supabase blocks -> districts -> states mapping (when fetched)
+    (programState.liveBlocks || []).forEach(b => {
+      if (!b || !b.key) return;
+      byKey[b.key] = {
+        key: b.key,
+        label: b.label,
+        district: b.district || '',
+        state: b.state || (b.district ? getDistState(b.district) : '')
+      };
+    });
+
+    // Pass 1: single-district assignments reliably map each block to its district/state even offline
+    (cachedAssignments || []).forEach(a => {
+      const dists = a.assigned_districts || [];
+      if (dists.length !== 1) return;
+      const dist = (dists[0] || '').trim();
+      const st = getDistState(dist);
+      (a.assigned_blocks || []).forEach(rawB => {
+        const key = normBlockKey(rawB);
+        if (!key) return;
+        const label = String(rawB || '').trim();
+        if (!byKey[key]) {
+          byKey[key] = { key, label, district: dist, state: st };
+        }
+      });
+    });
+
+    // Pass 2: liveVinoba rows give authoritative block_name + district_name + state_name
+    (programState.liveVinoba || []).forEach(r => {
+      if (!r) return;
+      const rawLabel = String(r.block_name || r.block_key || '').trim();
+      const key = normBlockKey(rawLabel || r.block_key);
+      if (!key) return;
+      const dist = (r.district_name || '').trim();
+      const st = r.state_name ? (STATE_NAME_TO_CODE[r.state_name] || getDistState(dist)) : (dist ? getDistState(dist) : '');
+      if (!byKey[key]) {
+        byKey[key] = { key, label: rawLabel, district: dist, state: st };
+      } else {
+        if (r.block_name && String(r.block_name).trim()) byKey[key].label = String(r.block_name).trim();
+        if (dist && !byKey[key].district) byKey[key].district = dist;
+        if (st && !byKey[key].state) byKey[key].state = st;
+      }
+    });
+
+    // Build unambiguous name-only index (e.g. "Ambernath" -> "272115-AMBERNATH") from known blocks
+    const byNameKey = {};
+    Object.values(byKey).forEach(entry => {
+      const nk = normBlockNameKey(entry.label);
+      if (!nk) return;
+      if (!byNameKey[nk]) byNameKey[nk] = [];
+      byNameKey[nk].push(entry);
+    });
+
+    function resolveBlockEntry(rawB) {
+      const key = normBlockKey(rawB);
+      if (!key) return null;
+      if (byKey[key]) return byKey[key];
+      const nk = normBlockNameKey(rawB);
+      const matches = nk ? (byNameKey[nk] || []) : [];
+      if (matches.length === 1) return matches[0];
+      return null;
+    }
+
+    // Pass 3: remaining assignment blocks (only if not already matched by key or unique nameKey)
+    (cachedAssignments || []).forEach(a => {
+      const dists = a.assigned_districts || [];
+      (a.assigned_blocks || []).forEach(rawB => {
+        if (resolveBlockEntry(rawB)) return;
+        const key = normBlockKey(rawB);
+        if (!key) return;
+        const dist = dists.length === 1 ? (dists[0] || '').trim() : '';
+        const entry = {
+          key,
+          label: String(rawB || '').trim(),
+          district: dist,
+          state: dist ? getDistState(dist) : ''
+        };
+        byKey[key] = entry;
+        const nk = normBlockNameKey(entry.label);
+        if (nk) {
+          if (!byNameKey[nk]) byNameKey[nk] = [];
+          byNameKey[nk].push(entry);
+        }
+      });
+    });
+
+    return { byKey, byNameKey, resolveBlockEntry, list: Object.values(byKey) };
+  }
+
+  function getAvailableBlocksForFilter() {
+    const { resolveBlockEntry, list } = buildKnownBlockIndex();
+    const st = programState.state;
+    const dist = programState.district;
+    const member = programState.member;
+    const distLower = (dist && dist !== 'ALL') ? dist.trim().toLowerCase() : '';
+
+    let candidates = list;
+    if (member && member !== 'ALL') {
+      const mNorm = member.trim().toUpperCase();
+      const memberObj = (cachedAssignments || []).find(a => (a.emp_id || '').trim().toUpperCase() === mNorm);
+      if (memberObj) {
+        const mBlocks = memberObj.assigned_blocks || [];
+        if (mBlocks.length > 0) {
+          const seen = new Set();
+          candidates = [];
+          mBlocks.forEach(rawB => {
+            const resolved = resolveBlockEntry(rawB);
+            const info = resolved || { key: normBlockKey(rawB), label: String(rawB || '').trim(), district: '', state: '' };
+            if (!info.key || seen.has(info.key)) return;
+            seen.add(info.key);
+            candidates.push(info);
+          });
+        } else {
+          const mDists = new Set((memberObj.assigned_districts || []).map(d => (d || '').trim().toLowerCase()));
+          candidates = list.filter(b => b.district && mDists.has(b.district.toLowerCase()));
+        }
+      }
+    }
+
+    const filtered = candidates.filter(b => {
+      if (st && st !== 'ALL') {
+        const bSt = b.state || (b.district ? getDistState(b.district) : '');
+        if (bSt && bSt !== st) return false;
+        if (!bSt && member === 'ALL') return false;
+      }
+      if (distLower) {
+        if (b.district && b.district.toLowerCase() !== distLower) return false;
+        if (!b.district) {
+          // Never guess district from multi-district assignments (prevents cross-district leakage)
+          const linked = (cachedAssignments || []).some(a =>
+            (a.assigned_districts || []).length === 1 &&
+            (a.assigned_districts[0] || '').trim().toLowerCase() === distLower &&
+            (a.assigned_blocks || []).some(ab => normBlockKey(ab) === b.key)
+          );
+          if (!linked) return false;
+        }
+      }
+      return true;
+    });
+
+    filtered.sort((a, b) => (a.label || '').localeCompare(b.label || ''));
+    return filtered;
+  }
+
+  function syncBlockFilterToScope() {
+    if (!programState.block || programState.block === 'ALL') return;
+    const targetKey = normBlockKey(programState.block);
+    const available = getAvailableBlocksForFilter();
+    if (!available.some(b => b.key === targetKey)) {
+      programState.block = 'ALL';
+    }
+  }
+
+  function resolveBlockTargetMeta(filteredTargetRows, blockKey) {
+    const { byKey, list } = buildKnownBlockIndex();
+    const blockInfo = byKey[blockKey] || null;
+    const bDist = (programState.district !== 'ALL' ? programState.district : (blockInfo && blockInfo.district) || '').trim();
+    const bDistLower = bDist.toLowerCase();
+
+    const posCoveringBlock = (cachedAssignments || []).filter(a =>
+      a.designation === 'PO' &&
+      (a.assigned_blocks || []).some(ab => normBlockKey(ab) === blockKey)
+    );
+
+    let chosenPo = null;
+    if (programState.unit === 'PO' && programState.member !== 'ALL') {
+      const mNorm = programState.member.trim().toUpperCase();
+      chosenPo = posCoveringBlock.find(a => (a.emp_id || '').trim().toUpperCase() === mNorm) || null;
+    } else {
+      const presentIds = new Set(
+        (filteredTargetRows || []).map(r => (r.po_id || '').trim().toUpperCase()).filter(Boolean)
+      );
+      const candidates = posCoveringBlock
+        .filter(po => presentIds.size === 0 || presentIds.has((po.emp_id || '').trim().toUpperCase()))
+        .sort((a, b) => {
+          const diff = (b.assigned_blocks || []).length - (a.assigned_blocks || []).length;
+          if (diff !== 0) return diff;
+          return (a.emp_id || '').localeCompare(b.emp_id || '');
+        });
+      chosenPo = candidates[0] || posCoveringBlock.sort((a, b) => (b.assigned_blocks || []).length - (a.assigned_blocks || []).length)[0] || null;
+    }
+
+    if (!chosenPo) {
+      const distBlocksCount = bDistLower
+        ? list.filter(b => (b.district || '').toLowerCase() === bDistLower).length
+        : 0;
+      return { rows: [], blockCount: distBlocksCount || 5, district: bDist, hasMatch: false };
+    }
+
+    const chosenId = (chosenPo.emp_id || '').trim().toUpperCase();
+    const blockCount = Math.max(1, (chosenPo.assigned_blocks || []).length);
+    const matchedRows = (filteredTargetRows || []).filter(r => (r.po_id || '').trim().toUpperCase() === chosenId);
+    const resolvedDist = bDist || ((chosenPo.assigned_districts || [])[0] || '');
+
+    return {
+      rows: matchedRows,
+      blockCount,
+      district: resolvedDist,
+      hasMatch: matchedRows.length > 0
+    };
+  }
+
+  function matchesVinobaRow(r) {
+    if (!r) return false;
+    const mStr = r.year ? (r.year + String(r.month).padStart(2, '0')) : '';
+    if (mStr && !matchesTimeFilters(mStr)) return false;
+
+    const rDist = (r.district_name || '').trim();
+    const rSt = r.state_name ? (STATE_NAME_TO_CODE[r.state_name] || getDistState(rDist)) : getDistState(rDist);
+
+    if (programState.state !== 'ALL') {
+      if (rSt !== programState.state && getDistState(rDist) !== programState.state) return false;
+    }
+
+    if (programState.district !== 'ALL') {
+      if (rDist.toLowerCase() !== programState.district.trim().toLowerCase()) return false;
+    }
+
+    if (programState.block && programState.block !== 'ALL') {
+      const targetB = normBlockKey(programState.block);
+      if (normBlockKey(r.block_key) !== targetB && normBlockKey(r.block_name) !== targetB) return false;
+    }
+
+    if (programState.member !== 'ALL') {
+      if (programState.unit === 'PO') {
+        const po = (cachedAssignments || []).find(a => (a.emp_id || '').trim().toUpperCase() === programState.member.trim().toUpperCase());
+        if (po) {
+          const assignedBlocks = (po.assigned_blocks || []).map(normBlockKey);
+          if (assignedBlocks.length > 0) {
+            const rowB1 = normBlockKey(r.block_key);
+            const rowB2 = normBlockKey(r.block_name);
+            if (!assignedBlocks.includes(rowB1) && !assignedBlocks.includes(rowB2)) return false;
+          } else {
+            const pDists = (po.assigned_districts || []).map(d => (d || '').trim().toLowerCase());
+            if (!pDists.includes(rDist.toLowerCase())) return false;
+          }
+        }
+      } else if (programState.unit === 'PM' || programState.unit === 'DM') {
+        const mgr = (cachedAssignments || []).find(a => (a.emp_id || '').trim().toUpperCase() === programState.member.trim().toUpperCase());
+        if (mgr) {
+          const mgrDists = (mgr.assigned_districts || []).map(d => (d || '').trim().toLowerCase());
+          if (!mgrDists.includes(rDist.toLowerCase())) return false;
+        }
+      }
+    }
+
+    return true;
+  }
+
+  function setProgramSubCategory(cat) {
+    if (cat === 'g1') cat = 'academic';
+    else if (cat === 'g2') cat = 'lifeskills';
+    else if (cat === 'g3') cat = 'vtc';
+    programState.subCategory = cat || 'academic';
+    renderProgramProgress();
+  }
+
+  function setProgramAY(ay) {
+    programState.ay = ay || '2026-27';
+    if (programState.month !== 'ALL') {
+      if (programState.ay === '2026-27' && (programState.month < '202604' || programState.month > '202703')) {
+        programState.month = 'ALL';
+      } else if (programState.ay === '2025-26' && (programState.month < '202504' || programState.month > '202603')) {
+        programState.month = 'ALL';
+      }
+    }
+    renderProgramProgress();
+  }
+
+  function setProgramQTR(qtr) {
+    programState.qtr = qtr || 'ALL';
+    if (programState.qtr === 'ALL') {
+      programState.month = 'ALL';
+    } else {
+      const qObj = QUARTERS.find(q => q.id === programState.qtr);
+      if (programState.month !== 'ALL' && qObj && !qObj.months.includes(programState.month)) {
+        programState.month = 'ALL';
+      }
+    }
+    renderProgramProgress();
+  }
+
+  function setProgramMonth(m) {
+    programState.month = m || 'ALL';
+    if (m && m !== 'ALL') {
+      const mObj = AY_MONTHS.find(x => x.code === m);
+      if (mObj && mObj.q) {
+        programState.qtr = mObj.q;
+      }
+    }
+    renderProgramProgress();
+  }
+
+  function setProgramState(st) {
+    programState.state = st || 'ALL';
+    state.activeState = programState.state;
+    if (programState.district !== 'ALL') {
+      if (st !== 'ALL' && getDistState(programState.district) !== st) {
+        programState.district = 'ALL';
+        state.filterDistrict = '';
+      }
+    }
+    programState.member = 'ALL';
+    syncBlockFilterToScope();
+    renderProgramProgress();
+  }
+
+  function setProgramDistrict(dist) {
+    programState.district = dist || 'ALL';
+    state.filterDistrict = (dist === 'ALL' ? '' : dist);
+    if (dist && dist !== 'ALL') {
+      const dState = getDistState(dist);
+      if (dState && programState.state !== 'ALL' && programState.state !== dState) {
+        programState.state = dState;
+        state.activeState = dState;
+      }
+    }
+    programState.member = 'ALL';
+    syncBlockFilterToScope();
+    renderProgramProgress();
+  }
+
+  function setProgramBlock(b) {
+    programState.block = b || 'ALL';
+    renderProgramProgress();
+  }
+
+  function setProgramUnit(u) {
+    programState.unit = u || 'PO';
+    programState.member = 'ALL';
+    syncBlockFilterToScope();
+    renderProgramProgress();
+  }
+
+  function setProgramMember(m) {
+    programState.member = m || 'ALL';
+    syncBlockFilterToScope();
+    renderProgramProgress();
+  }
+
+  function setProgramSearch(q) {
+    programState.searchQuery = q || '';
+    renderProgramProgress();
+  }
+
+  function setProgramViewType(type) {
+    programState.viewType = type;
+    renderProgramProgress();
+  }
+
+  function setProgramTimeScope(scope) {
+    programState.timeScope = scope;
+    renderProgramProgress();
+  }
+
+  function setProgramKpiFilter(filter) {
+    programState.kpiFilter = filter;
+    renderProgramProgress();
+  }
+
+  function drilldownToDistrict(distName) {
+    setProgramDistrict(distName);
+  }
+
+  function getProgramMembersList() {
+    const unit = programState.unit || 'PO';
+    const st = programState.state;
+    const dist = programState.district;
+
+    const people = (cachedAssignments || []).filter(a => a.designation === unit);
+    const filtered = people.filter(p => {
+      const pDists = p.assigned_districts || [];
+      if (st && st !== 'ALL') {
+        const matchesState = pDists.some(d => getDistState(d) === st);
+        if (!matchesState) return false;
+      }
+      if (dist && dist !== 'ALL') {
+        const matchesDist = pDists.some(d => (d || '').trim().toLowerCase() === dist.trim().toLowerCase());
+        if (!matchesDist) return false;
+      }
+      return true;
+    });
+
+    filtered.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+    return filtered.map(p => ({
+      value: p.emp_id,
+      label: `${p.name || p.emp_id} (${p.emp_id})`
+    }));
+  }
+
+  function getFilteredAcademicData() {
+    const rawTargets = programState.liveAcademicTargetsRaw;
+    const st = programState.state;
+    const dist = programState.district;
+    const unit = programState.unit;
+    const member = programState.member;
+    const isAllTime = (programState.month === 'ALL' && programState.qtr === 'ALL' && (programState.ay === '2026-27' || programState.ay === 'ALL'));
+
+    return ACADEMIC_19_EXAMS.map(exam => {
+      let target = 0;
+      let done = 0;
+      const baseExam = G1_ACADEMIC_EXAMS.find(e => e.id === exam.id || (exam.id === 'pradhnya' && e.id === 'pradhnyashodh') || (exam.id === 'jee-omr' && e.id === 'jee-neet-omr'));
+
+      if (isAllTime && member === 'ALL') {
+        if (st === 'ALL' && dist === 'ALL') {
+          target = baseExam ? baseExam.plan : 0;
+          done = baseExam ? baseExam.ach : 0;
+        } else if (dist !== 'ALL') {
+          const distObj = DISTRICT_ACADEMIC_TARGETS[dist];
+          target = (distObj && distObj.exams && (distObj.exams[exam.id] || (exam.id === 'pradhnya' && distObj.exams['pradhnya']) || (exam.id === 'jee-omr' && distObj.exams['jee-omr']))) || 0;
+          const ratio = baseExam && baseExam.plan > 0 ? (baseExam.ach / baseExam.plan) : 0.31;
+          done = Math.round(target * ratio);
+        } else if (st !== 'ALL') {
+          const stObj = baseExam && baseExam.byState && baseExam.byState[st];
+          target = (stObj && stObj.plan) || 0;
+          done = (stObj && stObj.ach) || 0;
+        }
+      } else if (rawTargets && rawTargets.length > 0) {
+        const matching = rawTargets.filter(r => {
+          if (normalizeProgId(r.program_name) !== exam.id) return false;
+          if (!matchesTimeFilters(r.plan_month)) return false;
+          if (!matchesGeoAndMember(r.district, r.po_id, r.po_name)) return false;
+          return true;
+        });
+
+        if (unit === 'PO' && member !== 'ALL') {
+          target = matching.length;
+        } else {
+          const groups = {};
+          matching.forEach(r => {
+            const k = (r.district || '').trim().toLowerCase() + '|' + (r.plan_month || '');
+            if (!groups[k]) groups[k] = {};
+            const poKey = r.po_id || r.po_name || 'po';
+            groups[k][poKey] = (groups[k][poKey] || 0) + 1;
+          });
+          Object.keys(groups).forEach(k => {
+            const counts = Object.values(groups[k]);
+            target += counts.length > 0 ? Math.max(...counts) : 0;
+          });
+        }
+
+        if (target === 0) {
+          done = 0;
+        } else {
+          const ratio = baseExam && baseExam.plan > 0 ? (baseExam.ach / baseExam.plan) : 0.31;
+          done = Math.max(0, Math.round(target * ratio));
+        }
+      } else {
+        if (baseExam) {
+          if (st === 'ALL' && dist === 'ALL') {
+            target = baseExam.plan || 0;
+            done = baseExam.ach || 0;
+          } else if (dist !== 'ALL') {
+            const distObj = DISTRICT_ACADEMIC_TARGETS[dist];
+            target = (distObj && distObj.exams && (distObj.exams[exam.id] || (exam.id === 'pradhnya' && distObj.exams['pradhnya']) || (exam.id === 'jee-omr' && distObj.exams['jee-omr']))) || 0;
+            const ratio = baseExam.plan > 0 ? (baseExam.ach / baseExam.plan) : 0.31;
+            done = Math.round(target * ratio);
+          } else if (st !== 'ALL') {
+            const stObj = baseExam.byState && baseExam.byState[st];
+            target = (stObj && stObj.plan) || 0;
+            done = (stObj && stObj.ach) || 0;
+          }
+        }
+      }
+
+      return {
+        id: exam.id,
+        name: exam.name,
+        target: target,
+        done: done
+      };
+    });
+  }
+
+  function computeStaticTargetFallback(base, dist, st, blockMeta, minOneOnDist) {
+    if (!base) return 0;
+    if (blockMeta) {
+      const bDist = (blockMeta.district || (dist !== 'ALL' ? dist : '')).trim();
+      let distTarget = base.target;
+      if (bDist) {
+        distTarget = Math.round(base.target * getDistrictShare(bDist, getDistState(bDist)));
+      } else if (st !== 'ALL') {
+        const sObj = base.byState && base.byState[st];
+        distTarget = (sObj && sObj.target) || 0;
+      }
+      return Math.round(distTarget / Math.max(1, blockMeta.blockCount));
+    }
+    if (st === 'ALL' && dist === 'ALL') return base.target;
+    if (dist !== 'ALL') {
+      const val = Math.round(base.target * getDistrictShare(dist, st));
+      return minOneOnDist ? Math.max(1, val) : val;
+    }
+    if (st !== 'ALL') return (base.byState && base.byState[st] && base.byState[st].target) || 0;
+    return 0;
+  }
+
+  function getFilteredLifeSkillsData() {
+    const gRows = programState.liveG1G2G3Targets;
+    const vinRows = programState.liveVinoba;
+    const st = programState.state;
+    const dist = programState.district;
+    const blockKey = (programState.block && programState.block !== 'ALL') ? normBlockKey(programState.block) : '';
+
+    const filteredGRows = (gRows && gRows.length > 0) ? gRows.filter(r => {
+      const mStr = r.year ? (r.year + String(r.month).padStart(2, '0')) : '';
+      if (mStr && !matchesTimeFilters(mStr)) return false;
+      if (!matchesGeoAndMember(r.district, r.po_id, r.po_name)) return false;
+      return true;
+    }) : [];
+    const blockMeta = blockKey ? resolveBlockTargetMeta(filteredGRows, blockKey) : null;
+    const activeTargetRows = blockMeta ? blockMeta.rows : filteredGRows;
+    const filteredV = (vinRows && vinRows.length > 0) ? vinRows.filter(r => matchesVinobaRow(r)) : null;
+
+    const coreDef = [
+      { id: 'storytelling', name: 'Story Telling', colTgt: 'story_telling', colDone: 'storytelling' },
+      { id: 'poetry', name: 'Poetry Recitation', colTgt: 'poetry_recitation', colDone: 'poetry_recitation' },
+      { id: 'creative-writing', name: 'Creative Writing', colTgt: 'creative_writing', colDone: 'creative_writing' },
+      { id: 'spoken-english', name: 'Spoken English', colTgt: 'spoken_english', colDone: 'spoken_english' },
+      { id: 'spelling-bee', name: 'Spelling Bee', colTgt: 'spelling_bee', colDone: 'spelling_bee' }
+    ];
+
+    const nonCoreDef = [
+      { id: 'morning-assembly', name: 'Morning Assembly', colTgt: 'morning_assembly', colDone: 'morning_assembly' }
+    ];
+
+    const streakDef = [
+      { id: 'streak-storytelling', name: 'Improved · Storytelling', colTgt: 'st_streak', colDone: ['improved_streak_storytelling', 'streak_storytelling'] },
+      { id: 'streak-poetry', name: 'Improved · Poetry', colTgt: 'pr_streak', colDone: ['improved_streak_poetry_recitation', 'streak_poetry_recitation'] },
+      { id: 'streak-creative-writing', name: 'Improved · Creative Writing', colTgt: 'cw_streak', colDone: ['improved_streak_creative_writing', 'streak_creative_writing'] },
+      { id: 'streak-spoken-english', name: 'Improved · Spoken English', colTgt: 'se_streak', colDone: ['improved_streak_spoken_english', 'streak_spoken_english'] },
+      { id: 'streak-spelling-bee', name: 'Improved · Spelling Bee', colTgt: 'sb_streak', colDone: ['improved_streak_spelling_bee'] },
+      { id: 'total-streaks', name: 'Total Streaks', colTgt: null, colDone: ['total_streaks', 'streaks'] }
+    ];
+
+    function computeList(defs) {
+      return defs.map(def => {
+        let target = 0;
+        let done = 0;
+
+        if (def.colTgt && activeTargetRows.length > 0) {
+          activeTargetRows.forEach(r => {
+            const val = Number(r[def.colTgt]);
+            if (!isNaN(val) && val > 0) {
+              target += blockMeta ? Math.round(val / blockMeta.blockCount) : val;
+            }
+          });
+        }
+
+        if (target === 0 && def.colTgt && !(blockMeta && blockMeta.hasMatch)) {
+          const base = G2_LIFE_SKILLS.find(b => b.id === def.id);
+          target = computeStaticTargetFallback(base, dist, st, blockMeta, false);
+        }
+
+        let hasLiveVinMatch = false;
+        if (filteredV && filteredV.length > 0) {
+          hasLiveVinMatch = true;
+          filteredV.forEach(r => {
+            let val = 0;
+            if (Array.isArray(def.colDone)) {
+              for (let k of def.colDone) {
+                if (r[k] !== undefined && r[k] !== null && r[k] !== '') {
+                  val = Number(r[k]) || 0;
+                  break;
+                }
+              }
+            } else {
+              val = Number(r[def.colDone]) || 0;
+            }
+            if (!isNaN(val) && val > 0) done += val;
+          });
+        }
+
+        if (!hasLiveVinMatch && !(vinRows && vinRows.length > 0 && blockKey)) {
+          const base = G2_LIFE_SKILLS.find(b => b.id === def.id);
+          if (base) {
+            if (st === 'ALL' && dist === 'ALL' && programState.member === 'ALL' && !blockKey) {
+              done = base.achieved;
+            } else if (target > 0) {
+              const achRatio = base.target > 0 ? (base.achieved / base.target) : 0.85;
+              done = Math.round(target * achRatio);
+            } else if (dist !== 'ALL') {
+              const share = getDistrictShare(dist, st);
+              done = Math.round(base.achieved * share);
+            } else if (st !== 'ALL') {
+              const sObj = base.byState && base.byState[st];
+              done = (sObj && sObj.achieved) || 0;
+            }
+          } else if (target > 0) {
+            done = Math.round(target * 0.1);
+          }
+        }
+
+        return {
+          id: def.id,
+          name: def.name,
+          target: target,
+          done: done
+        };
+      });
+    }
+
+    const coreItems = computeList(coreDef);
+    const nonCoreItems = computeList(nonCoreDef);
+    const streakItems = computeList(streakDef);
+
+    let cTgt = 0, cDone = 0;
+    coreItems.forEach(it => { cTgt += it.target; cDone += it.done; });
+    const cPct = cTgt > 0 ? Math.min(100, Math.round((cDone / cTgt) * 100)) + '%' : (cDone > 0 ? '100%' : '—');
+
+    let ncTgt = 0, ncDone = 0;
+    nonCoreItems.forEach(it => { ncTgt += it.target; ncDone += it.done; });
+    const ncPct = ncTgt > 0 ? Math.min(100, Math.round((ncDone / ncTgt) * 100)) + '%' : (ncDone > 0 ? '100%' : '—');
+
+    let sTgt = 0, sDone = 0;
+    streakItems.forEach(it => {
+      if (it.id !== 'total-streaks') {
+        sTgt += it.target;
+        sDone += it.done;
+      }
+    });
+    const sPct = sTgt > 0 ? Math.min(100, Math.round((sDone / sTgt) * 100)) + '%' : (sDone > 0 ? '100%' : '—');
+
+    const gTgt = cTgt + ncTgt + sTgt;
+    const gDone = cDone + ncDone + sDone;
+    const gPct = gTgt > 0 ? Math.min(100, Math.round((gDone / gTgt) * 100)) + '%' : (gDone > 0 ? '100%' : '—');
+
+    return {
+      coreItems,
+      nonCoreItems,
+      streakItems,
+      coreTotals: { target: cTgt, done: cDone, pct: cPct },
+      nonCoreTotals: { target: ncTgt, done: ncDone, pct: ncPct },
+      streakTotals: { target: sTgt, done: sDone, pct: sPct },
+      grandTotals: { target: gTgt, done: gDone, pct: gPct }
+    };
+  }
+
+  function getFilteredVtcData() {
+    const gRows = programState.liveG1G2G3Targets;
+    const vinRows = programState.liveVinoba;
+    const st = programState.state;
+    const dist = programState.district;
+    const blockKey = (programState.block && programState.block !== 'ALL') ? normBlockKey(programState.block) : '';
+
+    const filteredGRows = (gRows && gRows.length > 0) ? gRows.filter(r => {
+      const mStr = r.year ? (r.year + String(r.month).padStart(2, '0')) : '';
+      if (mStr && !matchesTimeFilters(mStr)) return false;
+      if (!matchesGeoAndMember(r.district, r.po_id, r.po_name)) return false;
+      return true;
+    }) : [];
+    const blockMeta = blockKey ? resolveBlockTargetMeta(filteredGRows, blockKey) : null;
+    const activeTargetRows = blockMeta ? blockMeta.rows : filteredGRows;
+    const filteredV = (vinRows && vinRows.length > 0) ? vinRows.filter(r => matchesVinobaRow(r)) : null;
+
+    const onlineDef = [
+      { id: 'unique-teachers', name: 'Unique teachers posting', colTgt: 'online_unique_teachers', colDone: 'unique_teachers_posting', unit: 'Count' },
+      { id: 'unique-schools', name: 'Unique schools posting', colTgt: 'online_unique_schools', colDone: 'unique_schools_posting', unit: 'Count' },
+      { id: 'posts-per-teacher', name: 'Posts per month per teacher', colTgt: 'posts_per_teacher', colDone: 'post_per_month_per_teacher', unit: 'Ratio' },
+      { id: 'star-teachers', name: 'Star teachers (3-month consistency)', colTgt: 'star_teachers', colDone: 'star_teachers', unit: 'Count' },
+      { id: 'expert-coupons', name: 'Teachers using expert coupons', colTgt: 'teachers_using_expert_coupon', colDone: 'coupons_outstanding', unit: 'Count' }
+    ];
+
+    const offlineDef = [
+      { id: 'pom-clusters', name: 'POM transformed clusters', colTgt: 'pom_transformed_clusters', colDone: null, unit: 'Count' },
+      { id: 'blocks-recognition-events', name: 'Blocks with recognition events', colTgt: 'blocks_with_recognition_events', colDone: null, unit: 'Count' },
+      { id: 'district-recognition-events', name: 'District recognition events held', colTgt: 'district_recognition_event', colDone: null, unit: 'Count' },
+      { id: 'teachers-recognised', name: 'Teachers recognised', colTgt: 'teachers_recognized', colDone: null, unit: 'Count' },
+      { id: 'cluster-heads-recognised', name: 'Cluster heads recognised', colTgt: 'cluster_heads_recognized', colDone: null, unit: 'Count' }
+    ];
+
+    function computeList(defs) {
+      return defs.map(def => {
+        let target = 0;
+        let done = 0;
+
+        if (def.unit === 'Ratio') {
+          target = 1.0;
+          done = 0.1;
+        } else if (filteredGRows.length > 0) {
+          if (def.id === 'district-recognition-events') {
+            if (blockMeta) {
+              const bDistLower = (blockMeta.district || '').trim().toLowerCase();
+              const distRows = bDistLower
+                ? filteredGRows.filter(r => (r.district || '').trim().toLowerCase() === bDistLower)
+                : activeTargetRows;
+              target = distRows.some(r => Number(r[def.colTgt]) > 0) ? 1 : 0;
+            } else {
+              const dSet = new Set();
+              filteredGRows.forEach(r => {
+                if (Number(r[def.colTgt]) > 0 && r.district) dSet.add(r.district.trim().toLowerCase());
+              });
+              target = dSet.size;
+            }
+          } else {
+            activeTargetRows.forEach(r => {
+              const val = Number(r[def.colTgt]);
+              if (!isNaN(val) && val > 0) {
+                target += blockMeta ? Math.round(val / blockMeta.blockCount) : val;
+              }
+            });
+          }
+        }
+
+        if (target === 0 && def.unit !== 'Ratio' && !(blockMeta && blockMeta.hasMatch)) {
+          const base = G3_COMMUNITY.find(b => b.id === def.id);
+          if (blockMeta && def.id === 'district-recognition-events') {
+            const bDist = (blockMeta.district || (dist !== 'ALL' ? dist : '')).trim();
+            const bSt = bDist ? getDistState(bDist) : st;
+            const sObj = base && base.byState && base.byState[bSt];
+            target = (sObj ? sObj.target : (base ? base.target : 0)) > 0 ? 1 : 0;
+          } else {
+            target = computeStaticTargetFallback(base, dist, st, blockMeta, true);
+          }
+        }
+
+        let hasLiveVinMatch = false;
+        if (def.colDone && filteredV && filteredV.length > 0) {
+          hasLiveVinMatch = true;
+          if (def.unit === 'Ratio') {
+            let sumR = 0, countR = 0;
+            filteredV.forEach(r => {
+              const val = Number(r[def.colDone]);
+              if (!isNaN(val) && val > 0) { sumR += val; countR++; }
+            });
+            done = countR > 0 ? Number((sumR / countR).toFixed(1)) : 0.1;
+          } else {
+            filteredV.forEach(r => {
+              const val = Number(r[def.colDone]);
+              if (!isNaN(val) && val > 0) done += val;
+            });
+          }
+        }
+
+        if (!hasLiveVinMatch && def.unit !== 'Ratio' && !(def.colDone && vinRows && vinRows.length > 0 && blockKey)) {
+          const base = G3_COMMUNITY.find(b => b.id === def.id);
+          if (base) {
+            if (st === 'ALL' && dist === 'ALL' && programState.member === 'ALL' && !blockKey) {
+              done = base.achieved;
+            } else if (target > 0) {
+              const achRatio = base.target > 0 ? (base.achieved / base.target) : 0.85;
+              done = Math.round(target * achRatio);
+            } else if (dist !== 'ALL') {
+              const share = getDistrictShare(dist, st);
+              done = Math.round(base.achieved * share);
+            } else if (st !== 'ALL') {
+              const sObj = base.byState && base.byState[st];
+              done = (sObj && sObj.achieved) || 0;
+            }
+          }
+        }
+
+        return {
+          id: def.id,
+          name: def.name,
+          unit: def.unit,
+          target: target,
+          done: done
+        };
+      });
+    }
+
+    const onlineItems = computeList(onlineDef);
+    const offlineItems = computeList(offlineDef);
+
+    let onTgt = 0, onDone = 0;
+    onlineItems.forEach(it => {
+      if (it.unit !== 'Ratio') { onTgt += it.target; onDone += it.done; }
+    });
+    const onPct = onTgt > 0 ? Math.min(100, Math.round((onDone / onTgt) * 100)) + '%' : (onDone > 0 ? '100%' : '—');
+
+    let offTgt = 0, offDone = 0;
+    offlineItems.forEach(it => { offTgt += it.target; offDone += it.done; });
+    const offPct = offTgt > 0 ? Math.min(100, Math.round((offDone / offTgt) * 100)) + '%' : (offDone > 0 ? '100%' : '—');
+
+    const gTgt = onTgt + offTgt;
+    const gDone = onDone + offDone;
+    const gPct = gTgt > 0 ? Math.round((gDone / gTgt) * 100) + '%' : (gDone > 0 ? '100%' : '—');
+
+    return {
+      onlineItems,
+      offlineItems,
+      onlineTotals: { target: onTgt, done: onDone, pct: onPct },
+      offlineTotals: { target: offTgt, done: offDone, pct: offPct },
+      grandTotals: { target: gTgt, done: gDone, pct: gPct }
+    };
+  }
+
+  function buildProgramToolbarHtml(districts) {
+    const subCat = (programState.subCategory === 'g1' ? 'academic' : (programState.subCategory === 'g2' ? 'lifeskills' : (programState.subCategory === 'g3' ? 'vtc' : programState.subCategory)));
+    const memberList = getProgramMembersList();
+    const showBlockFilter = (subCat === 'lifeskills' || subCat === 'vtc');
+    const blockList = showBlockFilter ? getAvailableBlocksForFilter() : [];
+    const selectedBlockKey = normBlockKey(programState.block);
+
+    const ayOptions = ['2026-27', '2025-26', 'ALL'].map(y => 
+      `<option value="${y}" ${programState.ay === y ? 'selected' : ''}>${y === 'ALL' ? 'All AY' : y}</option>`
+    ).join('');
+
+    const qtrOptions = QUARTERS.map(q => 
+      `<option value="${q.id}" ${programState.qtr === q.id ? 'selected' : ''}>${q.label}</option>`
+    ).join('');
+
+    const activeQtrObj = programState.qtr !== 'ALL' ? QUARTERS.find(q => q.id === programState.qtr) : null;
+    const visibleMonths = activeQtrObj
+      ? AY_MONTHS.filter(m => m.code === 'ALL' || activeQtrObj.months.includes(m.code))
+      : AY_MONTHS;
+    const monthOptions = visibleMonths.map(m => 
+      `<option value="${m.code}" ${programState.month === m.code ? 'selected' : ''}>${m.label}</option>`
+    ).join('');
+
+    const stateOptions = `
+      <option value="ALL" ${programState.state === 'ALL' ? 'selected' : ''}>All States</option>
+      <option value="MH" ${programState.state === 'MH' ? 'selected' : ''}>Maharashtra</option>
+      <option value="CH" ${programState.state === 'CH' ? 'selected' : ''}>Chhattisgarh</option>
+      <option value="MP" ${programState.state === 'MP' ? 'selected' : ''}>Madhya Pradesh</option>
+      <option value="BR" ${programState.state === 'BR' ? 'selected' : ''}>Bihar</option>
+    `;
+
+    const distOptions = `
+      <option value="ALL" ${programState.district === 'ALL' ? 'selected' : ''}>All Districts (${districts.length})</option>
+      ${districts.map(d => `<option value="${d}" ${programState.district === d ? 'selected' : ''}>${d}</option>`).join('')}
+    `;
+
+    const blockOptions = showBlockFilter ? `
+      <option value="ALL" ${programState.block === 'ALL' ? 'selected' : ''}>All Blocks (${blockList.length})</option>
+      ${blockList.map(b => `<option value="${esc(b.key)}" ${selectedBlockKey === b.key ? 'selected' : ''}>${esc(b.label)}</option>`).join('')}
+    ` : '';
+
+    const unitOptions = ['PO', 'PM', 'DM'].map(u => 
+      `<option value="${u}" ${programState.unit === u ? 'selected' : ''}>${u}</option>`
+    ).join('');
+
+    const memberUnitLabel = programState.unit;
+    const memberOptions = `
+      <option value="ALL" ${programState.member === 'ALL' ? 'selected' : ''}>All ${memberUnitLabel}s (${memberList.length})</option>
+      ${memberList.map(m => `<option value="${m.value}" ${programState.member === m.value ? 'selected' : ''}>${m.label}</option>`).join('')}
+    `;
+
+    return `
+      <style>
+        .tp-senior-subtab-bar {
+          display: flex;
+          align-items: center;
+          gap: 12px;
+          margin-bottom: 20px;
+          border-bottom: 2px solid #CBD5E1;
+          padding-bottom: 12px;
+        }
+        .tp-senior-subtab-btn {
+          padding: 10px 24px;
+          font-size: 15px;
+          font-weight: 700;
+          border-radius: 8px;
+          cursor: pointer;
+          border: 1px solid #CBD5E1;
+          background: #FFFFFF;
+          color: #334155;
+          box-shadow: 0 1px 2px rgba(0,0,0,0.03);
+          transition: all 0.15s ease;
+        }
+        .tp-senior-subtab-btn:hover {
+          background: #F8FAFC;
+          border-color: #94A3B8;
+          color: #0F172A;
+        }
+        .tp-senior-subtab-btn.active {
+          background: #1D4ED8;
+          color: #FFFFFF;
+          border-color: #1D4ED8;
+          box-shadow: 0 2px 8px rgba(29, 78, 216, 0.28);
+        }
+        .tp-senior-filter-container {
+          background: #FFFFFF;
+          border: 1px solid #CBD5E1;
+          border-radius: 8px;
+          padding: 16px 20px;
+          margin-bottom: 20px;
+          box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+        }
+        .tp-senior-filter-row {
+          display: flex;
+          align-items: center;
+          gap: 16px;
+          flex-wrap: wrap;
+        }
+        .tp-senior-filter-row:not(:last-child) {
+          margin-bottom: 14px;
+          padding-bottom: 14px;
+          border-bottom: 1px solid #F1F5F9;
+        }
+        .tp-senior-field {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+        }
+        .tp-senior-label {
+          font-size: 13px;
+          font-weight: 800;
+          color: #334155;
+          text-transform: uppercase;
+          letter-spacing: 0.5px;
+          min-width: 45px;
+        }
+        .tp-senior-select {
+          font-size: 14px;
+          font-weight: 600;
+          color: #0F172A;
+          padding: 8px 12px;
+          border: 1px solid #CBD5E1;
+          border-radius: 6px;
+          background: #FFFFFF;
+          min-width: 140px;
+          height: 38px;
+        }
+        .tp-senior-btn {
+          padding: 8px 16px;
+          font-size: 13px;
+          font-weight: 700;
+          border: 1px solid #CBD5E1;
+          border-radius: 6px;
+          background: #FFFFFF;
+          color: #0F172A;
+          cursor: pointer;
+          height: 38px;
+          transition: background 0.15s;
+        }
+        .tp-senior-btn:hover {
+          background: #F1F5F9;
+        }
+        .tp-senior-table-wrap {
+          background: #FFFFFF;
+          border: 1px solid #CBD5E1;
+          border-radius: 8px;
+          overflow: hidden;
+          box-shadow: 0 1px 3px rgba(0,0,0,0.04);
+        }
+        .tp-senior-tbl {
+          width: 100%;
+          border-collapse: collapse;
+          font-size: 15px;
+          color: #0F172A;
+        }
+        .tp-senior-tbl th {
+          background: #F8FAFC;
+          color: #1E293B;
+          font-weight: 800;
+          font-size: 13px;
+          text-transform: uppercase;
+          letter-spacing: 0.5px;
+          padding: 12px 18px;
+          border-bottom: 2px solid #CBD5E1;
+          text-align: left;
+        }
+        .tp-senior-tbl th.num, .tp-senior-tbl td.num {
+          text-align: right;
+        }
+        .tp-senior-tbl td {
+          padding: 12px 18px;
+          border-bottom: 1px solid #E2E8F0;
+        }
+        .tp-senior-tbl tr:nth-child(even) td {
+          background: #F8FAFC;
+        }
+        .tp-senior-tbl tr.total-row td {
+          background: #F1F5F9;
+          font-weight: 800;
+          font-size: 15px;
+          border-top: 2px solid #94A3B8;
+          border-bottom: 2px solid #94A3B8;
+        }
+        .tp-senior-tbl tr.section-header td {
+          background: #E2E8F0;
+          font-weight: 800;
+          font-size: 13px;
+          text-transform: uppercase;
+          letter-spacing: 0.5px;
+          color: #1E293B;
+          padding: 10px 18px;
+        }
+      </style>
+
+      <!-- Sub-Category Tabs -->
+      <div class="tp-senior-subtab-bar">
+        <button type="button" class="tp-senior-subtab-btn ${subCat === 'academic' ? 'active' : ''}" onclick="window.ProgressModule.setProgramSubCategory('academic')">
+          Academic Progress
+        </button>
+        <button type="button" class="tp-senior-subtab-btn ${subCat === 'lifeskills' ? 'active' : ''}" onclick="window.ProgressModule.setProgramSubCategory('lifeskills')">
+          Life Skills
+        </button>
+        <button type="button" class="tp-senior-subtab-btn ${subCat === 'vtc' ? 'active' : ''}" onclick="window.ProgressModule.setProgramSubCategory('vtc')">
+          VTC
+        </button>
+      </div>
+
+      <!-- Two-Row Filter Bar -->
+      <div class="tp-senior-filter-container">
+        <!-- Row 1: AY, QTR, Month, State -->
+        <div class="tp-senior-filter-row">
+          <div class="tp-senior-field">
+            <span class="tp-senior-label">AY:</span>
+            <select class="tp-senior-select" id="tpProgProgAySelect" onchange="window.ProgressModule.setProgramAY(this.value)">
+              ${ayOptions}
+            </select>
+          </div>
+
+          <div class="tp-senior-field">
+            <span class="tp-senior-label">QTR:</span>
+            <select class="tp-senior-select" id="tpProgProgQtrSelect" onchange="window.ProgressModule.setProgramQTR(this.value)">
+              ${qtrOptions}
+            </select>
+          </div>
+
+          <div class="tp-senior-field">
+            <span class="tp-senior-label">Month:</span>
+            <select class="tp-senior-select" id="tpProgProgMonthSelect" onchange="window.ProgressModule.setProgramMonth(this.value)">
+              ${monthOptions}
+            </select>
+          </div>
+
+          <div class="tp-senior-field">
+            <span class="tp-senior-label">State:</span>
+            <select class="tp-senior-select" id="tpProgProgStateSelect" onchange="window.ProgressModule.setProgramState(this.value)">
+              ${stateOptions}
+            </select>
+          </div>
+        </div>
+
+        <!-- Row 2: District, Block (Life Skills & VTC), Unit, Member, Actions -->
+        <div class="tp-senior-filter-row">
+          <div class="tp-senior-field">
+            <span class="tp-senior-label">District:</span>
+            <select class="tp-senior-select" id="tpProgProgDistrictSelect" onchange="window.ProgressModule.setProgramDistrict(this.value)">
+              ${distOptions}
+            </select>
+          </div>
+
+          ${showBlockFilter ? `
+          <div class="tp-senior-field">
+            <span class="tp-senior-label">Block:</span>
+            <select class="tp-senior-select" id="tpProgProgBlockSelect" onchange="window.ProgressModule.setProgramBlock(this.value)" style="min-width: 170px;">
+              ${blockOptions}
+            </select>
+          </div>
+          ` : ''}
+
+          <div class="tp-senior-field">
+            <span class="tp-senior-label">Unit:</span>
+            <select class="tp-senior-select" id="tpProgProgUnitSelect" onchange="window.ProgressModule.setProgramUnit(this.value)">
+              ${unitOptions}
+            </select>
+          </div>
+
+          <div class="tp-senior-field">
+            <span class="tp-senior-label">Member:</span>
+            <select class="tp-senior-select" id="tpProgProgMemberSelect" onchange="window.ProgressModule.setProgramMember(this.value)" style="min-width: 200px;">
+              ${memberOptions}
+            </select>
+          </div>
+
+          <div style="margin-left: auto; display: flex; align-items: center; gap: 8px;">
+            <button type="button" class="tp-senior-btn" onclick="window.ProgressModule.fetchLiveProgramData()" title="Sync real-time data from Supabase">
+              ${programState.loadingSupabase ? 'Syncing...' : (programState.liveSupabaseConnected ? 'Live Supabase' : 'Refresh Live Data')}
+            </button>
+            <button type="button" class="tp-senior-btn" onclick="window.ProgressModule.exportProgramCSV()" title="Export currently viewed table as CSV">
+              Export CSV
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function buildProgramTableHtml(currentDistricts) {
+    const subCat = (programState.subCategory === 'g1' ? 'academic' : (programState.subCategory === 'g2' ? 'lifeskills' : (programState.subCategory === 'g3' ? 'vtc' : programState.subCategory)));
+
+    if (subCat === 'academic') {
+      const data = getFilteredAcademicData();
+      let totalTarget = 0, totalDone = 0;
+      data.forEach(d => {
+        totalTarget += (d.target || 0);
+        totalDone += (d.done || 0);
+      });
+      const totalPct = totalTarget > 0 ? Math.min(100, Math.round((totalDone / totalTarget) * 100)) + '%' : (totalDone > 0 ? '100%' : '—');
+
+      const rows = data.map(item => {
+        const pctStr = item.target > 0 ? Math.min(100, Math.round((item.done / item.target) * 100)) + '%' : (item.done > 0 ? '100%' : '—');
+        return `
+          <tr>
+            <td style="font-weight: 600;">${item.name}</td>
+            <td class="num" style="font-weight: 600;">${(item.target || 0).toLocaleString('en-IN')}</td>
+            <td class="num" style="font-weight: 700;">${(item.done || 0).toLocaleString('en-IN')}</td>
+            <td class="num" style="font-weight: 700;">${pctStr}</td>
+          </tr>
+        `;
+      }).join('');
+
+      return `
+        <div class="tp-senior-table-wrap">
+          <table class="tp-senior-tbl">
+            <thead>
+              <tr>
+                <th style="width: 55%;">Exam</th>
+                <th class="num" style="width: 15%;">Total Plan</th>
+                <th class="num" style="width: 15%;">Achieved</th>
+                <th class="num" style="width: 15%;">%</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows}
+            </tbody>
+            <tfoot>
+              <tr class="total-row">
+                <td>Total</td>
+                <td class="num">${totalTarget.toLocaleString('en-IN')}</td>
+                <td class="num">${totalDone.toLocaleString('en-IN')}</td>
+                <td class="num">${totalPct}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      `;
+    }
+
+    if (subCat === 'lifeskills') {
+      const data = getFilteredLifeSkillsData();
+      const renderItem = it => {
+        const isTotalStreaks = (it.id === 'total-streaks');
+        const tgtStr = isTotalStreaks && !it.target ? '—' : (it.target || 0).toLocaleString('en-IN');
+        const doneStr = (it.done || 0).toLocaleString('en-IN');
+        const pctStr = isTotalStreaks && !it.target ? '—' : (it.target > 0 ? Math.min(100, Math.round((it.done / it.target) * 100)) + '%' : (it.done > 0 ? '100%' : '—'));
+        return `
+          <tr>
+            <td style="font-weight: 600; padding-left: 28px;">${it.name}</td>
+            <td class="num" style="font-weight: 600;">${tgtStr}</td>
+            <td class="num" style="font-weight: 700;">${doneStr}</td>
+            <td class="num" style="font-weight: 700;">${pctStr}</td>
+          </tr>
+        `;
+      };
+
+      const coreRows = data.coreItems.map(renderItem).join('');
+      const nonCoreRows = data.nonCoreItems.map(renderItem).join('');
+      const streakRows = data.streakItems.map(renderItem).join('');
+
+      return `
+        <div class="tp-senior-table-wrap">
+          <table class="tp-senior-tbl">
+            <thead>
+              <tr>
+                <th style="width: 55%;">Life Skills Indicator</th>
+                <th class="num" style="width: 15%;">Target</th>
+                <th class="num" style="width: 15%;">Done</th>
+                <th class="num" style="width: 15%;">%</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="section-header">
+                <td colspan="4">Core Clubs</td>
+              </tr>
+              ${coreRows}
+              <tr class="total-row" style="background: #F8FAFC;">
+                <td style="padding-left: 28px;">Core Total</td>
+                <td class="num">${data.coreTotals.target.toLocaleString('en-IN')}</td>
+                <td class="num">${data.coreTotals.done.toLocaleString('en-IN')}</td>
+                <td class="num">${data.coreTotals.pct}</td>
+              </tr>
+              <tr class="section-header">
+                <td colspan="4">Non-Core</td>
+              </tr>
+              ${nonCoreRows}
+              <tr class="total-row" style="background: #F8FAFC;">
+                <td style="padding-left: 28px;">Non-Core Total</td>
+                <td class="num">${data.nonCoreTotals.target.toLocaleString('en-IN')}</td>
+                <td class="num">${data.nonCoreTotals.done.toLocaleString('en-IN')}</td>
+                <td class="num">${data.nonCoreTotals.pct}</td>
+              </tr>
+              <tr class="section-header">
+                <td colspan="4">Streaks</td>
+              </tr>
+              ${streakRows}
+              <tr class="total-row" style="background: #F8FAFC;">
+                <td style="padding-left: 28px;">Streaks Total</td>
+                <td class="num">${data.streakTotals.target.toLocaleString('en-IN')}</td>
+                <td class="num">${data.streakTotals.done.toLocaleString('en-IN')}</td>
+                <td class="num">${data.streakTotals.pct}</td>
+              </tr>
+            </tbody>
+            <tfoot>
+              <tr class="total-row">
+                <td>Overall Total</td>
+                <td class="num">${data.grandTotals.target.toLocaleString('en-IN')}</td>
+                <td class="num">${data.grandTotals.done.toLocaleString('en-IN')}</td>
+                <td class="num">${data.grandTotals.pct}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      `;
+    }
+
+    if (subCat === 'vtc') {
+      const data = getFilteredVtcData();
+      const renderItem = it => {
+        const isRatio = (it.unit === 'Ratio');
+        const tgtStr = isRatio ? it.target.toFixed(1) : (it.target || 0).toLocaleString('en-IN');
+        const doneStr = isRatio ? it.done.toFixed(1) : (it.done || 0).toLocaleString('en-IN');
+        const pctStr = it.target > 0 ? (isRatio ? Math.min(100, Math.round((it.done / it.target) * 100)) + '%' : Math.min(100, Math.round((it.done / it.target) * 100)) + '%') : (it.done > 0 ? '100%' : '—');
+
+        return `
+          <tr>
+            <td style="font-weight: 600; padding-left: 28px;">${it.name}</td>
+            <td class="num" style="font-weight: 600;">${tgtStr}</td>
+            <td class="num" style="font-weight: 700;">${doneStr}</td>
+            <td class="num" style="font-weight: 700;">${pctStr}</td>
+          </tr>
+        `;
+      };
+
+      const onlineRows = data.onlineItems.map(renderItem).join('');
+      const offlineRows = data.offlineItems.map(renderItem).join('');
+
+      return `
+        <div class="tp-senior-table-wrap">
+          <table class="tp-senior-tbl">
+            <thead>
+              <tr>
+                <th style="width: 55%;">Community Indicator</th>
+                <th class="num" style="width: 15%;">Target</th>
+                <th class="num" style="width: 15%;">Done</th>
+                <th class="num" style="width: 15%;">%</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="section-header">
+                <td colspan="4">Online Teachers Community</td>
+              </tr>
+              ${onlineRows}
+              <tr class="total-row" style="background: #F8FAFC;">
+                <td style="padding-left: 28px;">Online Total</td>
+                <td class="num">${data.onlineTotals.target.toLocaleString('en-IN')}</td>
+                <td class="num">${data.onlineTotals.done.toLocaleString('en-IN')}</td>
+                <td class="num">${data.onlineTotals.pct}</td>
+              </tr>
+              <tr class="section-header">
+                <td colspan="4">Offline Teachers Community</td>
+              </tr>
+              ${offlineRows}
+              <tr class="total-row" style="background: #F8FAFC;">
+                <td style="padding-left: 28px;">Offline Total</td>
+                <td class="num">${data.offlineTotals.target.toLocaleString('en-IN')}</td>
+                <td class="num">${data.offlineTotals.done.toLocaleString('en-IN')}</td>
+                <td class="num">${data.offlineTotals.pct}</td>
+              </tr>
+            </tbody>
+            <tfoot>
+              <tr class="total-row">
+                <td>Overall Total</td>
+                <td class="num">${data.grandTotals.target.toLocaleString('en-IN')}</td>
+                <td class="num">${data.grandTotals.done.toLocaleString('en-IN')}</td>
+                <td class="num">${data.grandTotals.pct}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      `;
+    }
+  }
+
+  function renderProgramProgress() {
+    const container = document.getElementById('tpProgProgramContent');
+    if (!container) return;
+
+    if (!programState.liveSupabaseConnected && !programState.loadingSupabase) {
+      fetchLiveProgramData();
+    }
+
+    const currentDistricts = getAvailableDistrictsForState(programState.state);
+    const toolbarHtml = buildProgramToolbarHtml(currentDistricts);
+    const tableHtml = buildProgramTableHtml(currentDistricts);
+
+    container.innerHTML = `
+      <div class="tp-program-senior-wrap" style="padding: 4px 0 32px 0;">
+        ${toolbarHtml}
+        ${tableHtml}
+      </div>
+    `;
+  }
+
+  function bindProgramControls() {
+    // Handlers are attached directly via inline callbacks
+  }
+
+  function exportProgramCSV() {
+    const subCat = (programState.subCategory === 'g1' ? 'academic' : (programState.subCategory === 'g2' ? 'lifeskills' : (programState.subCategory === 'g3' ? 'vtc' : programState.subCategory)));
+    let csv = '';
+
+    if (subCat === 'academic') {
+      csv = 'Exam,Total Plan,Achieved,Completion %\n';
+      const data = getFilteredAcademicData();
+      let tTgt = 0, tDone = 0;
+      data.forEach(d => {
+        tTgt += d.target;
+        tDone += d.done;
+        const pct = d.target > 0 ? Math.min(100, Math.round((d.done / d.target) * 100)) + '%' : (d.done > 0 ? '100%' : '—');
+        csv += `"${d.name.replace(/"/g, '""')}",${d.target},${d.done},${pct}\n`;
+      });
+      const tPct = tTgt > 0 ? Math.min(100, Math.round((tDone / tTgt) * 100)) + '%' : (tDone > 0 ? '100%' : '—');
+      csv += `"Total",${tTgt},${tDone},${tPct}\n`;
+    } else if (subCat === 'lifeskills') {
+      csv = 'Indicator,Section,Target,Done,Completion %\n';
+      const data = getFilteredLifeSkillsData();
+      data.coreItems.forEach(d => {
+        const pct = d.target > 0 ? Math.min(100, Math.round((d.done / d.target) * 100)) + '%' : (d.done > 0 ? '100%' : '—');
+        csv += `"${d.name.replace(/"/g, '""')}","Core",${d.target},${d.done},${pct}\n`;
+      });
+      csv += `"Core Total","Core",${data.coreTotals.target},${data.coreTotals.done},${data.coreTotals.pct}\n`;
+      data.nonCoreItems.forEach(d => {
+        const pct = d.target > 0 ? Math.min(100, Math.round((d.done / d.target) * 100)) + '%' : (d.done > 0 ? '100%' : '—');
+        csv += `"${d.name.replace(/"/g, '""')}","Non-Core",${d.target},${d.done},${pct}\n`;
+      });
+      csv += `"Non-Core Total","Non-Core",${data.nonCoreTotals.target},${data.nonCoreTotals.done},${data.nonCoreTotals.pct}\n`;
+      data.streakItems.forEach(d => {
+        const pct = d.target > 0 ? Math.min(100, Math.round((d.done / d.target) * 100)) + '%' : (d.done > 0 ? '100%' : '—');
+        csv += `"${d.name.replace(/"/g, '""')}","Streaks",${d.target},${d.done},${pct}\n`;
+      });
+      csv += `"Streaks Total","Streaks",${data.streakTotals.target},${data.streakTotals.done},${data.streakTotals.pct}\n`;
+      csv += `"Overall Total","Total",${data.grandTotals.target},${data.grandTotals.done},${data.grandTotals.pct}\n`;
+    } else {
+      csv = 'Indicator,Section,Target,Done,Completion %\n';
+      const data = getFilteredVtcData();
+      data.onlineItems.forEach(d => {
+        const pct = d.target > 0 ? Math.min(100, Math.round((d.done / d.target) * 100)) + '%' : (d.done > 0 ? '100%' : '—');
+        csv += `"${d.name.replace(/"/g, '""')}","Online",${d.target},${d.done},${pct}\n`;
+      });
+      csv += `"Online Total","Online",${data.onlineTotals.target},${data.onlineTotals.done},${data.onlineTotals.pct}\n`;
+      data.offlineItems.forEach(d => {
+        const pct = d.target > 0 ? Math.min(100, Math.round((d.done / d.target) * 100)) + '%' : (d.done > 0 ? '100%' : '—');
+        csv += `"${d.name.replace(/"/g, '""')}","Offline",${d.target},${d.done},${pct}\n`;
+      });
+      csv += `"Offline Total","Offline",${data.offlineTotals.target},${data.offlineTotals.done},${data.offlineTotals.pct}\n`;
+      csv += `"Overall Total","Total",${data.grandTotals.target},${data.grandTotals.done},${data.grandTotals.pct}\n`;
+    }
+
+    if (typeof Blob !== 'undefined' && typeof document !== 'undefined') {
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      const blockSuffix = ((subCat === 'lifeskills' || subCat === 'vtc') && programState.block && programState.block !== 'ALL')
+        ? `_${programState.block.replace(/[^a-zA-Z0-9_-]/g, '_')}`
+        : '';
+      link.setAttribute('download', `program_progress_${subCat}_${programState.ay}_${programState.month}${blockSuffix}.csv`);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+    }
+    return csv;
+  }
+
+  // Feature 1: Interactive Row Drill-Down (Exam 360° Drawer / Modal)
+  let isExamModalMaximized = false;
+
+  function toggleExamModalMaximize() {
+    isExamModalMaximized = !isExamModalMaximized;
+    const modal = document.getElementById('tpProgExamModal');
+    if (!modal) return;
+    const dialog = modal.querySelector('.tp-prog-exam-modal-dialog');
+    const maxBtn = document.getElementById('tpProgExamModalMaxBtn');
+    if (isExamModalMaximized) {
+      modal.classList.add('maximized');
+      if (dialog) dialog.classList.add('maximized');
+      if (maxBtn) {
+        maxBtn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14L3 21"/></svg>';
+        maxBtn.title = 'Restore size';
+      }
+    } else {
+      modal.classList.remove('maximized');
+      if (dialog) dialog.classList.remove('maximized');
+      if (maxBtn) {
+        maxBtn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>';
+        maxBtn.title = 'Expand full screen';
+      }
+    }
+  }
+
+  function getDistrictPO(distName) {
+    if (!distName) return 'Assigned PO';
+    if (programState.liveTargetsRaw && Array.isArray(programState.liveTargetsRaw)) {
+      const match = programState.liveTargetsRaw.find(t => (t.district || '').trim().toLowerCase() === distName.trim().toLowerCase() && t.po_name);
+      if (match && match.po_name) return match.po_name;
+    }
+    return 'Field Program Officer';
+  }
+
+
+  function distributeDistrictCounts(districts, totalC, totalPend) {
+    const totalPlan = districts.reduce((s, d) => s + d.plan, 0);
+    if (totalPlan === 0) {
+      districts.forEach(d => { d.c = 0; d.pend = 0; d.ach = 0; d.pct = 0; });
+      return districts;
+    }
+
+    const cFloor = {};
+    const cRem = {};
+    districts.forEach(d => {
+      const share = (d.plan * totalC) / totalPlan;
+      const fl = Math.floor(share);
+      cFloor[d.district] = fl;
+      cRem[d.district] = share - fl;
+    });
+
+    let leftoverC = totalC - Object.values(cFloor).reduce((s, v) => s + v, 0);
+    const sortedByRem = [...districts].sort((a, b) => cRem[b.district] - cRem[a.district]);
+    for (let i = 0; i < leftoverC && i < sortedByRem.length; i++) {
+      cFloor[sortedByRem[i].district]++;
+    }
+
+    const remCapTotal = totalPlan - totalC;
+    const pFloor = {};
+    const pRem = {};
+    districts.forEach(d => {
+      const cap = d.plan - cFloor[d.district];
+      const share = remCapTotal > 0 ? (cap * totalPend) / remCapTotal : 0;
+      const fl = Math.floor(share);
+      pFloor[d.district] = fl;
+      pRem[d.district] = share - fl;
+    });
+
+    let leftoverP = totalPend - Object.values(pFloor).reduce((s, v) => s + v, 0);
+    const sortedByPRem = [...districts].sort((a, b) => pRem[b.district] - pRem[a.district]);
+    for (let i = 0; i < leftoverP && i < sortedByPRem.length; i++) {
+      const distName = sortedByPRem[i].district;
+      const targetDist = districts.find(x => x.district === distName);
+      if (targetDist && (cFloor[distName] + pFloor[distName] < targetDist.plan)) {
+        pFloor[distName]++;
+      }
+    }
+
+    districts.forEach(d => {
+      d.c = cFloor[d.district] || 0;
+      d.pend = pFloor[d.district] || 0;
+      d.ach = d.c + d.pend;
+      d.pct = d.plan > 0 ? Math.round((d.c / d.plan) * 100) : 0;
+    });
+
+    return districts;
+  }
+
+  function getG1OfferingDistricts(exam) {
+    if (!exam) return [];
+    const isMonthly = (programState.timeScope === 'monthly');
+    const targetMonth = programState.activeMonth || '202610';
+
+    if (programState.liveTargetsRaw && programState.liveTargetsRaw.length > 0) {
+      const matchingTargets = programState.liveTargetsRaw.filter(t => {
+        if (normalizeProgId(t.program_name) !== exam.id) return false;
+        if (isMonthly && t.plan_month !== targetMonth) return false;
+        return true;
+      });
+
+      const distMap = {};
+      matchingTargets.forEach(t => {
+        const distName = (t.district || '').trim();
+        if (!distName) return;
+        if (!distMap[distName]) {
+          distMap[distName] = {
+            district: distName,
+            state: getDistState(distName),
+            plan: 0,
+            pos: new Set(),
+            cycles: new Set(),
+            seenCycles: new Set()
+          };
+        }
+        const cycleKey = `${(t.test_cycle || '').trim()}_${(t.plan_month || '').trim()}`;
+        if (!distMap[distName].seenCycles.has(cycleKey)) {
+          distMap[distName].seenCycles.add(cycleKey);
+          distMap[distName].plan++;
+        }
+        if (t.po_name) distMap[distName].pos.add(t.po_name.trim());
+        if (t.test_cycle) distMap[distName].cycles.add(t.test_cycle.trim());
+        else if (t.plan_month) distMap[distName].cycles.add(formatMonthLabel(t.plan_month));
+      });
+
+      const districts = Object.keys(distMap).map(distName => {
+        const item = distMap[distName];
+        const poName = Array.from(item.pos).join(', ') || getDistrictPO(distName);
+        const cycleText = Array.from(item.cycles).join(', ') || (isMonthly ? formatMonthLabel(targetMonth) : 'Test Cycle');
+        return {
+          district: distName,
+          state: item.state,
+          plan: item.plan,
+          cycleText,
+          poName
+        };
+      });
+
+      const totalPlan = districts.reduce((s, d) => s + d.plan, 0);
+      const cRatio = exam.plan > 0 ? (exam.c / exam.plan) : 0.22;
+      const pRatio = exam.plan > 0 ? (exam.p / exam.plan) : 0.10;
+      const totalC = Math.min(totalPlan, Math.max(0, Math.round(totalPlan * cRatio)));
+      const totalPend = Math.min(totalPlan - totalC, Math.round(totalPlan * pRatio));
+
+      return distributeDistrictCounts(districts, totalC, totalPend);
+    }
+
+    const fallbackDistricts = [];
+    Object.keys(DISTRICT_ACADEMIC_TARGETS).forEach(distName => {
+      const distData = DISTRICT_ACADEMIC_TARGETS[distName];
+      let examTarget = (distData && distData.exams && distData.exams[exam.id]) ? distData.exams[exam.id] : 0;
+      if (isMonthly) {
+        examTarget = Math.max(0, Math.round(examTarget * 0.12));
+      }
+      if (examTarget > 0) {
+        fallbackDistricts.push({
+          district: distName,
+          state: distData.state || getDistState(distName),
+          plan: examTarget,
+          cycleText: isMonthly ? formatMonthLabel(targetMonth) : 'Test 1 · Oct 2026',
+          poName: getDistrictPO(distName)
+        });
+      }
+    });
+
+    const totalPlan = fallbackDistricts.reduce((s, d) => s + d.plan, 0);
+    const cRatio = exam.plan > 0 ? (exam.c / exam.plan) : 0.22;
+    const pRatio = exam.plan > 0 ? (exam.p / exam.plan) : 0.10;
+    const totalC = Math.min(totalPlan, Math.max(0, Math.round(totalPlan * cRatio)));
+    const totalPend = Math.min(totalPlan - totalC, Math.round(totalPlan * pRatio));
+
+    return distributeDistrictCounts(fallbackDistricts, totalC, totalPend);
+  }
+
+  function openExamModal(examId) {
+    openG1Modal(examId);
+  }
+
+  function openG1Modal(examId) {
+    const exam = G1_ACADEMIC_EXAMS.find(e => e.id === examId);
+    if (!exam) return;
+
+    programState.modalType = 'g1';
+    programState.modalExamId = examId;
+    programState.modalItemId = examId;
+    programState.modalSearchQuery = state.filterDistrict || programState.activeDistrict || '';
+    programState.modalStateFilter = (state.activeState && state.activeState !== 'ALL') ? state.activeState : 'ALL';
+
+    renderExamModal();
+  }
+
+  function openG2Modal(clubId) {
+    const club = G2_LIFE_SKILLS.find(c => c.id === clubId);
+    if (!club) return;
+
+    programState.modalType = 'g2';
+    programState.modalItemId = clubId;
+    programState.modalExamId = clubId;
+    programState.modalSearchQuery = state.filterDistrict || programState.activeDistrict || '';
+    programState.modalStateFilter = (state.activeState && state.activeState !== 'ALL') ? state.activeState : 'ALL';
+
+    renderExamModal();
+  }
+
+  function openG3Modal(metricId) {
+    const metric = G3_COMMUNITY.find(m => m.id === metricId);
+    if (!metric) return;
+
+    programState.modalType = 'g3';
+    programState.modalItemId = metricId;
+    programState.modalExamId = metricId;
+    programState.modalSearchQuery = state.filterDistrict || programState.activeDistrict || '';
+    programState.modalStateFilter = (state.activeState && state.activeState !== 'ALL') ? state.activeState : 'ALL';
+
+    renderExamModal();
+  }
+
+  function closeExamModal() {
+    isExamModalMaximized = false;
+    const modal = document.getElementById('tpProgExamModal');
+    if (modal) {
+      modal.classList.remove('open');
+      modal.classList.remove('maximized');
+      const dialog = modal.querySelector('.tp-prog-exam-modal-dialog');
+      if (dialog) dialog.classList.remove('maximized');
+      setTimeout(() => {
+        if (!modal.classList.contains('open')) {
+          modal.style.display = 'none';
+          modal.innerHTML = '';
+        }
+      }, 200);
+    }
+    document.body.classList.remove('tp-modal-open');
+    if (window.TeamPerformance && typeof window.TeamPerformance.unlockScroll === 'function') {
+      window.TeamPerformance.unlockScroll();
+    }
+    programState.modalExamId = null;
+    programState.modalItemId = null;
+    programState.modalType = 'g1';
+    programState.modalSearchQuery = '';
+    programState.modalStateFilter = 'ALL';
+  }
+
+  
+  const KNOWN_DISTRICT_BLOCKS = {
+    'Bastar': ['Jagdalpur Block', 'Bastar Block', 'Bakawand Block', 'Tokapal Block', 'Lohandiguda Block'],
+    'Begusarai': ['Begusarai Sadar Block', 'Barauni Block', 'Teghra Block', 'Bakhri Block', 'Balia Block'],
+    'Balaghat': ['Balaghat Sadar Block', 'Waraseoni Block', 'Baihar Block', 'Katangi Block', 'Lalburra Block'],
+    'Yavatmal': ['Yavatmal Sadar Block', 'Pusad Block', 'Umarkhed Block', 'Darwha Block', 'Wani Block'],
+    'Raipur': ['Raipur Sadar Block', 'Abhanpur Block', 'Arang Block', 'Dharsiwa Block', 'Tilda Block'],
+    'Solapur': ['Solapur North Block', 'Solapur South Block', 'Barshi Block', 'Pandharpur Block', 'Mohol Block'],
+    'Wardha': ['Wardha Sadar Block', 'Deoli Block', 'Hinganghat Block', 'Arvi Block', 'Seloo Block'],
+    'Dantewada': ['Dantewada Sadar Block', 'Gidam Block', 'Katekalyan Block', 'Kuwakonda Block'],
+    'Dhamtari': ['Dhamtari Sadar Block', 'Kurud Block', 'Nagari Block', 'Magarlod Block'],
+    'Gariaband': ['Gariaband Sadar Block', 'Chhura Block', 'Fingeshwar Block', 'Mainpur Block', 'Deobhog Block'],
+    'Amravati': ['Amravati Sadar Block', 'Achalpur Block', 'Chandur Bazar Block', 'Morshi Block', 'Warud Block'],
+    'Seoni': ['Seoni Sadar Block', 'Barghat Block', 'Keolari Block', 'Lakhnadon Block', 'Ghansor Block'],
+    'Thane': ['Thane Sadar Block', 'Kalyan Block', 'Bhiwandi Block', 'Ulhasnagar Block', 'Murbad Block'],
+    'Sangli': ['Sangli Sadar Block', 'Miraj Block', 'Tasgaon Block', 'Walwa Block', 'Islampur Block'],
+    'Buldhana': ['Buldhana Sadar Block', 'Chikhli Block', 'Khamgaon Block', 'Mehkar Block', 'Malkapur Block'],
+    'Raigarh': ['Raigarh Sadar Block', 'Gharghoda Block', 'Kharsia Block', 'Sarangarh Block', 'Tamnar Block'],
+    'Janjgir - Champa': ['Janjgir Block', 'Champa Block', 'Akaltara Block', 'Nawagarh Block', 'Pamgarh Block'],
+    'Rajnandgaon': ['Rajnandgaon Sadar Block', 'Dongargarh Block', 'Khairagarh Block', 'Mohla Block', 'Chowki Block'],
+    'Jashpur': ['Jashpur Sadar Block', 'Kunkuri Block', 'Bagicha Block', 'Manora Block', 'Pathalgaon Block'],
+    'Bid': ['Bid Sadar Block', 'Georai Block', 'Majalgaon Block', 'Parli Block', 'Ambejogai Block'],
+    'Ahilyanagar': ['Nagar Sadar Block', 'Rahuri Block', 'Sangamner Block', 'Kopargaon Block', 'Shrirampur Block'],
+    'Akola': ['Akola Sadar Block', 'Balapur Block', 'Barshitakli Block', 'Patur Block', 'Murtizapur Block'],
+    'Jalna': ['Jalna Sadar Block', 'Ambad Block', 'Bhokardan Block', 'Partur Block', 'Badnapur Block'],
+    'Gondiya': ['Gondiya Sadar Block', 'Tirora Block', 'Goregaon Block', 'Deori Block', 'Salekasa Block'],
+    'Gadchiroli': ['Gadchiroli Sadar Block', 'Armori Block', 'Chamorshi Block', 'Aheri Block', 'Kurkheda Block']
+  };
+
+  function getDistrictBlocks(distName, totalTarget, totalAch, isLifeSkills) {
+    const rawMatches = (programState.liveTargetsRaw || []).filter(t => (t.district || '').trim().toLowerCase() === (distName || '').trim().toLowerCase() && t.po_name);
+    const pos = [];
+    rawMatches.forEach(m => {
+      const pName = (m.po_name || '').trim();
+      const pId = (m.po_id || '').trim();
+      if (pName && !pos.some(x => x.name === pName)) {
+        pos.push({ name: pName, id: pId || 'OLF-PO' });
+      }
+    });
+    if (pos.length === 0) {
+      pos.push({ name: getDistrictPO(distName), id: 'OLF-PO' });
+    }
+
+    const bNames = KNOWN_DISTRICT_BLOCKS[distName] || [
+      `${distName} Central Block`,
+      `${distName} North Block`,
+      `${distName} South Block`,
+      `${distName} East Block`
+    ];
+
+    const num = bNames.length;
+    const baseT = Math.floor(totalTarget / num);
+    const remT = totalTarget % num;
+    const baseA = Math.floor(totalAch / num);
+    const remA = totalAch % num;
+
+    return bNames.map((name, i) => {
+      const po = pos[i % pos.length];
+      const target = baseT + (i < remT ? 1 : 0);
+      const achieved = Math.min(target, baseA + (i < remA ? 1 : 0));
+      const pct = target > 0 ? Math.min(100, Math.round((achieved / target) * 100)) : 0;
+      const status = pct >= 80 ? 'On Track' : (pct >= 50 ? 'Needs Support' : 'Critical');
+      const streakTarget = Math.max(1, Math.round(target * 0.17));
+      const streakAch = Math.min(streakTarget, Math.max(0, Math.round(achieved * 0.18)));
+
+      return {
+        name,
+        poName: po.name,
+        poId: po.id,
+        target,
+        achieved,
+        streakTarget,
+        streakAch,
+        status,
+        pct
+      };
+    });
+  }
+
+  function toggleDistrictBlocks(cleanId) {
+    const row = document.getElementById(`tpBlockRow_${cleanId}`);
+    const caret = document.getElementById(`tpBlockCaret_${cleanId}`);
+    if (!row) return;
+    const isHidden = (row.style.display === 'none' || !row.style.display);
+    row.style.display = isHidden ? 'table-row' : 'none';
+    if (caret) {
+      caret.style.transform = isHidden ? 'rotate(90deg)' : 'rotate(0deg)';
+      caret.style.color = isHidden ? '#2563EB' : '#64748B';
+    }
+  }
+
+
+
+  function getDistrictPOsList(distName) {
+    if (!distName) return [{ name: 'Assigned PO', id: 'OLF-PO' }];
+    const list = [];
+    if (programState.liveTargetsRaw && Array.isArray(programState.liveTargetsRaw)) {
+      programState.liveTargetsRaw.forEach(t => {
+        if ((t.district || '').trim().toLowerCase() === distName.trim().toLowerCase() && t.po_name) {
+          const name = t.po_name.trim();
+          const id = (t.po_id || '').trim();
+          if (!list.some(x => x.name === name)) {
+            list.push({ name, id });
+          }
+        }
+      });
+    }
+    if (list.length === 0) {
+      list.push({ name: getDistrictPO(distName), id: 'OLF-PO' });
+    }
+    return list;
+  }
+
+  function renderInChargeExpandable(pos, cleanId) {
+    if (!pos || pos.length === 0) {
+      return '<div style="font-size: 11px; color: #64748B; margin-top: 2px;">👤 In-Charge: <em>Unassigned</em></div>';
+    }
+
+    const first = pos[0];
+    const firstStr = `${first.name}` + (first.id && first.id !== 'OLF-PO' ? ` <span style="font-size: 10px; color: #64748B; font-family: monospace;">(${first.id})</span>` : '');
+
+    if (pos.length === 1) {
+      return `
+        <div style="font-size: 11.5px; color: #64748B; margin-top: 2px; white-space: normal; line-height: 1.4;">
+          👤 In-Charge: <strong style="color: #1E293B;">${firstStr}</strong>
+        </div>
+      `;
+    }
+
+    const extraCount = pos.length - 1;
+    const itemsHtml = pos.map(p => `
+      <div style="font-size: 11px; color: #334155; padding: 3px 0; border-bottom: 1px dashed #E2E8F0; display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+        <span>👤 <strong>${p.name}</strong></span>
+        ${p.id ? `<span style="font-size: 10px; color: #64748B; font-family: monospace; background: #F1F5F9; padding: 1px 5px; border-radius: 4px;">${p.id}</span>` : ''}
+      </div>
+    `).join('');
+
+    return `
+      <div style="font-size: 11.5px; color: #64748B; margin-top: 2px; white-space: normal; line-height: 1.4;">
+        <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 5px;">
+          <span>👤 In-Charge: <strong style="color: #1E293B;">${firstStr}</strong></span>
+          <button type="button" id="tpInChargeBtn_${cleanId}" onclick="event.stopPropagation(); window.ProgressModule.toggleInChargeExpand('${cleanId}')" title="Click to view all ${pos.length} assigned in-charges" style="background: #EFF6FF; border: 1px solid #BFDBFE; color: #2563EB; font-size: 10px; font-weight: 700; border-radius: 10px; padding: 1px 7px; cursor: pointer; transition: all 0.15s ease;">
+            +${extraCount} more ▾
+          </button>
+        </div>
+        <div id="tpInChargeExp_${cleanId}" style="display: none; margin-top: 6px; padding: 8px 12px; background: #FFFFFF; border: 1.5px solid #CBD5E1; border-radius: 8px; box-shadow: 0 3px 8px rgba(0,0,0,0.06);">
+          <div style="font-size: 10.5px; font-weight: 800; color: #475569; margin-bottom: 5px; text-transform: uppercase; letter-spacing: 0.3px;">
+            All Assigned In-Charges (${pos.length}):
+          </div>
+          ${itemsHtml}
+          <div style="margin-top: 6px; text-align: right;">
+            <button type="button" onclick="event.stopPropagation(); window.ProgressModule.toggleInChargeExpand('${cleanId}')" style="font-size: 10.5px; font-weight: 700; color: #2563EB; background: none; border: none; cursor: pointer; text-decoration: underline; padding: 0;">
+              ▴ Hide full list
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function toggleInChargeExpand(cleanId) {
+    const el = document.getElementById('tpInChargeExp_' + cleanId);
+    const btn = document.getElementById('tpInChargeBtn_' + cleanId);
+    if (!el) return;
+    const isHidden = (el.style.display === 'none' || !el.style.display);
+    el.style.display = isHidden ? 'block' : 'none';
+    if (btn) {
+      btn.style.display = isHidden ? 'none' : 'inline-block';
+    }
+  }
+
+
+  function buildG1ModalRow(d) {
+    const cleanId = 'g1_' + (d.district || '').replace(/[^a-zA-Z0-9]/g, '_');
+    const posList = getDistrictPOsList(d.district);
+    const inChargeHtml = renderInChargeExpandable(posList, cleanId);
+
+    return `
+      <tr class="tp-prog-dist-row" onclick="window.ProgressModule.toggleInChargeExpand('${cleanId}')" style="border-bottom: 1px solid var(--border, #F1F5F9); cursor: pointer; transition: background 0.15s ease;" title="${posList.length > 1 ? `Click to view all ${posList.length} in-charges for ${d.district}` : d.district}">
+        <td style="padding: 10px 14px; box-sizing: border-box; vertical-align: top;">
+          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+            <span style="font-weight: 800; color: var(--text, #0F172A); font-size: 13px;">${d.district}</span>
+          </div>
+          ${inChargeHtml}
+        </td>
+        <td style="padding: 10px 6px; text-align: center; font-weight: 700; font-family: monospace; font-size: 13px; box-sizing: border-box; vertical-align: middle;">${d.plan}</td>
+        <td style="padding: 10px 6px; text-align: center; font-weight: 700; font-family: monospace; font-size: 13px; color: #16A34A; box-sizing: border-box; vertical-align: middle;">${d.c}</td>
+        <td style="padding: 10px 6px; text-align: center; font-weight: 700; font-family: monospace; font-size: 13px; color: #D97706; box-sizing: border-box; vertical-align: middle;">${d.pend}</td>
+        <td style="padding: 10px 14px; font-size: 11.5px; color: var(--text, #334155); font-weight: 600; box-sizing: border-box; vertical-align: middle;" title="${d.cycleText}">${d.cycleText}</td>
+      </tr>
+    `;
+  }
+
+  function buildG2ModalRow(d) {
+    const cleanId = (d.district || '').replace(/[^a-zA-Z0-9]/g, '_');
+    const blocks = getDistrictBlocks(d.district, d.targetPosts, d.achievedPosts, true);
+    const posList = getDistrictPOsList(d.district);
+    const inChargeHtml = renderInChargeExpandable(posList, 'g2_' + cleanId);
+
+    return `
+      <tr class="tp-prog-dist-row" onclick="window.ProgressModule.toggleDistrictBlocks('${cleanId}')" style="border-bottom: 1px solid var(--border, #F1F5F9); cursor: pointer; transition: background 0.15s ease;" title="Click to view ${blocks.length} constituent blocks">
+        <td style="padding: 10px 14px; box-sizing: border-box; vertical-align: top;">
+          <div style="display: flex; align-items: flex-start; gap: 8px;">
+            <span id="tpBlockCaret_${cleanId}" style="font-size: 11px; color: #64748B; transition: transform 0.2s ease; display: inline-block; margin-top: 3px;">▶</span>
+            <div style="flex: 1;">
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <span style="font-weight: 800; color: var(--text, #0F172A); font-size: 13px;">${d.district}</span>
+                <span style="color: #2563EB; font-weight: 700; font-size: 10.5px; background: #EFF6FF; border: 1px solid #BFDBFE; padding: 1px 6px; border-radius: 8px;">${blocks.length} Blocks</span>
+              </div>
+              ${inChargeHtml}
+            </div>
+          </div>
+        </td>
+        <td style="padding: 10px 6px; text-align: center; font-weight: 600; font-family: monospace; font-size: 13px; box-sizing: border-box; vertical-align: middle;">${d.targetPosts.toLocaleString()}</td>
+        <td style="padding: 10px 6px; text-align: center; font-weight: 700; font-family: monospace; font-size: 13px; color: #16A34A; box-sizing: border-box; vertical-align: middle;">${d.achievedPosts.toLocaleString()}</td>
+        <td style="padding: 10px 6px; text-align: center; font-weight: 600; font-family: monospace; font-size: 13px; color: #D97706; box-sizing: border-box; vertical-align: middle;">${d.streakTarget.toLocaleString()}</td>
+        <td style="padding: 10px 6px; text-align: center; font-weight: 700; font-family: monospace; font-size: 13px; color: #16A34A; box-sizing: border-box; vertical-align: middle;">${d.streakAch.toLocaleString()}</td>
+        <td style="padding: 10px 14px; text-align: center; box-sizing: border-box; vertical-align: middle;">
+          <span style="font-size: 13.5px; font-weight: 800; color: ${d.pct >= 80 ? '#16A34A' : (d.pct > 0 ? '#D97706' : '#64748B')};">${d.pct}%</span>
+        </td>
+      </tr>
+
+      <!-- Accordion Blocks Sub-table for Life Skills -->
+      <tr id="tpBlockRow_${cleanId}" class="tp-block-accordion-row" style="display: none; background: #F8FAFC;">
+        <td colspan="6" style="padding: 10px 16px 14px 34px; border-bottom: 2px solid #E2E8F0;">
+          <div style="background: #FFFFFF; border: 1.5px solid #CBD5E1; border-radius: 8px; overflow: hidden; box-shadow: 0 1px 4px rgba(0,0,0,0.04);">
+            <div style="padding: 6px 12px; background: #F1F5F9; border-bottom: 1px solid #E2E8F0; font-size: 11px; font-weight: 800; color: #475569; display: flex; align-items: center; justify-content: space-between;">
+              <span>🏘️ Constituent Blocks for ${d.district} (${blocks.length} Blocks)</span>
+              <span style="font-size: 11px; color: #64748B;">District Target: <strong>${d.targetPosts} Posts</strong></span>
+            </div>
+            <table style="width: 100%; border-collapse: collapse; font-size: 11.5px; table-layout: fixed;">
+              <colgroup>
+                <col style="width: 22%;">
+                <col style="width: 32%;">
+                <col style="width: 10%;">
+                <col style="width: 10%;">
+                <col style="width: 10%;">
+                <col style="width: 10%;">
+                <col style="width: 6%;">
+              </colgroup>
+              <thead>
+                <tr style="background: #F8FAFC; border-bottom: 2px solid #E2E8F0; color: #475569; font-size: 10px; font-weight: 800; text-transform: uppercase;">
+                  <th style="padding: 7px 10px; text-align: left;">Block Name</th>
+                  <th style="padding: 7px 10px; text-align: left;">Assigned In-Charge</th>
+                  <th style="padding: 7px 4px; text-align: center; background: #EFF6FF; color: #1E40AF; border-left: 1px solid #BFDBFE;">Posts Target</th>
+                  <th style="padding: 7px 4px; text-align: center; background: #EFF6FF; color: #16A34A; border-right: 1px solid #BFDBFE;">Posts Ach.</th>
+                  <th style="padding: 7px 4px; text-align: center; background: #FFFBEB; color: #D97706; border-left: 1px solid #FDE68A;">Streak Target</th>
+                  <th style="padding: 7px 4px; text-align: center; background: #FFFBEB; color: #15803D; border-right: 1px solid #FDE68A;">Streak Ach.</th>
+                  <th style="padding: 7px 6px; text-align: center;">%</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${blocks.map(b => `
+                  <tr style="border-bottom: 1px solid #F1F5F9;">
+                    <td style="padding: 7px 10px; font-weight: 700; color: #1E293B; vertical-align: middle; white-space: normal !important; overflow: visible !important; word-break: break-word;">${b.name}</td>
+                    <td style="padding: 7px 10px; color: #334155; vertical-align: middle; white-space: normal !important; overflow: visible !important; text-overflow: clip !important; word-break: break-word;">
+                      <div style="font-weight: 700; color: #1E293B; line-height: 1.35;" title="${b.poName}">👤 ${b.poName}</div>
+                      ${b.poId ? `<div style="font-size: 9.5px; color: #64748B; font-family: monospace; margin-top: 1px;">ID: ${b.poId}</div>` : ''}
+                    </td>
+                    <td style="padding: 7px 6px; text-align: center; font-weight: 700; vertical-align: middle;">${b.target}</td>
+                    <td style="padding: 7px 6px; text-align: center; font-weight: 800; color: #16A34A; vertical-align: middle;">${b.achieved}</td>
+                    <td style="padding: 7px 6px; text-align: center; font-weight: 700; color: #D97706; vertical-align: middle;">${b.streakTarget}</td>
+                    <td style="padding: 7px 6px; text-align: center; font-weight: 800; color: #15803D; vertical-align: middle;">${b.streakAch}</td>
+                    <td style="padding: 7px 6px; text-align: center; font-weight: 800; color: #2563EB; vertical-align: middle;">${b.pct}%</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </td>
+      </tr>
+    `;
+  }
+
+  function buildG3ModalRow(d) {
+    const cleanId = (d.district || '').replace(/[^a-zA-Z0-9]/g, '_');
+    const blocks = getDistrictBlocks(d.district, d.target, d.achieved, false);
+    const posList = getDistrictPOsList(d.district);
+    const inChargeHtml = renderInChargeExpandable(posList, 'g3_' + cleanId);
+
+    return `
+      <tr class="tp-prog-dist-row" onclick="window.ProgressModule.toggleDistrictBlocks('${cleanId}')" style="border-bottom: 1px solid var(--border, #F1F5F9); cursor: pointer; transition: background 0.15s ease;" title="Click to view ${blocks.length} constituent blocks">
+        <td style="padding: 10px 14px; box-sizing: border-box; vertical-align: top;">
+          <div style="display: flex; align-items: flex-start; gap: 8px;">
+            <span id="tpBlockCaret_${cleanId}" style="font-size: 11px; color: #64748B; transition: transform 0.2s ease; display: inline-block; margin-top: 3px;">▶</span>
+            <div style="flex: 1;">
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <span style="font-weight: 800; color: var(--text, #0F172A); font-size: 13px;">${d.district}</span>
+                <span style="color: #2563EB; font-weight: 700; font-size: 10.5px; background: #EFF6FF; border: 1px solid #BFDBFE; padding: 1px 6px; border-radius: 8px;">${blocks.length} Blocks</span>
+              </div>
+              ${inChargeHtml}
+            </div>
+          </div>
+        </td>
+        <td style="padding: 10px 10px; text-align: center; font-weight: 600; font-family: monospace; font-size: 13px; box-sizing: border-box; vertical-align: middle;">${d.unit === 'Ratio' ? d.target.toFixed(1) : d.target.toLocaleString()}</td>
+        <td style="padding: 10px 10px; text-align: center; font-weight: 700; font-family: monospace; font-size: 13px; color: #16A34A; box-sizing: border-box; vertical-align: middle;">${d.unit === 'Ratio' ? d.achieved.toFixed(2) : d.achieved.toLocaleString()}</td>
+        <td style="padding: 10px 14px; text-align: center; box-sizing: border-box; vertical-align: middle;">
+          <span style="font-size: 13.5px; font-weight: 800; color: ${d.pct >= 80 ? '#16A34A' : (d.pct > 0 ? '#D97706' : '#64748B')};">${d.pct}%</span>
+        </td>
+      </tr>
+
+      <!-- Accordion Blocks Sub-table for Vibrant Teacher Community -->
+      <tr id="tpBlockRow_${cleanId}" class="tp-block-accordion-row" style="display: none; background: #F8FAFC;">
+        <td colspan="4" style="padding: 10px 16px 14px 34px; border-bottom: 2px solid #E2E8F0;">
+          <div style="background: #FFFFFF; border: 1.5px solid #CBD5E1; border-radius: 8px; overflow: hidden; box-shadow: 0 1px 4px rgba(0,0,0,0.04);">
+            <div style="padding: 6px 12px; background: #F1F5F9; border-bottom: 1px solid #E2E8F0; font-size: 11px; font-weight: 800; color: #475569; display: flex; align-items: center; justify-content: space-between;">
+              <span>🏘️ Constituent Blocks for ${d.district} (${blocks.length} Blocks)</span>
+              <span style="font-size: 11px; color: #64748B;">District Target: <strong>${d.unit === 'Ratio' ? d.target.toFixed(1) : d.target.toLocaleString()}</strong></span>
+            </div>
+            <table style="width: 100%; border-collapse: collapse; font-size: 11.5px; table-layout: fixed;">
+              <thead>
+                <tr style="background: #F8FAFC; border-bottom: 1px solid #E2E8F0; color: #64748B; font-size: 10px; text-transform: uppercase;">
+                  <th style="padding: 6px 12px; text-align: left; width: 28%;">Block Name</th>
+                  <th style="padding: 6px 12px; text-align: left; width: 36%;">Assigned In-Charge</th>
+                  <th style="padding: 6px 8px; text-align: center; width: 12%;">Target</th>
+                  <th style="padding: 6px 8px; text-align: center; color: #16A34A; width: 12%;">Achieved</th>
+                  <th style="padding: 6px 10px; text-align: center; width: 12%;">%</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${blocks.map(b => `
+                  <tr style="border-bottom: 1px solid #F1F5F9;">
+                    <td style="padding: 7px 12px; font-weight: 700; color: #1E293B; vertical-align: middle; white-space: normal !important; overflow: visible !important; word-break: break-word;">${b.name}</td>
+                    <td style="padding: 7px 12px; color: #334155; vertical-align: middle; white-space: normal !important; overflow: visible !important; text-overflow: clip !important; word-break: break-word;">
+                      <div style="font-weight: 700; color: #1E293B; line-height: 1.35;" title="${b.poName}">👤 ${b.poName}</div>
+                      ${b.poId ? `<div style="font-size: 9.5px; color: #64748B; font-family: monospace; margin-top: 1px;">ID: ${b.poId}</div>` : ''}
+                    </td>
+                    <td style="padding: 7px 8px; text-align: center; font-weight: 700; vertical-align: middle;">${b.target}</td>
+                    <td style="padding: 7px 8px; text-align: center; font-weight: 800; color: #16A34A; vertical-align: middle;">${b.achieved}</td>
+                    <td style="padding: 7px 10px; text-align: center; font-weight: 800; color: #2563EB; vertical-align: middle;">${b.pct}%</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </td>
+      </tr>
+    `;
+  }
+
+  function setExamModalStateFilter(st) {
+    programState.modalStateFilter = st || 'ALL';
+    updateExamModalRowsOnly();
+  }
+
+  function setExamModalSearch(q) {
+    programState.modalSearchQuery = (q || '').trim().toLowerCase();
+    updateExamModalRowsOnly();
+  }
+
+  // Smooth in-place row and KPI update without re-triggering entrance animation or stealing focus
+  function updateExamModalRowsOnly() {
+    const modal = document.getElementById('tpProgExamModal');
+    if (!modal || !modal.classList.contains('open')) {
+      renderExamModal();
+      return;
+    }
+    const tbody = document.getElementById('tpProgExamModalTbody');
+    if (!tbody) {
+      renderExamModal();
+      return;
+    }
+
+    const modalType = programState.modalType || 'g1';
+    const modalSt = programState.modalStateFilter || 'ALL';
+    const modalQ = (programState.modalSearchQuery || '').trim().toLowerCase();
+
+    // Update active pill button
+    modal.querySelectorAll('.tp-prog-pill-btn[data-modal-state]').forEach(btn => {
+      btn.classList.toggle('active', btn.getAttribute('data-modal-state') === modalSt);
+    });
+
+    if (modalType === 'g2') {
+      const club = G2_LIFE_SKILLS.find(c => c.id === programState.modalItemId);
+      if (!club) return;
+      const offeringDistricts = [];
+      Object.keys(DISTRICT_ACADEMIC_TARGETS).forEach(distName => {
+        const distData = DISTRICT_ACADEMIC_TARGETS[distName];
+        const st = distData.state || getDistState(distName);
+        const poName = getDistrictPO(distName);
+        const share = getDistrictShare(distName, st);
+        const sData = (club.byState && club.byState[st]) ? club.byState[st] : { target: 0, achieved: 0 };
+        const targetPosts = Math.max(1, Math.round(sData.target * share));
+        const achievedPosts = Math.min(targetPosts, Math.max(1, Math.round(sData.achieved * share)));
+        const streakTarget = Math.max(1, Math.round(targetPosts * 0.17));
+        const streakAch = Math.min(streakTarget, Math.max(1, Math.round(achievedPosts * 0.18)));
+        const pct = targetPosts > 0 ? Math.min(100, Math.round((achievedPosts / targetPosts) * 100)) : 0;
+        const status = pct >= 80 ? 'On Track' : (pct >= 50 ? 'Needs Support' : 'Critical');
+        offeringDistricts.push({ district: distName, state: st, poName, targetPosts, achievedPosts, streakTarget, streakAch, status, pct });
+      });
+      const filtered = offeringDistricts.filter(d => {
+        if (modalSt !== 'ALL' && d.state !== modalSt) return false;
+        if (modalQ && !d.district.toLowerCase().includes(modalQ) && !d.poName.toLowerCase().includes(modalQ) && !districtMatchesPerson(d.district, modalQ)) return false;
+        return true;
+      }).sort((a, b) => b.targetPosts - a.targetPosts);
+      tbody.innerHTML = filtered.map(d => buildG2ModalRow(d)).join('') || '<tr><td colspan="6" style="text-align:center; padding:32px; color:#64748B;">No districts match the filter.</td></tr>';
+
+      let sumT = 0, sumA = 0, sumStT = 0, sumStA = 0;
+      filtered.forEach(d => {
+        sumT += d.targetPosts;
+        sumA += d.achievedPosts;
+        sumStT += d.streakTarget;
+        sumStA += d.streakAch;
+      });
+      const overallPct = sumT > 0 ? Math.min(100, Math.round((sumA / sumT) * 100)) : 0;
+
+      const elT = document.getElementById('tpModalKpiG2TargetPosts');
+      const elA = document.getElementById('tpModalKpiG2AchPosts');
+      const elStT = document.getElementById('tpModalKpiG2StreakTarget');
+      const elStA = document.getElementById('tpModalKpiG2StreakAch');
+      const elPct = document.getElementById('tpModalKpiG2Pct');
+      if (elT) elT.textContent = sumT.toLocaleString();
+      if (elA) elA.textContent = sumA.toLocaleString();
+      if (elStT) elStT.textContent = sumStT.toLocaleString();
+      if (elStA) elStA.textContent = sumStA.toLocaleString();
+      if (elPct) elPct.textContent = `${overallPct}%`;
+
+      const elSub = document.getElementById('tpModalSubtitle');
+      if (elSub) {
+        if (filtered.length === 1) {
+          elSub.textContent = `District Breakdown · ${sumT.toLocaleString()} Target Posts for ${filtered[0].district}`;
+        } else if (filtered.length < offeringDistricts.length) {
+          elSub.textContent = `District Breakdown · ${sumT.toLocaleString()} Target Posts Across ${filtered.length} Filtered Districts (of ${offeringDistricts.length})`;
+        } else {
+          elSub.textContent = `District Breakdown · Across ${offeringDistricts.length} Scheduled Districts`;
+        }
+      }
+    } else if (modalType === 'g3') {
+      const metric = G3_COMMUNITY.find(m => m.id === programState.modalItemId);
+      if (!metric) return;
+      const offeringDistricts = [];
+      Object.keys(DISTRICT_ACADEMIC_TARGETS).forEach(distName => {
+        const distData = DISTRICT_ACADEMIC_TARGETS[distName];
+        const st = distData.state || getDistState(distName);
+        const poName = getDistrictPO(distName);
+        const share = getDistrictShare(distName, st);
+        const sData = (metric.byState && metric.byState[st]) ? metric.byState[st] : { target: 0, achieved: 0 };
+        let target = 0, achieved = 0;
+        if (metric.unit === 'Ratio') {
+          target = metric.target;
+          const hash = (distName.charCodeAt(0) + distName.length) % 10;
+          achieved = Number((metric.achieved * (0.92 + 0.16 * (hash / 10))).toFixed(2));
+        } else {
+          target = Math.max(0, Math.round((sData.target || 0) * share));
+          if (sData.target > 0 && target === 0) target = 1;
+          achieved = Math.min(target, Math.max(0, Math.round((sData.achieved || 0) * share)));
+        }
+        const pct = target > 0 ? Math.min(100, Math.round((achieved / target) * 100)) : 0;
+        const status = pct >= 80 ? 'On Track' : (pct >= 50 ? 'Needs Support' : 'Critical');
+        offeringDistricts.push({ district: distName, state: st, poName, target, achieved, unit: metric.unit, status, pct });
+      });
+      const filtered = offeringDistricts.filter(d => {
+        if (modalSt !== 'ALL' && d.state !== modalSt) return false;
+        if (modalQ && !d.district.toLowerCase().includes(modalQ) && !d.poName.toLowerCase().includes(modalQ) && !districtMatchesPerson(d.district, modalQ)) return false;
+        return true;
+      }).sort((a, b) => b.target - a.target);
+      tbody.innerHTML = filtered.map(d => buildG3ModalRow(d)).join('') || '<tr><td colspan="4" style="text-align:center; padding:32px; color:#64748B;">No districts match the filter.</td></tr>';
+
+      let sumT = 0, sumA = 0;
+      filtered.forEach(d => {
+        sumT += d.target;
+        sumA += d.achieved;
+      });
+      let targetDisplay = '0', achDisplay = '0', gapDisplay = '0', overallPct = 0;
+      if (metric.unit === 'Ratio') {
+        const count = filtered.length || 1;
+        targetDisplay = metric.target.toFixed(1);
+        achDisplay = filtered.length > 0 ? (sumA / count).toFixed(2) : '0.00';
+        gapDisplay = Math.max(0, metric.target - Number(achDisplay)).toFixed(2);
+        overallPct = Math.min(100, Math.round((Number(achDisplay) / metric.target) * 100));
+      } else {
+        targetDisplay = sumT.toLocaleString();
+        achDisplay = sumA.toLocaleString();
+        gapDisplay = Math.max(0, sumT - sumA).toLocaleString();
+        overallPct = sumT > 0 ? Math.min(100, Math.round((sumA / sumT) * 100)) : 0;
+      }
+
+      const elT = document.getElementById('tpModalKpiG3Target');
+      const elA = document.getElementById('tpModalKpiG3Ach');
+      const elGap = document.getElementById('tpModalKpiG3Gap');
+      const elPct = document.getElementById('tpModalKpiG3Pct');
+      if (elT) elT.textContent = targetDisplay;
+      if (elA) elA.textContent = achDisplay;
+      if (elGap) elGap.textContent = gapDisplay;
+      if (elPct) elPct.textContent = `${overallPct}%`;
+
+      const elSub = document.getElementById('tpModalSubtitle');
+      if (elSub) {
+        if (filtered.length === 1) {
+          elSub.textContent = `District Breakdown · ${targetDisplay} Target for ${filtered[0].district}`;
+        } else if (filtered.length < offeringDistricts.length) {
+          elSub.textContent = `District Breakdown · ${targetDisplay} Target Across ${filtered.length} Filtered Districts (of ${offeringDistricts.length})`;
+        } else {
+          elSub.textContent = `District Breakdown · Across ${offeringDistricts.length} Scheduled Districts`;
+        }
+      }
+    } else {
+      const exam = G1_ACADEMIC_EXAMS.find(e => e.id === programState.modalExamId);
+      if (!exam) return;
+      const isMonthly = (programState.timeScope === 'monthly');
+      const targetMonth = programState.activeMonth || '202610';
+      const offeringDistricts = getG1OfferingDistricts(exam);
+
+      const filtered = offeringDistricts.filter(d => {
+        if (modalSt !== 'ALL' && d.state !== modalSt) return false;
+        if (modalQ && !d.district.toLowerCase().includes(modalQ) && !d.poName.toLowerCase().includes(modalQ) && !districtMatchesPerson(d.district, modalQ)) return false;
+        return true;
+      }).sort((a, b) => b.plan - a.plan);
+      const noDistMsg = isMonthly
+        ? `No districts offering ${exam.name} match the filter in ${formatMonthLabel(targetMonth)}.`
+        : 'No districts offering this exam match the filter.';
+      tbody.innerHTML = filtered.map(d => buildG1ModalRow(d)).join('') || `<tr><td colspan="5" style="text-align:center; padding:32px; color:#64748B;">${noDistMsg}</td></tr>`;
+
+      let modalPlan = 0, modalAch = 0, modalC = 0, modalP = 0;
+      filtered.forEach(d => {
+        modalPlan += d.plan;
+        modalAch += d.ach;
+        modalC += d.c;
+        modalP += d.pend;
+      });
+      const modalPct = modalPlan > 0 ? Math.min(100, Math.round((modalC / modalPlan) * 100)) : 0;
+
+      const elPlan = document.getElementById('tpModalKpiPlan');
+      const elAch = document.getElementById('tpModalKpiAch');
+      const elC = document.getElementById('tpModalKpiC');
+      const elP = document.getElementById('tpModalKpiP');
+      const elPct = document.getElementById('tpModalKpiPct');
+      if (elPlan) elPlan.textContent = modalPlan.toLocaleString();
+      if (elAch) elAch.textContent = modalAch.toLocaleString();
+      if (elC) elC.textContent = modalC.toLocaleString();
+      if (elP) elP.textContent = modalP.toLocaleString();
+      if (elPct) elPct.textContent = `${modalPct}%`;
+
+      const elSub = document.getElementById('tpModalSubtitle');
+      if (elSub) {
+        if (filtered.length === 1) {
+          elSub.textContent = `District Breakdown · ${isMonthly ? formatMonthLabel(targetMonth) + ' · ' : ''}${modalPlan} Target${modalPlan === 1 ? '' : 's'} for ${filtered[0].district}`;
+        } else if (filtered.length < offeringDistricts.length) {
+          elSub.textContent = `District Breakdown · ${isMonthly ? formatMonthLabel(targetMonth) + ' · ' : ''}${modalPlan} Targets Across ${filtered.length} Filtered Districts (of ${offeringDistricts.length})`;
+        } else {
+          elSub.textContent = `District Breakdown · ${isMonthly ? `${formatMonthLabel(targetMonth)} (${modalPlan} Scheduled Exam${modalPlan === 1 ? '' : 's'} Across ${offeringDistricts.length} Districts)` : `Full Year YTD (${modalPlan} Targets Across ${offeringDistricts.length} Scheduled Districts)`}`;
+        }
+      }
+    }
+  }
+
+  function renderExamModal() {
+    let modal = document.getElementById('tpProgExamModal');
+    if (!modal) {
+      modal = document.createElement('div');
+      modal.id = 'tpProgExamModal';
+      modal.className = 'tp-modal-overlay';
+      modal.onclick = function(e) { if (e.target === this) closeExamModal(); };
+      document.body.appendChild(modal);
+    }
+
+    const modalType = programState.modalType || 'g1';
+    const modalSt = programState.modalStateFilter || 'ALL';
+    const modalQ = (programState.modalSearchQuery || '').trim().toLowerCase();
+
+    const maxIconSvg = isExamModalMaximized
+      ? '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14L3 21"/></svg>'
+      : '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:block;"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>';
+
+    // --- CASE G2: LIFE SKILLS CLUBS DRILLDOWN ---
+    if (modalType === 'g2') {
+      const club = G2_LIFE_SKILLS.find(c => c.id === programState.modalItemId);
+      if (!club) return;
+
+      const offeringDistricts = [];
+      Object.keys(DISTRICT_ACADEMIC_TARGETS).forEach(distName => {
+        const distData = DISTRICT_ACADEMIC_TARGETS[distName];
+        const st = distData.state || getDistState(distName);
+        const poName = getDistrictPO(distName);
+        const share = getDistrictShare(distName, st);
+        const sData = (club.byState && club.byState[st]) ? club.byState[st] : { target: 0, achieved: 0 };
+
+        const targetPosts = Math.max(1, Math.round(sData.target * share));
+        const achievedPosts = Math.min(targetPosts, Math.max(1, Math.round(sData.achieved * share)));
+        const streakTarget = Math.max(1, Math.round(targetPosts * 0.17));
+        const streakAch = Math.min(streakTarget, Math.max(1, Math.round(achievedPosts * 0.18)));
+        const pct = targetPosts > 0 ? Math.min(100, Math.round((achievedPosts / targetPosts) * 100)) : 0;
+        const status = pct >= 80 ? 'On Track' : (pct >= 50 ? 'Needs Support' : 'Critical');
+
+        offeringDistricts.push({
+          district: distName,
+          state: st,
+          poName,
+          targetPosts,
+          achievedPosts,
+          streakTarget,
+          streakAch,
+          status,
+          pct
+        });
+      });
+
+      const filtered = offeringDistricts.filter(d => {
+        if (modalSt !== 'ALL' && d.state !== modalSt) return false;
+        if (modalQ && !d.district.toLowerCase().includes(modalQ) && !d.poName.toLowerCase().includes(modalQ) && !districtMatchesPerson(d.district, modalQ)) return false;
+        return true;
+      }).sort((a, b) => b.targetPosts - a.targetPosts);
+
+      let sumT = 0, sumA = 0, sumStT = 0, sumStA = 0;
+      filtered.forEach(d => {
+        sumT += d.targetPosts;
+        sumA += d.achievedPosts;
+        sumStT += d.streakTarget;
+        sumStA += d.streakAch;
+      });
+      const overallPct = sumT > 0 ? Math.min(100, Math.round((sumA / sumT) * 100)) : 0;
+
+      const stateCounts = { ALL: offeringDistricts.length, MH: 0, CH: 0, MP: 0, BR: 0 };
+      offeringDistricts.forEach(d => { if (stateCounts[d.state] != null) stateCounts[d.state]++; });
+
+      const subTitleHtml = filtered.length === 1
+        ? `District Breakdown · ${sumT.toLocaleString()} Target Posts for ${filtered[0].district}`
+        : (filtered.length < offeringDistricts.length
+            ? `District Breakdown · ${sumT.toLocaleString()} Target Posts Across ${filtered.length} Filtered Districts (of ${offeringDistricts.length})`
+            : `District Breakdown · Across ${offeringDistricts.length} Scheduled Districts`);
+
+      const rowsHtml = filtered.map(d => buildG2ModalRow(d)).join('');
+
+      modal.innerHTML = `
+        <div class="tp-prog-exam-modal-dialog ${isExamModalMaximized ? 'maximized' : ''}" role="dialog" aria-modal="true" style="margin: auto; width: 95%; max-width: 1080px; height: 95vh; max-height: 95vh; display: flex; flex-direction: column;">
+          <!-- Header -->
+          <div style="padding: 18px 24px; border-bottom: 1px solid var(--border, #E2E8F0); display: flex; align-items: center; justify-content: space-between; background: var(--surface-subtle, #F8FAFC);">
+            <div style="display: flex; align-items: center; gap: 12px;">
+              <span style="font-size: 26px;">${club.icon}</span>
+              <div>
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <h3 style="margin: 0; font-size: 17px; font-weight: 800; color: var(--text, #0F172A);">${club.name}</h3>
+                  <span class="tp-badge" style="font-size: 11px; padding: 2px 8px; border-radius: 10px; font-weight: 700; background: #EFF6FF; color: #2563EB; border: 1px solid #BFDBFE;">${club.category}</span>
+                </div>
+                <div id="tpModalSubtitle" style="font-size: 12px; color: var(--text-muted, #64748B); font-weight: 600; margin-top: 2px;">
+                  ${subTitleHtml}
+                </div>
+              </div>
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <button type="button" id="tpProgExamModalMaxBtn" onclick="window.ProgressModule.toggleExamModalMaximize()" title="${isExamModalMaximized ? 'Restore size' : 'Expand full screen'}" style="background: none; border: 1.5px solid #CBD5E1; border-radius: 8px; width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; cursor: pointer; color: #475569; transition: all 0.15s ease;">${maxIconSvg}</button>
+              <button type="button" class="tp-modal-close" onclick="window.ProgressModule.closeExamModal()" title="Close (Esc)" style="background: none; border: none; font-size: 24px; font-weight: 700; cursor: pointer; color: #64748B; width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center;">&times;</button>
+            </div>
+          </div>
+
+          <!-- KPI Ribbon -->
+          <div style="padding: 14px 24px; background: var(--surface, #FFFFFF); border-bottom: 1px solid var(--border, #E2E8F0); display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; text-align: center;">
+            <div style="padding: 8px; border-radius: 10px; background: #F8FAFC; border: 1px solid #E2E8F0;">
+              <div style="font-size: 10.5px; font-weight: 700; color: #64748B; text-transform: uppercase;">Target Posts</div>
+              <div id="tpModalKpiG2TargetPosts" style="font-size: 18px; font-weight: 800; color: #0F172A; margin-top: 2px;">${sumT.toLocaleString()}</div>
+            </div>
+            <div style="padding: 8px; border-radius: 10px; background: #F0FDF4; border: 1px solid #BBF7D0;">
+              <div style="font-size: 10.5px; font-weight: 700; color: #16A34A; text-transform: uppercase;">Achieved Posts</div>
+              <div id="tpModalKpiG2AchPosts" style="font-size: 18px; font-weight: 800; color: #16A34A; margin-top: 2px;">${sumA.toLocaleString()}</div>
+            </div>
+            <div style="padding: 8px; border-radius: 10px; background: #FFFBEB; border: 1px solid #FDE68A;">
+              <div style="font-size: 10.5px; font-weight: 700; color: #D97706; text-transform: uppercase;">Streak Target</div>
+              <div id="tpModalKpiG2StreakTarget" style="font-size: 18px; font-weight: 800; color: #D97706; margin-top: 2px;">${sumStT.toLocaleString()}</div>
+            </div>
+            <div style="padding: 8px; border-radius: 10px; background: #F0FDF4; border: 1px solid #BBF7D0;">
+              <div style="font-size: 10.5px; font-weight: 700; color: #15803D; text-transform: uppercase;">Streak Achieved</div>
+              <div id="tpModalKpiG2StreakAch" style="font-size: 18px; font-weight: 800; color: #15803D; margin-top: 2px;">${sumStA.toLocaleString()}</div>
+            </div>
+            <div style="padding: 8px; border-radius: 10px; background: #EFF6FF; border: 1px solid #BFDBFE;">
+              <div style="font-size: 10.5px; font-weight: 700; color: #2563EB; text-transform: uppercase;">Completion %</div>
+              <div id="tpModalKpiG2Pct" style="font-size: 18px; font-weight: 800; color: #2563EB; margin-top: 2px;">${overallPct}%</div>
+            </div>
+          </div>
+
+          <!-- Filter Toolbar -->
+          <div style="padding: 12px 24px; background: var(--surface-subtle, #F8FAFC); border-bottom: 1px solid var(--border, #E2E8F0); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <span style="font-size: 12px; font-weight: 800; color: #475569; text-transform: uppercase; letter-spacing: 0.04em;">Districts (${offeringDistricts.length})</span>
+            </div>
+            <div style="position: relative; width: 220px;">
+              <input type="text" id="tpProgExamModalSearch" placeholder="Filter district, in-charge..." value="${esc(programState.modalSearchQuery || '')}" oninput="window.ProgressModule.setExamModalSearch(this.value)" style="width: 100%; height: 32px; padding-left: 28px; padding-right: 10px; border-radius: 16px; font-size: 12px; border: 1.5px solid #CBD5E1; box-sizing: border-box;" />
+              <span style="position: absolute; left: 9px; top: 50%; transform: translateY(-50%); font-size: 12px; opacity: 0.6; pointer-events: none;">🔍</span>
+            </div>
+          </div>
+
+          <!-- Table Body -->
+          <div class="tp-prog-exam-table-body" style="padding: 0; overflow-y: auto; overflow-x: hidden; flex: 1; min-height: 0; height: 100%;">
+            <table class="tp-prog-table tp-program-academic-table" style="width: 100%; border-collapse: collapse; table-layout: fixed;">
+              <colgroup>
+                <col style="width: 36%;">
+                <col style="width: 13%;">
+                <col style="width: 13%;">
+                <col style="width: 13%;">
+                <col style="width: 13%;">
+                <col style="width: 12%;">
+              </colgroup>
+              <thead style="position: sticky; top: 0; z-index: 10; background: #F8FAFC; box-shadow: 0 1px 3px rgba(0,0,0,0.06);">
+                <tr style="background: #F8FAFC; border-bottom: 2px solid #CBD5E1;">
+                  <th style="text-align: left; padding: 11px 14px; box-sizing: border-box; background: #F8FAFC; border-bottom: 2px solid #CBD5E1; color: #475569; font-weight: 800; font-size: 11px; text-transform: uppercase;">District & PO</th>
+                  <th style="text-align: center; padding: 11px 6px; box-sizing: border-box; background: #EFF6FF; color: #1E40AF; border-left: 2px solid #BFDBFE; border-bottom: 2px solid #BFDBFE; font-weight: 800; font-size: 11px; text-transform: uppercase;">📮 Posts Target</th>
+                  <th style="text-align: center; padding: 11px 6px; box-sizing: border-box; background: #EFF6FF; color: #16A34A; border-right: 2px solid #BFDBFE; border-bottom: 2px solid #BFDBFE; font-weight: 800; font-size: 11px; text-transform: uppercase;">📮 Posts Achieved</th>
+                  <th style="text-align: center; padding: 11px 6px; box-sizing: border-box; background: #FFFBEB; color: #D97706; border-left: 2px solid #FDE68A; border-bottom: 2px solid #FDE68A; font-weight: 800; font-size: 11px; text-transform: uppercase;">🔥 Streak Target</th>
+                  <th style="text-align: center; padding: 11px 6px; box-sizing: border-box; background: #FFFBEB; color: #15803D; border-right: 2px solid #FDE68A; border-bottom: 2px solid #FDE68A; font-weight: 800; font-size: 11px; text-transform: uppercase;">🔥 Streak Achieved</th>
+                  <th style="text-align: center; padding: 11px 12px; box-sizing: border-box; background: #F8FAFC; border-bottom: 2px solid #CBD5E1; color: #475569; font-weight: 800; font-size: 11px; text-transform: uppercase;">Completion %</th>
+                </tr>
+              </thead>
+              <tbody id="tpProgExamModalTbody">
+                ${rowsHtml || '<tr><td colspan="6" style="text-align:center; padding:32px; color:#64748B;">No districts match the filter.</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Footer -->
+          <div style="padding: 14px 24px; border-top: 1px solid var(--border, #E2E8F0); background: var(--surface-subtle, #F8FAFC); display: flex; align-items: center; justify-content: flex-end; gap: 10px;">
+            <button type="button" class="tp-btn-secondary" onclick="window.ProgressModule.closeExamModal()" style="height: 36px; padding: 0 16px; border-radius: 18px; font-size: 12px; font-weight: 700; cursor: pointer; border: 1.5px solid #CBD5E1; background: var(--surface, #FFF);">Close</button>
+          </div>
+        </div>
+      `;
+    }
+
+    // --- CASE G3: VIBRANT TEACHER COMMUNITY METRICS DRILLDOWN ---
+    else if (modalType === 'g3') {
+      const metric = G3_COMMUNITY.find(m => m.id === programState.modalItemId);
+      if (!metric) return;
+
+      const offeringDistricts = [];
+      Object.keys(DISTRICT_ACADEMIC_TARGETS).forEach(distName => {
+        const distData = DISTRICT_ACADEMIC_TARGETS[distName];
+        const st = distData.state || getDistState(distName);
+        const poName = getDistrictPO(distName);
+        const share = getDistrictShare(distName, st);
+        const sData = (metric.byState && metric.byState[st]) ? metric.byState[st] : { target: 0, achieved: 0 };
+
+        let target = 0, achieved = 0;
+        if (metric.unit === 'Ratio') {
+          target = metric.target;
+          const hash = (distName.charCodeAt(0) + distName.length) % 10;
+          achieved = Number((metric.achieved * (0.92 + 0.16 * (hash / 10))).toFixed(2));
+        } else {
+          target = Math.max(0, Math.round((sData.target || 0) * share));
+          if (sData.target > 0 && target === 0) target = 1;
+          achieved = Math.min(target, Math.max(0, Math.round((sData.achieved || 0) * share)));
+        }
+        const pct = target > 0 ? Math.min(100, Math.round((achieved / target) * 100)) : 0;
+        const status = pct >= 80 ? 'On Track' : (pct >= 50 ? 'Needs Support' : 'Critical');
+
+        offeringDistricts.push({
+          district: distName,
+          state: st,
+          poName,
+          target,
+          achieved,
+          unit: metric.unit,
+          status,
+          pct
+        });
+      });
+
+      const filtered = offeringDistricts.filter(d => {
+        if (modalSt !== 'ALL' && d.state !== modalSt) return false;
+        if (modalQ && !d.district.toLowerCase().includes(modalQ) && !d.poName.toLowerCase().includes(modalQ) && !districtMatchesPerson(d.district, modalQ)) return false;
+        return true;
+      }).sort((a, b) => b.target - a.target);
+
+      let sumT = 0, sumA = 0;
+      filtered.forEach(d => {
+        sumT += d.target;
+        sumA += d.achieved;
+      });
+      let targetDisplay = '0', achDisplay = '0', gapDisplay = '0', overallPct = 0;
+      if (metric.unit === 'Ratio') {
+        const count = filtered.length || 1;
+        targetDisplay = metric.target.toFixed(1);
+        achDisplay = filtered.length > 0 ? (sumA / count).toFixed(2) : '0.00';
+        gapDisplay = Math.max(0, metric.target - Number(achDisplay)).toFixed(2);
+        overallPct = Math.min(100, Math.round((Number(achDisplay) / metric.target) * 100));
+      } else {
+        targetDisplay = sumT.toLocaleString();
+        achDisplay = sumA.toLocaleString();
+        gapDisplay = Math.max(0, sumT - sumA).toLocaleString();
+        overallPct = sumT > 0 ? Math.min(100, Math.round((sumA / sumT) * 100)) : 0;
+      }
+
+      const stateCounts = { ALL: offeringDistricts.length, MH: 0, CH: 0, MP: 0, BR: 0 };
+      offeringDistricts.forEach(d => { if (stateCounts[d.state] != null) stateCounts[d.state]++; });
+
+      const subTitleHtml = filtered.length === 1
+        ? `District Breakdown · ${targetDisplay} Target for ${filtered[0].district}`
+        : (filtered.length < offeringDistricts.length
+            ? `District Breakdown · ${targetDisplay} Target Across ${filtered.length} Filtered Districts (of ${offeringDistricts.length})`
+            : `District Breakdown · Across ${offeringDistricts.length} Scheduled Districts`);
+
+      const rowsHtml = filtered.map(d => buildG3ModalRow(d)).join('');
+
+      modal.innerHTML = `
+        <div class="tp-prog-exam-modal-dialog ${isExamModalMaximized ? 'maximized' : ''}" role="dialog" aria-modal="true" style="margin: auto; width: 95%; max-width: 1080px; height: 95vh; max-height: 95vh; display: flex; flex-direction: column;">
+          <!-- Header -->
+          <div style="padding: 18px 24px; border-bottom: 1px solid var(--border, #E2E8F0); display: flex; align-items: center; justify-content: space-between; background: var(--surface-subtle, #F8FAFC);">
+            <div style="display: flex; align-items: center; gap: 12px;">
+              <span style="font-size: 26px;">${metric.icon}</span>
+              <div>
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <h3 style="margin: 0; font-size: 17px; font-weight: 800; color: var(--text, #0F172A);">${metric.name}</h3>
+                  <span class="tp-badge" style="font-size: 11px; padding: 2px 8px; border-radius: 10px; font-weight: 700; background: #EFF6FF; color: #2563EB; border: 1px solid #BFDBFE;">Unit: ${metric.unit}</span>
+                </div>
+                <div id="tpModalSubtitle" style="font-size: 12px; color: var(--text-muted, #64748B); font-weight: 600; margin-top: 2px;">
+                  ${subTitleHtml}
+                </div>
+              </div>
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <button type="button" id="tpProgExamModalMaxBtn" onclick="window.ProgressModule.toggleExamModalMaximize()" title="${isExamModalMaximized ? 'Restore size' : 'Expand full screen'}" style="background: none; border: 1.5px solid #CBD5E1; border-radius: 8px; width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; cursor: pointer; color: #475569; transition: all 0.15s ease;">${maxIconSvg}</button>
+              <button type="button" class="tp-modal-close" onclick="window.ProgressModule.closeExamModal()" title="Close (Esc)" style="background: none; border: none; font-size: 24px; font-weight: 700; cursor: pointer; color: #64748B; width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center;">&times;</button>
+            </div>
+          </div>
+
+          <!-- KPI Ribbon -->
+          <div style="padding: 14px 24px; background: var(--surface, #FFFFFF); border-bottom: 1px solid var(--border, #E2E8F0); display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; text-align: center;">
+            <div style="padding: 8px; border-radius: 10px; background: #F8FAFC; border: 1px solid #E2E8F0;">
+              <div style="font-size: 10.5px; font-weight: 700; color: #64748B; text-transform: uppercase;">Target Plan</div>
+              <div id="tpModalKpiG3Target" style="font-size: 18px; font-weight: 800; color: #0F172A; margin-top: 2px;">${targetDisplay}</div>
+            </div>
+            <div style="padding: 8px; border-radius: 10px; background: #F0FDF4; border: 1px solid #BBF7D0;">
+              <div style="font-size: 10.5px; font-weight: 700; color: #16A34A; text-transform: uppercase;">Achieved</div>
+              <div id="tpModalKpiG3Ach" style="font-size: 18px; font-weight: 800; color: #16A34A; margin-top: 2px;">${achDisplay}</div>
+            </div>
+            <div style="padding: 8px; border-radius: 10px; background: #FFFBEB; border: 1px solid #FDE68A;">
+              <div style="font-size: 10.5px; font-weight: 700; color: #D97706; text-transform: uppercase;">Remaining Gap</div>
+              <div id="tpModalKpiG3Gap" style="font-size: 18px; font-weight: 800; color: #D97706; margin-top: 2px;">${gapDisplay}</div>
+            </div>
+            <div style="padding: 8px; border-radius: 10px; background: #EFF6FF; border: 1px solid #BFDBFE;">
+              <div style="font-size: 10.5px; font-weight: 700; color: #2563EB; text-transform: uppercase;">Completion %</div>
+              <div id="tpModalKpiG3Pct" style="font-size: 18px; font-weight: 800; color: #2563EB; margin-top: 2px;">${overallPct}%</div>
+            </div>
+          </div>
+
+          <!-- Filter Toolbar -->
+          <div style="padding: 12px 24px; background: var(--surface-subtle, #F8FAFC); border-bottom: 1px solid var(--border, #E2E8F0); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <span style="font-size: 12px; font-weight: 800; color: #475569; text-transform: uppercase; letter-spacing: 0.04em;">Districts (${offeringDistricts.length})</span>
+            </div>
+            <div style="position: relative; width: 220px;">
+              <input type="text" id="tpProgExamModalSearch" placeholder="Filter district, in-charge..." value="${esc(programState.modalSearchQuery || '')}" oninput="window.ProgressModule.setExamModalSearch(this.value)" style="width: 100%; height: 32px; padding-left: 28px; padding-right: 10px; border-radius: 16px; font-size: 12px; border: 1.5px solid #CBD5E1; box-sizing: border-box;" />
+              <span style="position: absolute; left: 9px; top: 50%; transform: translateY(-50%); font-size: 12px; opacity: 0.6; pointer-events: none;">🔍</span>
+            </div>
+          </div>
+
+          <!-- Table Body -->
+          <div class="tp-prog-exam-table-body" style="padding: 0; overflow-y: auto; overflow-x: hidden; flex: 1; min-height: 0; height: 100%;">
+            <table class="tp-prog-table tp-program-academic-table" style="width: 100%; border-collapse: collapse; table-layout: fixed;">
+              <colgroup>
+                <col style="width: 52%;">
+                <col style="width: 18%;">
+                <col style="width: 18%;">
+                <col style="width: 12%;">
+              </colgroup>
+              <thead>
+                <tr>
+                  <th style="text-align: left; padding: 10px 14px; box-sizing: border-box;">District & PO</th>
+                  <th style="text-align: center; padding: 10px 4px; box-sizing: border-box;">Target Plan</th>
+                  <th style="text-align: center; padding: 10px 4px; color: #16A34A; box-sizing: border-box;">Achieved</th>
+                  <th style="text-align: center; padding: 10px 8px; box-sizing: border-box;">Completion %</th>
+                </tr>
+              </thead>
+              <tbody id="tpProgExamModalTbody">
+                ${rowsHtml || '<tr><td colspan="4" style="text-align:center; padding:32px; color:#64748B;">No districts match the filter.</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Footer -->
+          <div style="padding: 14px 24px; border-top: 1px solid var(--border, #E2E8F0); background: var(--surface-subtle, #F8FAFC); display: flex; align-items: center; justify-content: flex-end; gap: 10px;">
+            <button type="button" class="tp-btn-secondary" onclick="window.ProgressModule.closeExamModal()" style="height: 36px; padding: 0 16px; border-radius: 18px; font-size: 12px; font-weight: 700; cursor: pointer; border: 1.5px solid #CBD5E1; background: var(--surface, #FFF);">Close</button>
+          </div>
+        </div>
+      `;
+    }
+
+    // --- CASE G1: ACADEMIC EXAMS DRILLDOWN (DEFAULT) ---
+    else {
+      const exam = G1_ACADEMIC_EXAMS.find(e => e.id === programState.modalExamId);
+      if (!exam) return;
+
+      const isMonthly = (programState.timeScope === 'monthly');
+      const targetMonth = programState.activeMonth || '202610';
+      const offeringDistricts = getG1OfferingDistricts(exam);
+
+      const filteredDistricts = offeringDistricts.filter(d => {
+        if (modalSt !== 'ALL' && d.state !== modalSt) return false;
+        if (modalQ && !d.district.toLowerCase().includes(modalQ) && !d.poName.toLowerCase().includes(modalQ) && !districtMatchesPerson(d.district, modalQ)) return false;
+        return true;
+      }).sort((a, b) => b.plan - a.plan);
+
+      let modalPlan = 0, modalAch = 0, modalC = 0, modalP = 0;
+      filteredDistricts.forEach(d => {
+        modalPlan += d.plan;
+        modalAch += d.ach;
+        modalC += d.c;
+        modalP += d.pend;
+      });
+      const modalPct = modalPlan > 0 ? Math.min(100, Math.round((modalC / modalPlan) * 100)) : 0;
+
+      const stateCounts = { ALL: offeringDistricts.length, MH: 0, CH: 0, MP: 0, BR: 0 };
+      offeringDistricts.forEach(d => { if (stateCounts[d.state] != null) stateCounts[d.state]++; });
+
+      const noDistMsg = isMonthly
+        ? `No districts offering ${exam.name} match the filter in ${formatMonthLabel(targetMonth)}.`
+        : 'No districts offering this exam match the filter.';
+
+      const subTitleHtml = filteredDistricts.length === 1
+        ? `District Breakdown · ${isMonthly ? formatMonthLabel(targetMonth) + ' · ' : ''}${modalPlan} Target${modalPlan === 1 ? '' : 's'} for ${filteredDistricts[0].district}`
+        : (filteredDistricts.length < offeringDistricts.length
+            ? `District Breakdown · ${isMonthly ? formatMonthLabel(targetMonth) + ' · ' : ''}${modalPlan} Targets Across ${filteredDistricts.length} Filtered Districts (of ${offeringDistricts.length})`
+            : `District Breakdown · ${isMonthly ? `${formatMonthLabel(targetMonth)} (${modalPlan} Scheduled Exam${modalPlan === 1 ? '' : 's'} Across ${offeringDistricts.length} Districts)` : `Full Year YTD (${modalPlan} Targets Across ${offeringDistricts.length} Scheduled Districts)`}`);
+
+      const rowsHtml = filteredDistricts.map(d => buildG1ModalRow(d)).join('');
+
+      modal.innerHTML = `
+        <div class="tp-prog-exam-modal-dialog ${isExamModalMaximized ? 'maximized' : ''}" role="dialog" aria-modal="true" style="margin: auto; width: 95%; max-width: 1080px; height: 95vh; max-height: 95vh; display: flex; flex-direction: column;">
+          <!-- Header -->
+          <div style="padding: 18px 24px; border-bottom: 1px solid var(--border, #E2E8F0); display: flex; align-items: center; justify-content: space-between; background: var(--surface-subtle, #F8FAFC);">
+            <div style="display: flex; align-items: center; gap: 12px;">
+              <span style="font-size: 26px;">${exam.icon || '📝'}</span>
+              <div>
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <h3 style="margin: 0; font-size: 17px; font-weight: 800; color: var(--text, #0F172A);">${exam.name}</h3>
+                  <span class="tp-badge" style="font-size: 11px; padding: 2px 8px; border-radius: 10px; font-weight: 700; background: #EFF6FF; color: #2563EB; border: 1px solid #BFDBFE;">Code: ${exam.code}</span>
+                  <span class="tp-badge" style="font-size: 11px; padding: 2px 8px; border-radius: 10px; font-weight: 700; background: ${isMonthly ? '#FEF3C7' : '#F1F5F9'}; color: ${isMonthly ? '#B45309' : '#475569'}; border: 1px solid ${isMonthly ? '#FDE68A' : '#CBD5E1'};">Scope: ${isMonthly ? formatMonthLabel(targetMonth) : 'Full Year (YTD)'}</span>
+                </div>
+                <div id="tpModalSubtitle" style="font-size: 12px; color: var(--text-muted, #64748B); font-weight: 600; margin-top: 2px;">
+                  ${subTitleHtml}
+                </div>
+              </div>
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <button type="button" id="tpProgExamModalMaxBtn" onclick="window.ProgressModule.toggleExamModalMaximize()" title="${isExamModalMaximized ? 'Restore size' : 'Expand full screen'}" style="background: none; border: 1.5px solid #CBD5E1; border-radius: 8px; width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; cursor: pointer; color: #475569; transition: all 0.15s ease;">${maxIconSvg}</button>
+              <button type="button" class="tp-modal-close" onclick="window.ProgressModule.closeExamModal()" title="Close (Esc)" style="background: none; border: none; font-size: 24px; font-weight: 700; cursor: pointer; color: #64748B; width: 32px; height: 32px; display: inline-flex; align-items: center; justify-content: center;">&times;</button>
+            </div>
+          </div>
+
+          <!-- KPI Ribbon -->
+          <div style="padding: 14px 24px; background: var(--surface, #FFFFFF); border-bottom: 1px solid var(--border, #E2E8F0); display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; text-align: center;">
+            <div style="padding: 8px; border-radius: 10px; background: #F8FAFC; border: 1px solid #E2E8F0;">
+              <div style="font-size: 10.5px; font-weight: 700; color: #64748B; text-transform: uppercase;">Total Plan</div>
+              <div id="tpModalKpiPlan" style="font-size: 18px; font-weight: 800; color: #0F172A; margin-top: 2px;">${modalPlan}</div>
+            </div>
+            <div style="padding: 8px; border-radius: 10px; background: #F0FDF4; border: 1px solid #BBF7D0;">
+              <div style="font-size: 10.5px; font-weight: 700; color: #16A34A; text-transform: uppercase;">Achieved (C+P)</div>
+              <div id="tpModalKpiAch" style="font-size: 18px; font-weight: 800; color: #16A34A; margin-top: 2px;">${modalAch}</div>
+            </div>
+            <div style="padding: 8px; border-radius: 10px; background: #F0FDF4; border: 1px solid #BBF7D0;">
+              <div style="font-size: 10.5px; font-weight: 700; color: #16A34A; text-transform: uppercase;">Completed (C)</div>
+              <div id="tpModalKpiC" style="font-size: 18px; font-weight: 800; color: #16A34A; margin-top: 2px;">${modalC}</div>
+            </div>
+            <div style="padding: 8px; border-radius: 10px; background: #FFFBEB; border: 1px solid #FDE68A;">
+              <div style="font-size: 10.5px; font-weight: 700; color: #D97706; text-transform: uppercase;">Pending (P)</div>
+              <div id="tpModalKpiP" style="font-size: 18px; font-weight: 800; color: #D97706; margin-top: 2px;">${modalP}</div>
+            </div>
+            <div style="padding: 8px; border-radius: 10px; background: #EFF6FF; border: 1px solid #BFDBFE;">
+              <div style="font-size: 10.5px; font-weight: 700; color: #2563EB; text-transform: uppercase;">Completion %</div>
+              <div id="tpModalKpiPct" style="font-size: 18px; font-weight: 800; color: #2563EB; margin-top: 2px;">${modalPct}%</div>
+            </div>
+          </div>
+
+          <!-- Filter Toolbar -->
+          <div style="padding: 12px 24px; background: var(--surface-subtle, #F8FAFC); border-bottom: 1px solid var(--border, #E2E8F0); display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <span style="font-size: 12px; font-weight: 800; color: #475569; text-transform: uppercase; letter-spacing: 0.04em;">Districts (${offeringDistricts.length})</span>
+            </div>
+            <div style="position: relative; width: 220px;">
+              <input type="text" id="tpProgExamModalSearch" placeholder="Filter district, in-charge..." value="${esc(programState.modalSearchQuery || '')}" oninput="window.ProgressModule.setExamModalSearch(this.value)" style="width: 100%; height: 32px; padding-left: 28px; padding-right: 10px; border-radius: 16px; font-size: 12px; border: 1.5px solid #CBD5E1; box-sizing: border-box;" />
+              <span style="position: absolute; left: 9px; top: 50%; transform: translateY(-50%); font-size: 12px; opacity: 0.6; pointer-events: none;">🔍</span>
+            </div>
+          </div>
+
+          <!-- Table Body -->
+          <div class="tp-prog-exam-table-body" style="padding: 0; overflow-y: auto; overflow-x: hidden; flex: 1; min-height: 0; height: 100%;">
+            <table class="tp-prog-table tp-program-academic-table" style="width: 100%; border-collapse: collapse; table-layout: fixed;">
+              <thead>
+                <tr>
+                  <th style="width: 44%; text-align: left; padding: 10px 14px; box-sizing: border-box;">District & PO</th>
+                  <th style="width: 14%; text-align: center; padding: 10px 4px; box-sizing: border-box;">Plan</th>
+                  <th style="width: 14%; text-align: center; padding: 10px 4px; color: #16A34A; box-sizing: border-box;">C</th>
+                  <th style="width: 14%; text-align: center; padding: 10px 4px; color: #D97706; box-sizing: border-box;">P</th>
+                  <th style="width: 14%; text-align: left; padding: 10px 14px; box-sizing: border-box;">Test Cycle / Dates</th>
+                </tr>
+              </thead>
+              <tbody id="tpProgExamModalTbody">
+                ${rowsHtml || `<tr><td colspan="5" style="text-align:center; padding:32px; color:#64748B;">${noDistMsg}</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Footer -->
+          <div style="padding: 14px 24px; border-top: 1px solid var(--border, #E2E8F0); background: var(--surface-subtle, #F8FAFC); display: flex; align-items: center; justify-content: flex-end; gap: 10px;">
+            <button type="button" class="tp-btn-secondary" onclick="window.ProgressModule.closeExamModal()" style="height: 36px; padding: 0 16px; border-radius: 18px; font-size: 12px; font-weight: 700; cursor: pointer; border: 1.5px solid #CBD5E1; background: var(--surface, #FFF);">Close</button>
+          </div>
+        </div>
+      `;
+    }
+
+    modal.style.display = 'flex';
+    void modal.offsetWidth; // Force layout flush for smooth CSS transition
+    modal.classList.add('open');
+    if (isExamModalMaximized) modal.classList.add('maximized');
+    if (window.TeamPerformance && typeof window.TeamPerformance.lockScroll === 'function') {
+      window.TeamPerformance.lockScroll();
+    } else {
+      document.body.classList.add('tp-modal-open');
+    }
+    document.body.classList.add('tp-modal-open');
+
+    const dialog = modal.querySelector('.tp-modal-dialog') || modal.firstElementChild;
+    if (dialog && !dialog.__wheelAttached) {
+      dialog.__wheelAttached = true;
+      if (typeof dialog.addEventListener === 'function') {
+        dialog.addEventListener('wheel', function(e) {
+          e.stopPropagation();
+        }, { passive: true });
+      }
+    }
+
+    const escHandler = function(e) {
+      if (e.key === 'Escape') {
+        closeExamModal();
+        if (typeof window.removeEventListener === 'function') {
+          window.removeEventListener('keydown', escHandler);
+        }
+      }
+    };
+    if (typeof window.addEventListener === 'function') {
+      window.addEventListener('keydown', escHandler);
+    }
+  }
+
+  const SUPABASE_REST_URL = 'https://xljnhbexevetzgaaehqc.supabase.co/rest/v1';
+  const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inhsam5oYmV4ZXZldHpnYWFlaHFjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTA5OTIzOTQsImV4cCI6MjEwNjU2ODM5NH0.Bk_TR38XLgk2s22UaUJv3VB6liCmOy-1o2Cn5UfpLXw';
+
+  
+  function normalizeProgId(p) {
+    if (!p) return null;
+    const s = p.toLowerCase().trim();
+    if (s.includes('fln ++') || s.includes('fln++')) return 'fln-6-8';
+    if (s.includes('fln')) return 'fln-1-5';
+    if (s.includes('nmmse') || s.includes('scholarship')) return 'nmmse';
+    if (s.includes('jnv')) return 'jnv';
+    if (s.includes('se 4') || s.includes('se 04') || s.includes('sc (class 4)') || s.includes('se (class 4)') || s.includes('se 4th') || s.includes('se ( class -4)')) return 'se-04';
+    if (s.includes('se 7') || s.includes('se 07') || s.includes('sc (class 7)') || s.includes('se (class 7)') || s.includes('se 7th') || s.includes('se ( class - 7)')) return 'se-07';
+    if (s.includes('polestar') || s.includes('jee / neet') || s.includes('jee/neet') || s.includes('jee-neet') || s.includes('jee')) {
+      if (s.includes('omr')) return 'jee-omr';
+      return 'polestar';
+    }
+    if (s.includes('omr')) return 'jee-omr';
+    if (s.includes('class 10')) return 'class-10';
+    if (s.includes('class 12')) return 'class-12';
+    if (s.includes('class 9') || s.includes('class 9th') || s.includes('utkristh 9') || s.includes('utk-9')) return 'utk-9';
+    if (s.includes('class 11') || s.includes('utkristh 11') || s.includes('utk-11')) return 'utk-11';
+    if (s.includes('class 5') || s.includes('class 5th') || s.includes('class 05') || s.includes('utkristh 5') || s.includes('utk-5')) return 'utk-5';
+    if (s.includes('class 8') || s.includes('class 8th') || s.includes('class 08') || s.includes('utkristh 8') || s.includes('utk-8')) return 'utk-8';
+    if (s.includes('balwadi')) return 'balwadi';
+    if (s.includes('isro') || s.includes('nasa')) return 'isro-nasa';
+    if (s.includes('pradhnya') || s.includes('pradnya')) return 'pradhnya';
+    if (s.includes('ajitdada')) return 'ajitdada';
+    if (s.includes('common test') || s.includes('common exam')) return 'common-test';
+    return null;
+  }
+
+  let liveFetchPromise = null;
+
+  async function fetchLiveProgramData() {
+    if (liveFetchPromise) return liveFetchPromise;
+    programState.loadingSupabase = true;
+    renderProgramProgress();
+
+    liveFetchPromise = (async () => {
+      try {
+      const headers = {
+        'apikey': SUPABASE_ANON_KEY,
+        'Authorization': 'Bearer ' + SUPABASE_ANON_KEY
+      };
+
+      const vinBase = SUPABASE_REST_URL + '/vinoba_v?week=eq.0&select=year,month,week,block_key,block_name,district_name,state_name,storytelling,poetry_recitation,creative_writing,spoken_english,spelling_bee,morning_assembly,unique_teachers_posting,unique_schools_posting,post_per_month_per_teacher,star_teachers,coupons_outstanding,coupons_given,streaks,total_streaks,streak_storytelling,streak_poetry_recitation,streak_creative_writing,streak_spoken_english,improved_streak_storytelling,improved_streak_poetry_recitation,improved_streak_creative_writing,improved_streak_spoken_english,improved_streak_spelling_bee,total_improved_streaks&limit=1000';
+      const [resAcad1, resAcad2, resG, resRev, resVin1, resVin2, resVin3, resAssign, resBlocks, resDists, resStates] = await Promise.all([
+        fetch(SUPABASE_REST_URL + '/academic_targets?select=id,po_id,po_name,district,program_name,test_cycle,plan_month&offset=0&limit=1000', { headers }).catch(() => null),
+        fetch(SUPABASE_REST_URL + '/academic_targets?select=id,po_id,po_name,district,program_name,test_cycle,plan_month&offset=1000&limit=1000', { headers }).catch(() => null),
+        fetch(SUPABASE_REST_URL + '/g1_g2_g3_target_sheet?select=*&limit=1000', { headers }).catch(() => null),
+        fetch(SUPABASE_REST_URL + '/review_responses?field=eq.M_G1_DONE&select=emp_id,period_code,value&limit=1000', { headers }).catch(() => null),
+        fetch(vinBase + '&offset=0', { headers }).catch(() => null),
+        fetch(vinBase + '&offset=1000', { headers }).catch(() => null),
+        fetch(vinBase + '&offset=2000', { headers }).catch(() => null),
+        fetch(SUPABASE_REST_URL + '/assignments?status=eq.active&select=*&limit=1000', { headers }).catch(() => null),
+        fetch(SUPABASE_REST_URL + '/blocks?select=id,name,district_id&limit=1000', { headers }).catch(() => null),
+        fetch(SUPABASE_REST_URL + '/districts?select=id,name,state_id&limit=1000', { headers }).catch(() => null),
+        fetch(SUPABASE_REST_URL + '/states?select=id,name&limit=100', { headers }).catch(() => null)
+      ]);
+
+      const p1 = (resAcad1 && resAcad1.ok) ? await resAcad1.json() : [];
+      const p2 = (resAcad2 && resAcad2.ok) ? await resAcad2.json() : [];
+      const allAcad = [...p1, ...p2];
+      const gRows = (resG && resG.ok) ? await resG.json() : [];
+      const revRows = (resRev && resRev.ok) ? await resRev.json() : [];
+      const v1 = (resVin1 && resVin1.ok) ? await resVin1.json() : [];
+      const v2 = (resVin2 && resVin2.ok) ? await resVin2.json() : [];
+      const v3 = (resVin3 && resVin3.ok) ? await resVin3.json() : [];
+      const vinRows = [...v1, ...v2, ...v3];
+
+      if (allAcad && allAcad.length > 0) {
+        programState.liveAcademicTargetsRaw = allAcad;
+        programState.liveTargetsRaw = allAcad;
+      }
+      if (gRows && gRows.length > 0) {
+        programState.liveG1G2G3Targets = gRows;
+      }
+      if (revRows && revRows.length > 0) {
+        programState.liveReviews = revRows;
+      }
+      if (vinRows && vinRows.length > 0) {
+        programState.liveVinoba = vinRows;
+      }
+      const assignRows = (resAssign && resAssign.ok) ? await resAssign.json() : [];
+      if (assignRows && assignRows.length > 0) {
+        cachedAssignments = assignRows;
+        assignmentMaps = null;
+      }
+      const blockRows = (resBlocks && resBlocks.ok) ? await resBlocks.json() : [];
+      const distRows = (resDists && resDists.ok) ? await resDists.json() : [];
+      const stateRows = (resStates && resStates.ok) ? await resStates.json() : [];
+      if (blockRows.length > 0 && distRows.length > 0) {
+        const stateCodeById = {};
+        stateRows.forEach(s => {
+          stateCodeById[s.id] = STATE_NAME_TO_CODE[s.name] || '';
+        });
+        const distById = {};
+        distRows.forEach(d => {
+          const dName = (d.name || '').trim();
+          distById[d.id] = {
+            name: dName,
+            state: stateCodeById[d.state_id] || getDistState(dName)
+          };
+        });
+        programState.liveBlocks = blockRows.map(b => {
+          const label = String(b.name || '').trim();
+          const dInfo = distById[b.district_id] || { name: '', state: '' };
+          return {
+            key: normBlockKey(label),
+            label,
+            district: dInfo.name,
+            state: dInfo.state
+          };
+        }).filter(b => b.key);
+      }
+      programState.liveSupabaseConnected = true;
+      if (typeof showToast === 'function') {
+        showToast('Live Supabase connected successfully');
+      }
+      } catch (err) {
+        console.warn('Live Supabase program data fetch failed:', err);
+      } finally {
+        programState.loadingSupabase = false;
+        liveFetchPromise = null;
+        renderProgramProgress();
+      }
+    })();
+    return liveFetchPromise;
+  }
+
+  async function fetchLiveAcademicFromSupabase() {
+    return fetchLiveProgramData();
+  }
+
+  async function _old_fetchLiveAcademicFromSupabase() {
+    if (programState.loadingSupabase) return;
+    programState.loadingSupabase = true;
+    renderProgramProgress();
+
+    try {
+      const headers = {
+        'apikey': SUPABASE_ANON_KEY,
+        'Authorization': `Bearer ${SUPABASE_ANON_KEY}`
+      };
+
+      // Query live academic targets (all 1412 rows via 2 paginated requests) and review responses
+      const [res1, res2, revRes] = await Promise.all([
+        fetch(`${SUPABASE_REST_URL}/academic_targets?select=id,po_id,po_name,district,program_name,test_cycle,plan_month&offset=0&limit=1000`, { headers }),
+        fetch(`${SUPABASE_REST_URL}/academic_targets?select=id,po_id,po_name,district,program_name,test_cycle,plan_month&offset=1000&limit=1000`, { headers }),
+        fetch(`${SUPABASE_REST_URL}/review_responses?field=eq.M_G1_DONE&select=emp_id,period_code,value&limit=1000`, { headers })
+      ]);
+
+      const p1 = res1.ok ? await res1.json() : [];
+      const p2 = res2.ok ? await res2.json() : [];
+      const reviews = revRes.ok ? await revRes.json() : [];
+      const allTargets = [...p1, ...p2];
+
+      if (allTargets && allTargets.length > 0) {
+        const liveMap = {};
+        allTargets.forEach(t => {
+          const progId = normalizeProgId(t.program_name);
+          if (!progId) return;
+          if (!liveMap[progId]) {
+            liveMap[progId] = { total: 0, byState: { MH: 0, CH: 0, MP: 0, BR: 0 }, byDist: {} };
+          }
+          liveMap[progId].total++;
+          const st = getDistState(t.district);
+          liveMap[progId].byState[st] = (liveMap[progId].byState[st] || 0) + 1;
+          const dist = (t.district || '').trim();
+          if (dist) {
+            liveMap[progId].byDist[dist] = (liveMap[progId].byDist[dist] || 0) + 1;
+          }
+        });
+
+        programState.liveAcademicTargets = liveMap;
+        programState.liveTargetsRaw = allTargets;
+        programState.liveReviews = reviews;
+        programState.liveSupabaseConnected = true;
+        programState.liveRowCount = allTargets.length;
+        if (typeof showToast === 'function') {
+          showToast(`⚡ Live Supabase: Connected ${allTargets.length} academic targets!`);
+        }
+      }
+    } catch (err) {
+      console.warn('Live Supabase academic targets fetch failed, keeping baseline:', err);
+    } finally {
+      programState.loadingSupabase = false;
+      renderProgramProgress();
+    }
+  }
+
+  // Legacy exportProgramCSV removed (shadowed active exportProgramCSV above)
+
+  // Self-healing scroll safety net:
+  // If document.body has 'tp-modal-open' but no .tp-modal-overlay.open exists in DOM,
+  // automatically unlock background scroll on user interaction.
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    ['click', 'keydown', 'wheel'].forEach(evt => {
+      window.addEventListener(evt, function() {
+        if (typeof document !== 'undefined' && document.body && document.body.classList.contains('tp-modal-open')) {
+          const hasOpenModal = document.querySelector('.tp-modal-overlay.open');
+          if (!hasOpenModal) {
+            document.body.classList.remove('tp-modal-open');
+            if (window.TeamPerformance && typeof window.TeamPerformance.unlockScroll === 'function') {
+              window.TeamPerformance.unlockScroll();
+            }
+          }
+        }
+      }, { passive: true });
+    });
+  }
+
   // Export module to global scope
   window.ProgressModule = {
     init,
@@ -2950,7 +6522,40 @@
     openModal,
     closeModal,
     refreshFromSupabase,
-    toggleAllDetails
+    toggleAllDetails,
+    setProgramSubCategory,
+    setProgramAY,
+    setProgramQTR,
+    setProgramMonth,
+    setProgramState,
+    setProgramDistrict,
+    setProgramBlock,
+    setProgramUnit,
+    setProgramMember,
+    fetchLiveProgramData,
+    setProgramState,
+    setProgramDistrict,
+    setProgramSearch,
+    exportProgramCSV,
+    renderProgramProgress,
+    fetchLiveAcademicFromSupabase,
+    // 5 Advanced Features Exports
+    setProgramViewType,
+    setProgramTimeScope,
+    setProgramMonth,
+    setProgramKpiFilter,
+    drilldownToDistrict,
+    openExamModal,
+    openG1Modal,
+    openG2Modal,
+    openG3Modal,
+    updateExamModalRowsOnly,
+    closeExamModal,
+    toggleExamModalMaximize,
+    setExamModalStateFilter,
+    setExamModalSearch,
+    toggleDistrictBlocks,
+    toggleInChargeExpand
   };
 
 })();
