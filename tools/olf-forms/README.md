@@ -41,3 +41,20 @@ On a one-entry-per-employee form, a question can show what was recorded for that
 - The same people who can open the form: admins, plus the people the published form was sent to.
 - Only the linked columns are returned, one employee at a time.
 - Each lookup is written to the Activity Log as `previous_view`.
+
+## Filling questions from a sheet (Employee Details tab)
+A question can fill itself from a tab named exactly **Employee Details** in OLF Forms Data. Joining date and Tenure band on the QDD forms are filled this way. The value comes back in the same `getPrevious` request as last quarter's answers, so it adds no extra call.
+
+**Data.** One row per employee, with any columns. A sheet imported straight from the HR master works as it is.
+- Rows are matched by the **email** column (any heading with "mail" in it), or failing that by the column whose values look like `OLF-25-119`.
+- Dates come back as `yyyy-mm-dd`.
+- Only the columns a form actually uses are sent to the browser, so columns like mobile numbers never leave the sheet unless a question uses them.
+
+**Loading it.**
+1. Open OLF Forms Data, then **File > Import > Upload** the Excel file, and choose **Insert new sheet(s)**.
+2. Check that the new tab is named `Employee Details`.
+3. In the script editor, run `diagDetails()`. The log shows the row count and Aapparao's row.
+
+To replace the data later, import again into that tab with **Replace current sheet**.
+
+**Using it.** In the form builder, open a question and set **Fill in automatically** to a column marked *(Employee Details sheet)*. A Tenure band question set to *Tenure band* works from the date question whose text or source mentions "joining".

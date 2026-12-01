@@ -83,6 +83,8 @@ var frmState = {
   adminSearch: '',
   prevFields: [],      // Previous Answers columns a question can link to (admins)
   prevRows: 0,
+  detailFields: [],    // Employee Details columns a question can fill from (admins)
+  detailRows: 0,
   prev: {},            // 'formId|email' -> { state, data } for last-quarter answers
   empFull: null        // Promise of { email -> full Employees record }, loaded on demand
 };
@@ -236,7 +238,9 @@ function frmWriteCache() {
       forms: frmState.forms,
       mine: frmState.mine,
       prevFields: frmState.prevFields,
-      prevRows: frmState.prevRows
+      prevRows: frmState.prevRows,
+      detailFields: frmState.detailFields,
+      detailRows: frmState.detailRows
     }));
   } catch (e) {}
 }
@@ -431,6 +435,8 @@ function frmInit(force) {
       frmState.mine = cached.mine || [];
       frmState.prevFields = cached.prevFields || [];
       frmState.prevRows = cached.prevRows || 0;
+      frmState.detailFields = cached.detailFields || [];
+      frmState.detailRows = cached.detailRows || 0;
       frmRender();
     } else {
       root.innerHTML = '<div class="frm-blank">Loading your forms\u2026</div>';
@@ -465,6 +471,8 @@ function frmBootstrap(showBusy) {
     frmState.mine = d.myResponses || [];
     frmState.prevFields = d.prevFields || [];
     frmState.prevRows = d.prevRows || 0;
+    frmState.detailFields = d.detailFields || [];
+    frmState.detailRows = d.detailRows || 0;
     frmWriteCache();
     frmSetStatus('');
     frmRender();
@@ -956,7 +964,7 @@ function frmRenderFill() {
   document.getElementById('frmRoot').innerHTML = html;
 
   if (editing) frmFillAnswers(f, editing.answers || {});
-  if (withPrev) frmLoadPrev(frmPrevKey());
+  if (frmSheetOn(f)) frmLoadPrev(frmPrevKey());
   frmAutoApply();
 }
 
@@ -1067,7 +1075,7 @@ function frmKeyField(f, editing) {
 function frmKeyChanged() {
   var el = document.getElementById('frmEntryKey');
   frmState.entryKey = el ? el.value : '';
-  if (frmState.openForm && frmPrevOn(frmState.openForm)) frmLoadPrev(frmPrevKey());
+  if (frmState.openForm && frmSheetOn(frmState.openForm)) frmLoadPrev(frmPrevKey());
   frmAutoApply();
 }
 
@@ -1508,7 +1516,6 @@ var FRM_AUTOFILL = [
   { v: 'employee:Designation',       t: 'Designation (Employees page)' },
   { v: 'employee:Reporting manager', t: 'Reporting manager (Employees page)' },
   { v: 'employee:Location',          t: 'Location (Employees page)' },
-  { v: 'employee:Joining date',      t: 'Joining date (Employees page)' },
   { v: 'tenure',                     t: 'Tenure band, from the joining date question' }
 ];
 
@@ -1516,13 +1523,15 @@ function frmAutoName(v) {
   for (var i = 0; i < FRM_AUTOFILL.length; i++) {
     if (FRM_AUTOFILL[i].v === v) return FRM_AUTOFILL[i].t;
   }
+  if (/^details:/.test(v)) return v.slice(8) + ' (Employee Details sheet)';
   return /^employee:/.test(v) ? v.slice(9) + ' (Employees page)' : v;
 }
 
 function frmAutoChip(q) {
   if (!q.autofill) return '';
   var t = q.autofill === 'today' ? 'Today' :
-          q.autofill === 'tenure' ? 'From joining date' : 'From Employees';
+          q.autofill === 'tenure' ? 'From joining date' :
+          /^details:/.test(q.autofill) ? 'From Employee Details' : 'From Employees';
   return '<span class="frm-autochip" title="Filled in for you. You can change it.">' +
     frmEsc(t) + '</span>';
 }
@@ -1655,6 +1664,7 @@ function frmAutoApply() {
     if (q.autofill === 'today' && q.type === 'date') frmAutoSet(q, frmToday());
   });
   frmAutoWire();
+  frmAutoDetails();
 
   var emp = qs.filter(function (q) { return /^employee:/.test(q.autofill); });
   if (!emp.length || f.multiMode !== 'employee') { frmAutoTenure(); return; }
@@ -1676,6 +1686,27 @@ function frmAutoApply() {
   });
 }
 
+/**
+ * Fills the questions set to an Employee Details column, from the same
+ * getPrevious reply that carries last quarter's answers. Until that reply
+ * lands for the employee now picked, they are cleared, so a value from the
+ * previously picked employee never lingers.
+ */
+function frmAutoDetails() {
+  var f = frmState.openForm;
+  if (!f || frmState.view !== 'fill' || frmEditingEntry()) return;
+  var qs = f.questions.filter(function (q) { return /^details:/.test(q.autofill || ''); });
+  if (!qs.length) return;
+  var key = String(frmState.entryKey || '').trim().toLowerCase();
+  var entry = key ? frmState.prev[f.formId + '|' + key] : null;
+  var det = (entry && entry.data && entry.data.details) || {};
+  qs.forEach(function (q) {
+    var v = String(det[q.id] == null ? '' : det[q.id]);
+    frmAutoSet(q, q.type === 'date' ? frmIsoDate(v) : v);
+  });
+  frmAutoTenure();
+}
+
 /** Re-works the tenure band whenever a date on the form changes. Wired once. */
 function frmAutoWire() {
   if (frmAutoWire.done) return;
@@ -1691,11 +1722,14 @@ function frmAutoWire() {
 /** Builder: what this question fills in by itself. */
 function frmAutoField(q) {
   var opts = FRM_AUTOFILL.slice();
+  (frmState.detailFields || []).forEach(function (name) {
+    opts.push({ v: 'details:' + name, t: name + ' (Employee Details sheet)' });
+  });
   var known = opts.some(function (o) { return o.v === (q.autofill || ''); });
   if (!known) opts.push({ v: q.autofill, t: frmAutoName(q.autofill) });
   var d = frmState.draft || {};
   var note = '';
-  if (/^employee:/.test(q.autofill || '') &&
+  if (/^(employee|details):/.test(q.autofill || '') &&
       !(d.allowMultiple && d.multiMode === 'employee')) {
     note = '<p class="frm-field__note frm-warnnote">Employees details are filled ' +
       'only when the form takes one entry per employee.</p>';
@@ -1725,6 +1759,17 @@ function frmPrevOn(f) {
   return (f.questions || []).some(function (q) { return !!q.prev; });
 }
 
+/**
+ * True when picking an employee should fetch from the Drive sheets: last
+ * quarter's answers, Employee Details values, or both, in one request.
+ */
+function frmSheetOn(f) {
+  if (!f || !f.allowMultiple || f.multiMode !== 'employee') return false;
+  return (f.questions || []).some(function (q) {
+    return !!q.prev || /^details:/.test(q.autofill || '');
+  });
+}
+
 /** The employee the open entry is for: the one being edited, or the one picked. */
 function frmPrevKey() {
   var editing = frmEditingEntry();
@@ -1740,21 +1785,31 @@ function frmPrevIcon() {
 /** Fetches one employee's previous answers once per opened form. */
 function frmLoadPrev(key) {
   var f = frmState.openForm;
-  if (!f || !frmPrevOn(f)) return;
+  if (!f || !frmSheetOn(f)) return;
   if (!key) { frmPaintPrev(); return; }
   var ck = f.formId + '|' + key;
   var have = frmState.prev[ck];
-  if (have && have.state !== 'error') { frmPaintPrev(); return; }
+  if (have && have.state !== 'error') { frmPaintPrev(); frmAutoDetails(); return; }
 
   frmState.prev[ck] = { state: 'loading' };
   frmPaintPrev();
-  // A read, so one quiet retry on a dropped request is safe.
-  frmApi('getPrevious', { formId: f.formId, entryKey: key }, 1).then(function (d) {
+  // The Employee ID lets an Employee Details row without an email still
+  // match. It comes from the Employees list the page already holds.
+  frmEmpFull().then(function (map) {
+    var rec = map[key];
+    // A read, so one quiet retry on a dropped request is safe.
+    return frmApi('getPrevious', {
+      formId: f.formId, entryKey: key, employeeId: rec && rec.id ? String(rec.id) : ''
+    }, 1);
+  }).then(function (d) {
     frmState.prev[ck] = { state: d.found ? 'ok' : 'none', data: d };
   }).catch(function (err) {
     frmState.prev[ck] = { state: 'error', error: err.message };
   }).then(function () {
-    if (frmState.openForm && frmState.openForm.formId === f.formId) frmPaintPrev();
+    if (frmState.openForm && frmState.openForm.formId === f.formId) {
+      frmPaintPrev();
+      frmAutoDetails();
+    }
   });
 }
 

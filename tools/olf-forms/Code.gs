@@ -59,7 +59,10 @@ var SHEETS = {
   LOG: 'Activity Log',
   // Filled by hand (File > Import) once a review round closes. Not created
   // or repaired by sheetFor(): its answer columns are whatever was imported.
-  PREV: 'Previous Answers'
+  PREV: 'Previous Answers',
+  // Filled by hand too: one row per employee, any columns. Forms fill
+  // questions from it (q.autofill = 'details:<column heading>').
+  DETAILS: 'Employee Details'
 };
 
 /**
@@ -74,6 +77,16 @@ var SHEETS = {
  */
 var PREV_META = ['email', 'name', 'employeeId', 'designation', 'round',
                  'reviewer', 'reviewDate'];
+
+/**
+ * Employee Details: one row per employee with any columns, e.g. a sheet
+ * imported straight from the HR master. A row is matched to the employee
+ * picked on a form by its email column (any heading with "mail" in it), or
+ * failing that by the column whose values look like OLF-25-119. A question
+ * set to fill from a column gets that employee's value, read in the same
+ * getPrevious request as last quarter's answers, so it costs no extra call.
+ * Only the columns a form actually uses are ever sent to the browser.
+ */
 
 /**
  * The authoritative list of Forms admins. This is the ONLY server-side truth
@@ -263,6 +276,16 @@ function hBootstrap(actor, req) {
       console.error('bootstrap: Previous Answers unreadable - ' + pErr);
       out.prevFields = [];
       out.prevRows = 0;
+    }
+    // ...and these as "fill in automatically" sources.
+    try {
+      var ds = detailsSummary();
+      out.detailFields = ds.fields;
+      out.detailRows = ds.rows;
+    } catch (dErr) {
+      console.error('bootstrap: Employee Details unreadable - ' + dErr);
+      out.detailFields = [];
+      out.detailRows = 0;
     }
   }
   return out;
@@ -594,9 +617,10 @@ function hGetMyResponses(actor, req) {
 
 /**
  * Last round's answers for one employee, for the questions on this form that
- * link to a Previous Answers column. Same access as opening the form: an
- * admin, or someone the published form was sent to. Only the linked columns
- * are returned, never the whole row.
+ * link to a Previous Answers column, plus that employee's Employee Details
+ * values for the questions set to fill from that tab. One request for both.
+ * Same access as opening the form: an admin, or someone the published form
+ * was sent to. Only the linked columns are returned, never the whole row.
  */
 function hGetPrevious(actor, req) {
   var formId = String(req.formId || '');
@@ -618,35 +642,58 @@ function hGetPrevious(actor, req) {
   }
 
   var linked = form.questions.filter(function (q) { return !!q.prev; });
-  if (!linked.length) {
-    return { ok: true, entryKey: key, linked: false, found: false, answers: {} };
-  }
+  var wanted = form.questions.filter(function (q) {
+    return /^details:/.test(q.autofill || '');
+  });
+  var out = { ok: true, entryKey: key, linked: linked.length > 0, found: false,
+              answers: {}, detailsFound: false, details: {} };
+  if (!linked.length && !wanted.length) return out;
   if (!key || key.indexOf('@') === -1) throw new Error('Choose an employee first.');
 
-  var prev = readPrevious();
-  var rec = prev.byEmail[key];
-  if (!rec) {
-    console.log('getPrevious: no previous row for ' + key + ' on ' + formId);
-    return { ok: true, entryKey: key, linked: true, found: false, answers: {} };
+  if (linked.length) {
+    var prev = readPrevious();
+    var rec = prev.byEmail[key];
+    if (rec) {
+      linked.forEach(function (q) {
+        var field = matchPrevField(prev.fields, q.prev);
+        out.answers[q.id] = field ? (rec.answers[field] || '') : '';
+      });
+      out.found = true;
+      out.name = rec.name;
+      out.round = rec.round;
+      out.reviewer = rec.reviewer;
+      out.reviewDate = rec.reviewDate;
+    } else {
+      console.log('getPrevious: no previous row for ' + key + ' on ' + formId);
+    }
   }
 
-  var answers = {};
-  linked.forEach(function (q) {
-    var field = matchPrevField(prev.fields, q.prev);
-    answers[q.id] = field ? (rec.answers[field] || '') : '';
-  });
+  if (wanted.length) {
+    var det = readDetails();
+    var empId = String(req.employeeId || '').replace(/\s+/g, '').toUpperCase();
+    var drow = det.byEmail[key] || (empId ? det.byId[empId] : null);
+    if (drow) {
+      wanted.forEach(function (q) {
+        var field = matchPrevField(det.fields, q.autofill.slice(8));
+        out.details[q.id] = field ? (drow[field] || '') : '';
+      });
+      out.detailsFound = true;
+    } else {
+      console.log('getPrevious: no Employee Details row for ' + key +
+                  (empId ? ' / ' + empId : '') + ' on ' + formId);
+    }
+  }
 
-  logActivity(actor, 'previous_view', 'employee', key, {
-    formId: formId, round: rec.round, name: rec.name,
-    questions: linked.length
-  });
-  console.log('getPrevious ok: ' + key + ' on ' + formId + ' by ' + actor.email);
-  return {
-    ok: true, entryKey: key, linked: true, found: true,
-    name: rec.name, round: rec.round,
-    reviewer: rec.reviewer, reviewDate: rec.reviewDate,
-    answers: answers
-  };
+  if (out.found || out.detailsFound) {
+    logActivity(actor, 'previous_view', 'employee', key, {
+      formId: formId, round: out.round || '', name: out.name || '',
+      questions: out.found ? linked.length : 0,
+      details: out.detailsFound ? wanted.length : 0
+    });
+  }
+  console.log('getPrevious ok: ' + key + ' on ' + formId + ' by ' + actor.email +
+              ' previous=' + out.found + ' details=' + out.detailsFound);
+  return out;
 }
 
 function hSaveForm(actor, req) {
@@ -1392,6 +1439,7 @@ function normAutofill(v) {
   var t = String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
   if (t === 'today' || t === 'tenure') return t;
   if (/^employee:[^:]{1,60}$/.test(t)) return t;
+  if (/^details:.{1,80}$/.test(t)) return t;
   return '';
 }
 
@@ -1961,6 +2009,117 @@ function readPrevious() {
   }
   _prevMemo = out;
   return out;
+}
+
+/* ------------------------------------------------------ employee details */
+
+var _detMemo = null;   // per-execution memo
+
+/** A cell as the form wants it: dates as yyyy-mm-dd, the rest as trimmed text. */
+function detailCell(v) {
+  if (isDateCell(v)) return Utilities.formatDate(v, TZ, 'yyyy-MM-dd');
+  return String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Which columns identify the employee. Email: the first heading with "mail"
+ * in it, else the column with the most addresses. ID: the column with the
+ * most values shaped like OLF-25-119, whatever it is headed ("Sr No" in the
+ * HR master).
+ */
+function detailKeys(data) {
+  var head = data[0] || [];
+  var email = -1, id = -1, i, r;
+  for (i = 0; i < head.length; i++) {
+    if (/e-?\s?mail|mail\s*id/i.test(String(head[i] || ''))) { email = i; break; }
+  }
+  var at = [], ids = [];
+  for (i = 0; i < head.length; i++) { at.push(0); ids.push(0); }
+  for (r = 1; r < data.length; r++) {
+    for (i = 0; i < head.length; i++) {
+      var t = String(data[r][i] == null ? '' : data[r][i]).trim();
+      if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(t)) at[i]++;
+      if (/^[A-Za-z]{2,6}-\d{2}-\d{2,4}$/.test(t)) ids[i]++;
+    }
+  }
+  var best = function (counts) {
+    var b = -1;
+    for (var k = 0; k < counts.length; k++) {
+      if (counts[k] > 0 && (b === -1 || counts[k] > counts[b])) b = k;
+    }
+    return b;
+  };
+  if (email === -1) email = best(at);
+  id = best(ids);
+  return { email: email, id: id };
+}
+
+/** Header only, for the builder. */
+function detailsSummary() {
+  var sh = getDataFile().getSheetByName(SHEETS.DETAILS);
+  if (!sh || sh.getLastRow() < 1) return { fields: [], rows: 0 };
+  var head = sh.getRange(1, 1, 1, Math.max(1, sh.getLastColumn())).getValues()[0];
+  var fields = [];
+  head.forEach(function (h) {
+    var t = String(h == null ? '' : h).replace(/\s+/g, ' ').trim();
+    if (t && fields.indexOf(t) === -1) fields.push(t);
+  });
+  return { fields: fields, rows: Math.max(0, sh.getLastRow() - 1) };
+}
+
+/**
+ * Reads the whole Employee Details tab into { fields, byEmail, byId }. Read
+ * per request, like Previous Answers, so a fix there shows on the next pick.
+ */
+function readDetails() {
+  if (_detMemo) return _detMemo;
+  var out = { fields: [], byEmail: {}, byId: {}, rows: 0 };
+  var sh = getDataFile().getSheetByName(SHEETS.DETAILS);
+  if (!sh || sh.getLastRow() < 2) { _detMemo = out; return out; }
+
+  var data = sh.getDataRange().getValues();
+  var keys = detailKeys(data);
+  if (keys.email === -1 && keys.id === -1) {
+    console.error('Employee Details has no email or Employee ID column, so nothing can be matched.');
+    _detMemo = out;
+    return out;
+  }
+  var cols = [];
+  data[0].forEach(function (h, i) {
+    var t = String(h == null ? '' : h).replace(/\s+/g, ' ').trim();
+    if (t && out.fields.indexOf(t) === -1) { out.fields.push(t); cols.push({ name: t, i: i }); }
+  });
+  for (var r = 1; r < data.length; r++) {
+    var row = data[r];
+    var email = keys.email === -1 ? '' : lower(row[keys.email] == null ? '' : row[keys.email]);
+    var id = keys.id === -1 ? '' :
+      String(row[keys.id] == null ? '' : row[keys.id]).replace(/\s+/g, '').toUpperCase();
+    if (email.indexOf('@') === -1) email = '';
+    if (!email && !id) continue;
+    var rec = {};
+    cols.forEach(function (c) { rec[c.name] = detailCell(row[c.i]); });
+    if (email) out.byEmail[email] = rec;   // a lower row wins
+    if (id) out.byId[id] = rec;
+    out.rows++;
+  }
+  _detMemo = out;
+  return out;
+}
+
+/**
+ * Checks the Employee Details tab after importing it. Change the email (or
+ * ID) to anyone in the tab and run; the log shows what a form would fill.
+ */
+function diagDetails() {
+  var email = 'aapparao.olf@gmail.com';
+  var id = 'OLF-25-139';
+  var det = readDetails();
+  console.log('rows: ' + det.rows + ', by email: ' + Object.keys(det.byEmail).length +
+              ', by ID: ' + Object.keys(det.byId).length);
+  console.log('columns: ' + JSON.stringify(det.fields));
+  var rec = det.byEmail[email] || det.byId[id];
+  if (!rec) { console.log('no row for ' + email + ' / ' + id); return; }
+  det.fields.forEach(function (f) { console.log('  ' + f + ': ' + (rec[f] || '(blank)')); });
 }
 
 /* -------------------------------------------------------------- log helpers */
@@ -2746,6 +2905,9 @@ function diagSetup() {
   var ps = previousSummary();
   console.log('Previous Answers: ' + ps.rows + ' row(s), answer columns ' +
               JSON.stringify(ps.fields));
+  var ds = detailsSummary();
+  console.log('Employee Details: ' + ds.rows + ' row(s), columns ' +
+              JSON.stringify(ds.fields));
   console.log('diagSetup OK');
 }
 
