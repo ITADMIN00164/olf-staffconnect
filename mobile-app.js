@@ -18,12 +18,12 @@
 
   var TAB_PAGES = ["home", "calendar", "smart-goals", "pos", "award-management", "employees", "gr", "team-performance", "er-dashboards"];
   var LABEL = {
-    "home": "Home", "employees": "Employees", "er-dashboards": "Dashboards", "award-management": "Awards",
+    "home": "Home", "employees": "Employees", "er-dashboards": "Tools", "award-management": "Awards",
     "calendar": "Calendar", "smart-goals": "HO Plan", "pos": "Field Review", "gr": "GRs", "forms": "Forms",
     "pom": "Old POM", "team-performance": "Insight", "ho-plan-new": "In development"
   };
   var LONG = {
-    "award-management": "Awards & Gifts", "er-dashboards": "ER & Dashboards", "smart-goals": "HO Plan & Review",
+    "award-management": "Awards & Gifts", "er-dashboards": "ER & Tools", "smart-goals": "HO Plan & Review",
     "pos": "Field Review", "gr": "GRs & Circulars", "team-performance": "OLF Insight", "calendar": "Program Calendar"
   };
   var MORE_ICO = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="2"/><rect x="13.5" y="3.5" width="7" height="7" rx="2"/><rect x="3.5" y="13.5" width="7" height="7" rx="2"/><circle cx="17" cy="17" r="3.6"/></svg>';

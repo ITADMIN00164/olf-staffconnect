@@ -222,7 +222,7 @@
      can see what, locks and the page you are on all stay exactly as they are there. */
   var NAV_FIRST = ["home", "award-management", "calendar", "employees"];
   var NAV_LABEL = {
-    "home": "Home", "employees": "Employees", "er-dashboards": "Dashboards", "award-management": "Awards & Gifts",
+    "home": "Home", "employees": "Employees", "er-dashboards": "ER & Tools", "award-management": "Awards & Gifts",
     "calendar": "Calendar", "smart-goals": "HO Plan", "pos": "Field Review", "gr": "GRs", "forms": "Forms",
     "pom": "Old POM", "team-performance": "Insight", "ho-plan-new": "In development"
   };

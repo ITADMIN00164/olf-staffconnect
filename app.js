@@ -2614,7 +2614,7 @@ window.navigate = async function (page) {
     }
 
     else if (page === "er-dashboards") {
-        // ER & Dashboards (links only): show who the user is signed in as
+        // ER & Tools: show who the user is signed in as
         const user = window.__olfUser;
         if (user) {
             const emailEl  = pageContent.querySelector("#erdUserEmail");
@@ -2622,6 +2622,18 @@ window.navigate = async function (page) {
             if (emailEl)  emailEl.textContent  = user.email;
             if (avatarEl) avatarEl.textContent = user.email.charAt(0).toUpperCase();
         }
+        // Tool tabs: each tool renders inside this page (omr-builder.js mounts into #erdToolHost)
+        const erdShow = (name) => {
+            pageContent.querySelectorAll("[data-erd-tab]").forEach(b => {
+                const on = b.dataset.erdTab === name;
+                b.classList.toggle("active", on);
+                b.setAttribute("aria-selected", on ? "true" : "false");
+            });
+            pageContent.querySelectorAll("[data-erd-panel]").forEach(p => { p.hidden = p.dataset.erdPanel !== name; });
+        };
+        pageContent.querySelectorAll("[data-erd-tab]").forEach(b => b.addEventListener("click", () => erdShow(b.dataset.erdTab)));
+        const host = pageContent.querySelector("#erdToolHost");
+        if (host && window.OMRBuilder) window.OMRBuilder.mount(host);
     }
 };
 
