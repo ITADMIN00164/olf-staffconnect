@@ -928,7 +928,7 @@ function frmRenderFill() {
       '</div>';
     }
     html += '<div class="frm-q">' + label +
-      (q.help ? '<p class="frm-q__help">' + frmEsc(q.help) + '</p>' : '') +
+      frmHelpHtml(q.help) +
       frmFieldHtml(q) +
     '</div>';
   });
@@ -1103,6 +1103,54 @@ function frmScrollToEntry() {
   }
 }
 
+/**
+ * A question's hint. One line stays a plain line, as before. A hint written
+ * over several lines is laid out as separate rows:
+ *   "Key Element: ..."   a row with the label in bold (any "Label:" start)
+ *   "• ..." or "- ..."   bullet list
+ *   "1. ..."             numbered list
+ * Everything is escaped; nothing in a hint is treated as HTML.
+ */
+function frmHelpHtml(text) {
+  var t = String(text == null ? '' : text).replace(/\r/g, '').trim();
+  if (!t) return '';
+  if (t.indexOf('\n') === -1) return '<p class="frm-q__help">' + frmEsc(t) + '</p>';
+
+  var out = [], list = null;
+  var close = function () { if (list) { out.push('</' + list + '>'); list = null; } };
+  t.split('\n').forEach(function (raw) {
+    var line = raw.trim();
+    var m;
+    if (!line) { close(); return; }
+    if ((m = line.match(/^[•\-*]\s+([\s\S]+)$/))) {
+      if (list !== 'ul') { close(); out.push('<ul class="frm-qh__list">'); list = 'ul'; }
+      out.push('<li>' + frmEsc(m[1]) + '</li>');
+      return;
+    }
+    if ((m = line.match(/^\d{1,2}[.)]\s+([\s\S]+)$/))) {
+      if (list !== 'ol') { close(); out.push('<ol class="frm-qh__list frm-qh__list--num">'); list = 'ol'; }
+      out.push('<li>' + frmEsc(m[1]) + '</li>');
+      return;
+    }
+    close();
+    if ((m = line.match(/^([A-Z][^:]{0,40}):\s*([\s\S]*)$/))) {
+      out.push('<div class="frm-qh__row"><b class="frm-qh__k">' + frmEsc(m[1]) + ':</b>' +
+        (m[2] ? ' <span class="frm-qh__v">' + frmEsc(m[2]) + '</span>' : '') + '</div>');
+      return;
+    }
+    out.push('<div class="frm-qh__row">' + frmEsc(line) + '</div>');
+  });
+  close();
+  return '<div class="frm-q__help frm-qh">' + out.join('') + '</div>';
+}
+
+/** A rating choice such as "4 — Clear and organised: ..." gets its title in bold. */
+function frmOptHtml(o) {
+  var m = String(o).match(/^((?:[0-9]|NA)\s+—\s+[^:]{2,90}):\s+([\s\S]+)$/);
+  if (!m) return frmEsc(o);
+  return '<b class="frm-opt__head">' + frmEsc(m[1]) + ':</b> ' + frmEsc(m[2]);
+}
+
 function frmFieldHtml(q) {
   var n = 'frm_f_' + q.id;
   if (q.type === 'long_text') {
@@ -1125,13 +1173,13 @@ function frmFieldHtml(q) {
   if (q.type === 'radio' || q.type === 'yes_no') {
     return '<div class="frm-opts" id="' + n + '">' + q.options.map(function (o) {
       return '<label class="frm-opt"><input type="radio" name="' + n +
-             '" value="' + frmEsc(o) + '"><span>' + frmEsc(o) + '</span></label>';
+             '" value="' + frmEsc(o) + '"><span>' + frmOptHtml(o) + '</span></label>';
     }).join('') + '</div>';
   }
   if (q.type === 'checkbox') {
     return '<div class="frm-opts" id="' + n + '">' + q.options.map(function (o) {
       return '<label class="frm-opt"><input type="checkbox" name="' + n +
-             '" value="' + frmEsc(o) + '"><span>' + frmEsc(o) + '</span></label>';
+             '" value="' + frmEsc(o) + '"><span>' + frmOptHtml(o) + '</span></label>';
     }).join('') + '</div>';
   }
   return '<input class="frm-input" type="text" id="' + n + '">';
@@ -2195,9 +2243,13 @@ function frmBuilderQuestion(q, i, scored, total) {
           (q.required ? ' checked' : '') + '><span>Must be answered</span></label>' +
       '</div>' +
     '</div>' +
-    '<div class="frm-field"><label>Hint below the question</label>' +
-      '<input class="frm-input" data-f="help" value="' + frmEsc(q.help) +
-      '" placeholder="Optional"></div>' +
+    '<div class="frm-field"><label>Hint below the question ' +
+      '<span class="frm-soft">one point per line: "Key Element: …" rows show ' +
+      'the label in bold, • or - makes a bullet, 1. makes a numbered list</span>' +
+      '</label>' +
+      '<textarea class="frm-input" data-f="help" rows="' +
+        Math.min(14, Math.max(2, String(q.help || '').split('\n').length + 1)) +
+        '" placeholder="Optional">' + frmEsc(q.help) + '</textarea></div>' +
     frmPrevLinkField(q, i);
 
   if (editableOpts) {

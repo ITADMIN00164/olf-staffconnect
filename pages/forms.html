@@ -741,6 +741,28 @@
   #page-forms .frm-prevbtn:hover:not(:disabled) { transform:none; }
   #page-forms .frm-prevbtn[data-state="loading"] .frm-i { animation:none; }
 }
+/* ======================================================================
+   Question hints written over several lines: each point on its own row,
+   labels in bold, bullet and numbered lists. A one-line hint is unchanged.
+   ====================================================================== */
+#page-forms .frm-qh { margin:2px 0 11px 29px; padding:11px 14px 9px;
+  background:var(--wash); border:1px solid var(--rule); border-radius:12px;
+  font-size:12.8px; line-height:1.5; color:var(--ink); }
+#page-forms .frm-qh__row { margin:0 0 7px; }
+#page-forms .frm-qh__row:last-child { margin-bottom:2px; }
+#page-forms .frm-qh__k { font-weight:700; color:var(--accent-deep); margin-right:2px; }
+#page-forms .frm-qh__v { color:var(--ink); }
+#page-forms .frm-qh__list { margin:-3px 0 8px; padding-left:20px; }
+#page-forms .frm-qh__list li { margin:2px 0; padding-left:2px; }
+#page-forms .frm-qh__list:not(.frm-qh__list--num) { list-style:disc; }
+#page-forms .frm-qh__list--num { list-style:decimal; }
+#page-forms .frm-qh__list li::marker { color:var(--accent); font-weight:650; }
+#page-forms .frm-opt__head { font-weight:650; color:var(--ink); }
+#page-forms .frm-qedit textarea[data-f="help"] { resize:vertical; min-height:42px;
+  line-height:1.45; }
+@media (max-width: 640px) {
+  #page-forms .frm-qh { margin-left:0; padding:10px 12px 8px; }
+}
 </style>
 
 <!-- =====================================================================
