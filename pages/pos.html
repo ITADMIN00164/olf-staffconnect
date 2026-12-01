@@ -657,6 +657,11 @@
     #posPage .pg-hero .pos-top-tabs--header .pos-top-tab.active { background: #fff; color: #2457C5; box-shadow: 0 6px 14px rgba(15,23,42,.18); }
     #posPage .pg-hero .pos-top-tabs--header .pos-top-tab.active .fr-ico { color: #2F6FE4; }
     #posPage .pg-hero .pg-hero-ico .fr-ico { background-color: #fff; }
+    /* The hero (Dashboard / Admin switch) is only for itadmin - hidden for everyone else - and kept slim */
+    #posPage .pg-hero:not(:has(#posAdminTabBtn:not([hidden]))) { display: none !important; }
+    #posPage .pg-hero { min-height: 0 !important; padding-top: 12px !important; padding-bottom: 12px !important; margin-bottom: 14px; }
+    #posPage .pg-hero .pg-hero-sub { display: none; }
+    #posPage .pg-hero .pg-hero-title { font-size: 20px !important; line-height: 1.2; margin: 0; }
 
     /* second level: one soft card per row of tabs */
     #posPage .pr-head, #posPage .pos-subtabs {
@@ -700,12 +705,22 @@
             <h1 class="pr-title">Reviews</h1>
             <p class="pr-sub">Weekly review across POs, PMs and DMs.</p>
           </div>
+          <!-- Reviews (one coloured group) + Analytics (Weekly Summary / Monthly Summary) -->
           <nav class="pr-nav" id="prNav">
-            <button class="pr-navbtn is-active" data-view="weekly"><span class="fr-ico fr-i-week" aria-hidden="true"></span>Weekly</button>
-            <button class="pr-navbtn" data-view="summary"><span class="fr-ico fr-i-sum" aria-hidden="true"></span>Summary</button>
-            <button class="pr-navbtn" data-view="monthly"><span class="fr-ico fr-i-month" aria-hidden="true"></span>Monthly</button>
-            <button class="pr-navbtn" data-view="mosum"><span class="fr-ico fr-i-sum" aria-hidden="true"></span>Monthly Summary</button>
+            <div class="pr-navgrp" role="group" aria-label="Reviews">
+              <button class="pr-navbtn is-active" data-view="weekly"><span class="fr-ico fr-i-week" aria-hidden="true"></span>Weekly</button>
+              <button class="pr-navbtn" data-view="monthly"><span class="fr-ico fr-i-month" aria-hidden="true"></span>Monthly</button>
+              <button class="pr-navbtn" data-view="quarterly"><span class="fr-ico fr-i-month" aria-hidden="true"></span>Quarterly</button>
+              <button class="pr-navbtn" data-view="yearly"><span class="fr-ico fr-i-sum" aria-hidden="true"></span>Yearly</button>
+              <button class="pr-navbtn" data-view="wholeyear"><span class="fr-ico fr-i-target" aria-hidden="true"></span>Whole Year</button>
+            </div>
+            <button class="pr-navbtn pr-navbtn-ana" data-view="analytics"><span class="fr-ico fr-i-sum" aria-hidden="true"></span>Analytics</button>
           </nav>
+        </div>
+
+        <div class="pr-anaswitch" id="prAnaSwitch" role="tablist" aria-label="Analytics" hidden>
+          <button type="button" class="pr-anabtn is-on" data-ana="summary">Weekly Summary</button>
+          <button type="button" class="pr-anabtn" data-ana="mosum">Monthly Summary</button>
         </div>
 
         <section class="pr-view" id="prWeekly">
@@ -806,6 +821,76 @@
           </div>
         </section>
 
+
+        <!-- QUARTERLY · YEARLY · WHOLE YEAR (Nov 2026) — logic in pos-review.js (qy*).
+             Academic year Jun–May · Q1 Jun–Aug · Q2 Sep–Nov · Q3 Dec–Feb · Q4 Mar–May · G1–G5 (G5 for PO / PM / DM only). -->
+        <section class="pr-view" id="prQuarterly" hidden>
+          <div class="pr-panel pr-filters">
+            <label class="pr-field"><span>Review unit</span>
+              <select id="prQUnit">
+                <option value="PO">PO</option>
+                <option value="PM">PM</option>
+                <option value="DM">DM</option>
+                <option value="District">District</option>
+              </select></label>
+            <label class="pr-field"><span id="prQValueLabel">PO</span>
+              <select id="prQValue" disabled><option value="">—</option></select></label>
+            <label class="pr-field"><span>Academic year</span>
+              <select id="prQYear" disabled><option value="">—</option></select></label>
+            <label class="pr-field"><span>Quarter</span>
+              <select id="prQQuarter">
+                <option value="1">Q1 · Jun–Aug</option>
+                <option value="2">Q2 · Sep–Nov</option>
+                <option value="3">Q3 · Dec–Feb</option>
+                <option value="4">Q4 · Mar–May</option>
+              </select></label>
+            <button class="pr-btn pr-btn-primary" id="prQLoad" disabled>Open review</button>
+          </div>
+          <div id="prQBody">
+            <div class="pr-empty">Choose a review unit, a value, the academic year and a quarter, then open the quarterly review.</div>
+          </div>
+        </section>
+
+        <section class="pr-view" id="prYearly" hidden>
+          <div class="pr-panel pr-filters">
+            <label class="pr-field"><span>Review unit</span>
+              <select id="prYUnit">
+                <option value="PO">PO</option>
+                <option value="PM">PM</option>
+                <option value="DM">DM</option>
+                <option value="District">District</option>
+              </select></label>
+            <label class="pr-field"><span id="prYValueLabel">PO</span>
+              <select id="prYValue" disabled><option value="">—</option></select></label>
+            <label class="pr-field"><span>Academic year</span>
+              <select id="prYYear" disabled><option value="">—</option></select></label>
+            <button class="pr-btn pr-btn-primary" id="prYLoad" disabled>Show</button>
+          </div>
+          <div id="prYBody">
+            <div class="pr-empty">Choose a review unit, a value and the academic year to see Q1–Q4 side by side.</div>
+          </div>
+        </section>
+
+        <section class="pr-view" id="prWholeyear" hidden>
+          <div class="pr-panel pr-filters">
+            <label class="pr-field"><span>Review unit</span>
+              <select id="prFUnit">
+                <option value="PO">PO</option>
+                <option value="PM">PM</option>
+                <option value="DM">DM</option>
+                <option value="District">District</option>
+              </select></label>
+            <label class="pr-field"><span id="prFValueLabel">PO</span>
+              <select id="prFValue" disabled><option value="">—</option></select></label>
+            <label class="pr-field"><span>Academic year</span>
+              <select id="prFYear" disabled><option value="">—</option></select></label>
+            <button class="pr-btn pr-btn-primary" id="prFLoad" disabled>Open review</button>
+          </div>
+          <div id="prFBody">
+            <div class="pr-empty">Choose a review unit, a value and the academic year, then open the whole-year review.</div>
+          </div>
+        </section>
+
         <div id="poToast" class="pr-toast" hidden></div>
         <div id="prListModal" class="pr-modal" hidden>
           <div class="pr-modal-box pr-list-box">
@@ -893,6 +978,23 @@
         .pr-navbtn.is-active::after{content:"";position:absolute;left:10px;right:10px;bottom:-1px;height:2.5px;border-radius:3px 3px 0 0;
                                     background:linear-gradient(90deg,var(--acc),var(--teal));}
         .pr-navbtn:focus-visible{outline:2px solid var(--acc);outline-offset:-2px;}
+        /* Reviews group (Weekly … Whole Year) in one colour; Analytics on its own in another */
+        .pr-nav{align-items:center;gap:10px;}
+        .pr-navgrp{display:flex;align-items:center;gap:2px;padding:4px;margin:6px 0;border-radius:13px;
+                   background:linear-gradient(135deg,rgba(79,142,247,.12),rgba(16,177,151,.09));border:1px solid var(--acc-line);}
+        .pr-navgrp .pr-navbtn{height:36px;border-radius:9px;}
+        #posPage .pr-navgrp .pr-navbtn.is-active{background:#fff;color:#2457C5;box-shadow:0 1px 2px rgba(15,23,42,.06),0 2px 8px rgba(47,111,228,.16);}
+        #posPage .pr-navgrp .pr-navbtn.is-active::after{display:none;}
+        #posPage .pr-navbtn-ana{height:44px;border-radius:13px;background:#F4EFFE;border:1px solid #DCCDFB;color:#6B46C1;}
+        #posPage .pr-navbtn-ana:hover{background:#ECE2FE;color:#5B34B0;}
+        #posPage .pr-navbtn-ana .fr-ico{color:inherit;}
+        #posPage .pr-navbtn-ana.is-active{background:linear-gradient(135deg,#7C5CE6,#5B34B0);border-color:transparent;color:#fff;box-shadow:0 8px 16px -8px rgba(91,52,176,.55);}
+        #posPage .pr-navbtn-ana.is-active::after{display:none;}
+        .pr-anaswitch{display:flex;width:max-content;gap:4px;padding:4px;margin:0 0 14px;border-radius:12px;background:#F4EFFE;border:1px solid #DCCDFB;}
+        .pr-anaswitch[hidden]{display:none;}
+        .pr-anabtn{height:34px;padding:0 16px;border:0;border-radius:9px;background:transparent;font:inherit;font-size:13px;font-weight:650;color:#6B46C1;cursor:pointer;}
+        .pr-anabtn:hover{background:rgba(255,255,255,.6);}
+        .pr-anabtn.is-on{background:#fff;color:#4C2A99;box-shadow:0 1px 2px rgba(15,23,42,.06),0 2px 8px rgba(91,52,176,.14);}
 
         /* ── Panels ── */
         .pr-panel{background:var(--glass);-webkit-backdrop-filter:blur(18px) saturate(150%);backdrop-filter:blur(18px) saturate(150%);
@@ -971,6 +1073,23 @@
         .pr-blocks-h b{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:20px;padding:0 7px;margin-left:8px;
                        border-radius:999px;background:var(--acc-soft);color:var(--acc-ink);font-size:11.5px;letter-spacing:0;}
         .pr-chips{display:flex;gap:6px;flex-wrap:wrap;}
+        .pr-team .pr-chips + .pr-blocks-h{margin-top:14px;}
+        /* compact person card; blocks / districts / team folded by default (click a heading to open) */
+        .pr-po{padding:10px 14px;gap:12px;}
+        .pr-avatar{width:38px;height:38px;border-radius:11px;font-size:13.5px;}
+        .pr-po-main{gap:3px;}
+        .pr-po-name{font-size:16px;}
+        .pr-po-name small{height:20px;font-size:11px;}
+        .pr-po-line{font-size:12.5px;}
+        .pr-po + .pr-blocks{padding-top:8px;}
+        .pr-blocks{padding-top:8px;padding-bottom:8px;}
+        .pr-blocks .pr-blocks-h{cursor:pointer;user-select:none;width:max-content;}
+        .pr-blocks .pr-blocks-h::before{content:"\25B8";display:inline-block;width:12px;margin-right:4px;color:var(--acc-ink);font-size:10px;transition:transform .15s ease;}
+        .pr-blocks.is-open .pr-blocks-h::before{transform:rotate(90deg);}
+        .pr-blocks .pr-blocks-h:hover{color:var(--acc-ink);}
+        .pr-blocks:not(.is-open){display:flex;flex-wrap:wrap;gap:4px 22px;}
+        .pr-blocks:not(.is-open) .pr-chips{display:none;}
+        .pr-blocks:not(.is-open) .pr-blocks-h{margin:0 !important;}
         .pr-chip{display:inline-flex;align-items:center;gap:7px;height:30px;padding:0 11px;border:1px solid var(--l);border-radius:9px;
                  font-size:12.5px;font-weight:500;color:var(--ink2);background:#fff;box-shadow:0 1px 1px rgba(15,23,42,.03);}
         .pr-chip code{order:0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10.5px;font-weight:600;color:var(--mut);
@@ -1231,6 +1350,14 @@
         .pr-list-warn{color:var(--warn);font-size:11.5px;}
         .pr-acad-po{font-size:12px;line-height:1.55;white-space:normal;}
         .pr-acad-po b{font-weight:600;color:var(--ink);}
+        .pr-acad-tick{display:inline-flex;align-items:center;gap:7px;height:28px;padding:0 11px 0 8px;border:1px solid var(--l);border-radius:999px;font-size:12.5px;font-weight:600;color:var(--mut);background:transparent;cursor:pointer;white-space:nowrap;}
+        .pr-acad-tick input{width:16px;height:16px;margin:0;accent-color:var(--good);cursor:pointer;}
+        .pr-acad-tick.is-on{color:var(--good-ink);background:var(--good-soft);border-color:var(--good-line);}
+        .pr-acad-tick.is-ro{cursor:default;opacity:.85;}
+        .pr-acad-tick.is-ro input{cursor:default;}
+        .pr-mo-g1done{min-width:28px;}
+        .pr-acad-type{display:inline-flex;align-items:center;height:22px;padding:0 9px;border-radius:999px;font-size:12px;font-weight:650;color:var(--mut);background:#F1F5F9;border:1px solid var(--l);}
+        .pr-acad-type.is-core{color:var(--acc-ink);background:var(--acc-soft);border-color:var(--acc-line);}
         #prSumModalDl::before,.pr-sum-dl::before{content:"";width:15px;height:15px;background:currentColor;-webkit-mask:var(--fr-dl) center/contain no-repeat;mask:var(--fr-dl) center/contain no-repeat;}
         .pr-addbox{width:min(640px,94vw);}
         .pr-addform{display:grid;grid-template-columns:1fr 1fr;gap:12px;max-height:60vh;overflow:auto;padding:2px;}
@@ -1351,6 +1478,35 @@
         .pr-mstat.is-none{--mst:var(--bad);--mst-ink:var(--bad-ink);--mst-soft:var(--bad-soft);--mst-line:var(--bad-line);}
         .pr-mstat.is-new{--mst:#94A3B8;--mst-ink:var(--ink2);--mst-soft:#F1F5F9;--mst-line:#E2E8F0;}
         .pr-mstat-line{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;}
+        /* review status as a small button after "Open review"; details open in a pop-over */
+        .pr-statslot{position:relative;display:inline-flex;align-self:flex-end;}
+        .pr-statslot:empty{display:none;}
+        .pr-statbtn{display:inline-flex;align-items:center;gap:8px;height:40px;padding:0 14px;border-radius:12px;border:1px solid var(--l);
+                    background:#F1F5F9;color:var(--ink2);font:inherit;font-size:13px;font-weight:700;cursor:pointer;white-space:nowrap;}
+        .pr-statdot{width:8px;height:8px;border-radius:50%;background:currentColor;}
+        .pr-statcar{font-size:10px;opacity:.7;}
+        .pr-statbtn.is-done{color:var(--good-ink);background:var(--good-soft);border-color:var(--good-line);}
+        .pr-statbtn.is-partial{color:var(--warn-ink);background:var(--warn-soft);border-color:var(--warn-line);}
+        .pr-statbtn.is-none{color:var(--bad-ink);background:var(--bad-soft);border-color:var(--bad-line);}
+        .pr-statbtn.is-new{color:var(--ink2);background:#F1F5F9;border-color:#E2E8F0;}
+        .pr-statbtn:hover{filter:brightness(.97);}
+        .pr-statpop{position:absolute;top:calc(100% + 8px);right:0;z-index:40;width:min(540px,92vw);max-height:60vh;overflow:auto;
+                    background:#fff;border:1px solid var(--l);border-radius:14px;box-shadow:var(--sh-md);padding:12px 14px;}
+        .pr-statpop .pr-mstat{margin:0;padding:0 0 0 12px;box-shadow:none;background:none;border-top:0;border-right:0;border-bottom:0;}
+        /* Member information pop-over: the person card + blocks / team, shown open */
+        .pr-membtn{background:#fff;color:var(--acc-ink);border-color:var(--acc-line);}
+        .pr-membtn:hover{background:var(--acc-soft);}
+        .pr-memico{width:15px;height:15px;border-radius:50%;border:2px solid currentColor;position:relative;}
+        .pr-memico::after{content:"";position:absolute;left:50%;top:2px;width:5px;height:5px;margin-left:-2.5px;border-radius:50%;background:currentColor;}
+        .pr-mempop{width:min(920px,calc(100vw - 32px));padding:0;overflow:auto;}
+        .pr-mempop .pr-panel{margin:0;box-shadow:none;border:0;border-radius:0;background:transparent;}
+        .pr-mempop .pr-po + .pr-blocks{border-top:1px solid var(--l2);}
+        .pr-mempop .pr-blocks{display:block !important;padding:10px 14px 14px;}
+        .pr-mempop .pr-blocks .pr-chips{display:flex !important;}
+        .pr-mempop .pr-blocks .pr-blocks-h{cursor:default;margin-bottom:8px !important;}
+        .pr-mempop .pr-blocks .pr-blocks-h::before{display:none;}
+        .pr-mempop .pr-team .pr-chips + .pr-blocks-h{margin-top:12px !important;}
+        @media (max-width:640px){ .pr-statslot{width:100%;} .pr-statbtn{width:100%;justify-content:center;height:44px;} .pr-statpop{left:0;right:0;width:auto;} }
         .pr-mstat-pill{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 11px 0 9px;border-radius:999px;font-size:12.5px;font-weight:700;
           color:var(--mst-ink);background:var(--mst-soft);border:1px solid var(--mst-line);white-space:nowrap;}
         .pr-mstat-pill::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--mst);}
@@ -1432,6 +1588,11 @@
           #posPage .pr-navbtn.is-active::after{display:none;}
           #ftrRoot .pr-navbtn.is-active{background:linear-gradient(135deg,#2F6FE4,#0B8F7A) !important;color:#fff !important;box-shadow:0 8px 16px -8px rgba(47,111,228,.6);}
           #ftrRoot .pr-navbtn.is-active .fr-ico{color:#fff !important;}
+          #ftrRoot .pr-navgrp{display:contents;}
+          #ftrRoot .pr-nav{grid-template-columns:repeat(3,minmax(0,1fr)) !important;}
+          #ftrRoot .pr-navbtn-ana.is-active{background:linear-gradient(135deg,#7C5CE6,#5B34B0) !important;}
+          .pr-anaswitch{width:100%;}
+          .pr-anabtn{flex:1;}
 
           /* who / month pickers: comfortable to tap */
           .pr-filters{gap:10px;padding:14px;}
@@ -1637,6 +1798,95 @@
         html[data-theme="dark"] .pr-wkbar,html[data-theme="dark"] .pr-savebar{background:rgba(29,36,48,.96);border-color:rgba(255,255,255,.08);}
         html[data-theme="dark"] .pr-wkpick{background:#232B38;border-color:rgba(255,255,255,.1);color:#E8ECF2;}
         html[data-theme="dark"] .pr-wkpick.is-on{background:linear-gradient(135deg,#2F6FE4,#0B8F7A);color:#fff;}
+
+        /* ── Quarterly · Yearly · Whole Year (pos-review.js qy*) ── */
+        .qy-wrap{max-height:72vh;overflow:auto;background:#fff;border:1px solid rgba(15,23,42,.07);border-radius:var(--r);box-shadow:var(--sh-sm);margin-bottom:16px;}
+        .qy-tbl th.qy-ph{text-align:center;border-left:1px solid var(--l);background:#F2F6FC;}
+        .qy-tbl thead tr:nth-child(2) th{top:41px;}
+        .qy-tbl th.qy-ph .qy-phin{display:flex;align-items:center;justify-content:center;gap:8px;}
+        .qy-tbl .qy-plbl{display:flex;flex-direction:column;line-height:1.25;text-transform:none;letter-spacing:0;font-size:12.5px;color:var(--ink);font-weight:700;}
+        .qy-tbl .qy-plbl small{font-size:10.5px;color:var(--mut);font-weight:600;}
+        .qy-tog{width:22px;height:22px;border-radius:7px;border:1px solid var(--acc-line);background:#fff;color:var(--acc-ink);font:inherit;font-size:14px;font-weight:700;
+                line-height:1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;}
+        .qy-tog:hover{background:var(--acc);border-color:var(--acc);color:#fff;}
+        .qy-tbl .qy-det{display:none;}
+        .qy-tbl.qy-o0 .qy-det[data-p="0"],.qy-tbl.qy-o1 .qy-det[data-p="1"],.qy-tbl.qy-o2 .qy-det[data-p="2"],
+        .qy-tbl.qy-o3 .qy-det[data-p="3"],.qy-tbl.qy-o4 .qy-det[data-p="4"]{display:table-cell;}
+        .qy-tbl td.qy-sc,.qy-tbl th.qy-sc{border-right:1px solid var(--l2);}
+        .qy-tbl .qy-tot{background:#F6FBF9;}
+        .qy-tbl th.qy-tot{background:#E8F6F1;}
+        .qy-tbl td.qy-sc{font-weight:650;color:var(--ink);}
+        .qy-tbl tr.qy-totrow td{background:#F8FAFF;font-weight:700;color:var(--ink);border-bottom:1px solid var(--acc-line);}
+        .qy-tbl tr.qy-totrow td small{color:var(--faint);font-weight:600;}
+        .qy-tbl tr.qy-goal td{cursor:pointer;}
+        .qy-tbl tr.qy-goal td:not(:first-child){box-shadow:none;}
+        .qy-tbl tr.qy-goal td.pr-num{text-align:right;}
+        .qy-hint{font-size:12px;color:var(--mut);margin:2px 2px 8px;}
+        .qy-notes{font-size:13px;color:#7a5b12;background:#fff8e6;border-color:#ecd9a8;}
+        .qy-notes ul{margin:6px 0 0 18px;padding:0;}
+        .qy-pending{margin-top:8px;font-size:12.5px;color:var(--ink2);}
+        .qy-revwrap{margin-top:4px;}
+        /* Quarterly / Yearly / Whole Year matrix (Nov 2026 redesign): one-line headers, each period a
+           colour band (two tints taking turns, the total in green), strong dividers between periods,
+           no small helper text (explanations are hover tooltips). */
+        .qy-tbl thead th{font-size:12px;color:var(--ink2);}
+        .qy-tbl th.qy-ph{border-left:0;padding:10px 12px;}
+        .qy-tbl .qy-plbl{font-size:13.5px;font-weight:750;color:var(--ink);white-space:nowrap;}
+        .qy-tbl .qy-future{display:inline-flex;align-items:center;height:22px;padding:0 9px;border-radius:999px;font-size:12px;font-weight:650;
+          color:var(--mut);background:rgba(255,255,255,.7);border:1px solid var(--l);text-transform:none;letter-spacing:0;}
+        .qy-tbl th.qy-base{background:#F1F5FB;}
+        .qy-tbl thead tr:nth-child(2) th.qy-base{background:#F6F8FC;}
+        .qy-tbl th.qy-alt{background:#E2EBF9;}
+        .qy-tbl thead tr:nth-child(2) th.qy-alt{background:#EBF1FB;}
+        .qy-tbl th.qy-tot{background:#D7F0E3;}
+        .qy-tbl th.qy-tot .qy-plbl{color:#0B6B4A;}
+        .qy-tbl thead tr:nth-child(2) th.qy-tot{background:#E5F6ED;color:#0B6B4A;}
+        .qy-tbl td.qy-alt{box-shadow:inset 0 0 0 999px rgba(66,120,210,.065) !important;}
+        .qy-tbl td.qy-tot{background:transparent;box-shadow:inset 0 0 0 999px rgba(14,159,110,.085) !important;}
+        .qy-tbl td.qy-base{box-shadow:none !important;}
+        /* dividers: after the Weight column and after every period's Score column */
+        .qy-tbl thead tr:first-child th:nth-child(2),.qy-tbl tbody td:nth-child(2){border-right:2px solid #B8C7DD;}
+        .qy-tbl th.qy-ph,.qy-tbl th.qy-sc,.qy-tbl td.qy-sc{border-right:2px solid #B8C7DD;}
+        .qy-tbl td.qy-sc{font-weight:700;color:var(--ink);}
+        .qy-tbl td.qy-sc.qy-tot{color:#0B6B4A;}
+        /* goal rows: one flat band instead of the per-cell gradient */
+        .qy-tbl tr.qy-goal td{background:#F4F7FC;font-weight:700;color:var(--ink);font-size:13.5px;}
+        .qy-tbl tr.qy-goal:hover td{background:#EDF2FB;}
+        .qy-tbl tr.qy-goal.is-open td{background:#E8EFFA;border-bottom-color:var(--acc-line);}
+        /* total score row */
+        .qy-tbl tr.qy-totrow td{background:#1F3A66;color:#fff;font-weight:700;font-size:14px;border-bottom:0;}
+        .qy-tbl tr.qy-totrow td.qy-alt,.qy-tbl tr.qy-totrow td.qy-tot,.qy-tbl tr.qy-totrow td.qy-base{box-shadow:none !important;}
+        .qy-tbl tr.qy-totrow td.qy-tot{background:#0E7A55;}
+        .qy-tbl tr.qy-totrow td.pr-item,.pr-tbl.qy-tbl tr.qy-totrow td.pr-item{background:#1F3A66 !important;color:#fff;box-shadow:none;}
+        .qy-tbl tr.qy-totrow td .pr-mut{color:rgba(255,255,255,.6);}
+        .qy-tbl tr.qy-totrow td.qy-sc{color:#fff;}
+        /* no small text inside the table */
+        .qy-tbl tr.pr-mo-l2 td.pr-item{font-size:13px;}
+        .qy-tbl td.pr-item[title]{cursor:help;}
+        /* narrower Item column in the quarter / year tables, so the period columns get the room */
+        .qy-tbl th.pr-item,.qy-tbl td.pr-item{width:250px;min-width:230px;max-width:260px;white-space:normal;}
+        .qy-tbl tr.qy-goal td.pr-item,.qy-tbl tr.qy-totrow td.pr-item{white-space:nowrap;}
+        .qy-tbl thead tr:first-child th:nth-child(2),.qy-tbl tbody td:nth-child(2){width:64px;min-width:56px;padding-left:8px;padding-right:10px;}
+        /* folded lines (Monthly: Total streaks and its clubs) */
+        .pr-tbl tr.pr-row.pr-folded,.pr-tbl.qy-tbl tbody tr.pr-row.pr-folded{display:none !important;}
+        .pr-tbl tr.pr-foldhead{cursor:pointer;}
+        .pr-tbl tr.pr-foldhead:hover td{background:#F4F7FC;}
+        .pr-fold-caret{display:inline-block;width:14px;margin-right:4px;color:var(--acc-ink);font-size:11px;}
+        .qy-tbl tr.qy-goal td.pr-item[title]{cursor:pointer;}
+        @media (max-width:640px){
+          .qy-wrap{max-height:none;overflow-x:auto;}
+          .pr-tbl.qy-tbl{display:table !important;width:auto;min-width:100%;}
+          .pr-tbl.qy-tbl thead{display:table-header-group !important;}
+          .pr-tbl.qy-tbl tbody{display:table-row-group !important;}
+          .pr-tbl.qy-tbl tr,.pr-tbl.qy-tbl tr.pr-grp,.pr-tbl.qy-tbl tr.pr-row:not(.pr-hidden){display:table-row !important;margin:0;padding:0;border:0;}
+          .pr-tbl.qy-tbl tr.pr-hidden{display:none !important;}
+          .pr-tbl.qy-tbl tr > td,.pr-tbl.qy-tbl tr.pr-grp > td,.pr-tbl.qy-tbl tr.pr-row > td{display:table-cell !important;padding:8px 10px !important;min-height:0;
+                     border-radius:0 !important;border:0 !important;border-bottom:1px solid var(--l2) !important;font-size:12.5px;}
+          .pr-tbl.qy-tbl td.pr-item{position:sticky !important;left:0;min-width:180px !important;background:#fff !important;}
+          .pr-tbl.qy-tbl .qy-det{display:none !important;}
+          .pr-tbl.qy-tbl.qy-o0 .qy-det[data-p="0"],.pr-tbl.qy-tbl.qy-o1 .qy-det[data-p="1"],.pr-tbl.qy-tbl.qy-o2 .qy-det[data-p="2"],
+          .pr-tbl.qy-tbl.qy-o3 .qy-det[data-p="3"],.pr-tbl.qy-tbl.qy-o4 .qy-det[data-p="4"]{display:table-cell !important;}
+        }
       </style>
     </div>
 
@@ -1701,7 +1951,7 @@
                     <div class="pos-src-tile" style="background:#eef3fe;"><span class="fr-ico fr-i-cap" aria-hidden="true"></span></div>
                     <div class="pos-src-titles">
                         <div class="pos-src-title">Academic Plan</div>
-                        <div class="pos-src-sub">Exams per PO and district, with test cycle and date. Feeds Monthly → G1 Academic Programs.</div>
+                        <div class="pos-src-sub">Exams per district (listed for each PO there), with test cycle and date. Feeds Monthly → G1 Academic Programs. Re-uploading never changes the exams POs have ticked Completed.</div>
                     </div>
                     <button type="button" class="pos-btn pos-btn-ghost" onclick="window.POSAdmin.downloadAcadCurrent()"><span class="pos-ico pos-ico-dl" aria-hidden="true"></span><span>Download current</span></button>
                     <button type="button" class="pos-btn pos-btn-ghost" onclick="window.POSAdmin.downloadAcadSample()"><span class="pos-ico pos-ico-dl" aria-hidden="true"></span><span>Sample</span></button>
@@ -1741,37 +1991,75 @@
                     <div class="pos-src-tile" style="background:#ecfdf3;"><span class="fr-ico fr-i-target" aria-hidden="true"></span></div>
                     <div class="pos-src-titles">
                         <div class="pos-src-title">G2 · G3 · G5 Targets</div>
-                        <div class="pos-src-sub">Monthly targets per PO. PM, DM and District targets are added up from their districts' PO rows, skipping blocks counted twice.</div>
+                        <div class="pos-src-sub">Level PO: monthly targets per PO (PO reviews). Level District: one row per district — District, PM and DM reviews use it; a district without a row adds up its PO rows, skipping blocks counted twice.</div>
                     </div>
-                    <button type="button" class="pos-btn pos-btn-ghost" onclick="window.POSAdmin.downloadTgtCurrent()"><span class="pos-ico pos-ico-dl" aria-hidden="true"></span><span>Download month</span></button>
-                    <button type="button" class="pos-btn pos-btn-ghost" onclick="window.POSAdmin.downloadTgtSample()"><span class="pos-ico pos-ico-dl" aria-hidden="true"></span><span>Sample</span></button>
+                    <button type="button" class="pos-btn pos-btn-ghost" onclick="window.POSAdmin.tgtDownloadAny()"><span class="pos-ico pos-ico-dl" aria-hidden="true"></span><span>Download month</span></button>
+                    <button type="button" class="pos-btn pos-btn-ghost" onclick="window.POSAdmin.tgtSampleAny()"><span class="pos-ico pos-ico-dl" aria-hidden="true"></span><span>Sample</span></button>
                 </div>
                 <div class="pos-src-controls">
-                    <div class="pos-field"><label>Year</label><select id="posTgtYear" class="pos-sel" onchange="window.POSAdmin.onTgtPeriodChange()"></select></div>
-                    <div class="pos-field"><label>Month</label><select id="posTgtMonth" class="pos-sel" onchange="window.POSAdmin.onTgtPeriodChange()"><option value="1">Jan</option><option value="2">Feb</option><option value="3">Mar</option><option value="4">Apr</option><option value="5">May</option><option value="6">Jun</option><option value="7">Jul</option><option value="8">Aug</option><option value="9">Sep</option><option value="10">Oct</option><option value="11">Nov</option><option value="12">Dec</option></select></div>
+                    <div class="pos-field"><label>Level</label><select id="posTgtLevel" class="pos-sel" onchange="window.POSAdmin.onTgtLevelChange()"><option value="PO">PO</option><option value="District">District</option></select></div>
+                    <div class="pos-field"><label>Year</label><select id="posTgtYear" class="pos-sel" onchange="window.POSAdmin.onTgtPeriodChangeAll()"></select></div>
+                    <div class="pos-field"><label>Month</label><select id="posTgtMonth" class="pos-sel" onchange="window.POSAdmin.onTgtPeriodChangeAll()"><option value="1">Jan</option><option value="2">Feb</option><option value="3">Mar</option><option value="4">Apr</option><option value="5">May</option><option value="6">Jun</option><option value="7">Jul</option><option value="8">Aug</option><option value="9">Sep</option><option value="10">Oct</option><option value="11">Nov</option><option value="12">Dec</option></select></div>
                     <div class="pos-field pos-field--grow">
-                        <label>Targets Excel for this month</label>
+                        <label id="posTgtFileLabel">Targets Excel for this month</label>
                         <label class="pos-file">
                             <input type="file" id="posTgtFile" accept=".xlsx,.xls,.csv" onchange="window.POSAdmin.onFilePicked(this)">
                             <span class="pos-file-icon" aria-hidden="true"></span>
                             <span class="pos-file-text">Choose an Excel file</span>
                         </label>
                     </div>
-                    <button type="button" class="pos-btn pos-btn-primary" id="posTgtUploadBtn" onclick="window.POSAdmin.uploadTargets()">Upload</button>
+                    <button type="button" class="pos-btn pos-btn-primary" id="posTgtUploadBtn" onclick="window.POSAdmin.tgtUploadAny()">Upload</button>
                 </div>
                 <!-- What the picked month holds and what Upload will do (pos.js tgtRenderStatus) -->
                 <div class="pos-tgt-status" id="posTgtStatus" aria-live="polite"><span class="pos-tgt-st-text">Loading…</span></div>
-                <div class="pos-last pos-last--empty" style="justify-content:flex-start;">Re-uploading a month replaces all of its rows · Rules: PM rows are skipped · "Posts per month / per teacher" must be 1 for every PO · a target of 0 means "not set".</div>
+                <!-- Level: District (pos.js loadDistTargets) -->
+                <div class="pos-tgt-status" id="posTgtDStatus" aria-live="polite" style="display:none;"><span class="pos-tgt-st-text">Loading…</span></div>
+                <div class="pos-last pos-last--empty" id="posTgtRules" style="justify-content:flex-start;">Re-uploading a month replaces all of its rows · Rules: PM rows are skipped · "Posts per month / per teacher" must be 1 for every PO · a target of 0 means "not set".</div>
             </div>
-            <div class="table-toolbar">
+            <div class="table-toolbar" id="posTgtToolbar">
                 <div class="table-meta" id="posTgtMeta">Loading…</div>
                 <div class="toolbar-right" style="gap:8px;">
                     <input type="search" id="posTgtSearch" class="pos-acad-search" placeholder="Search PO, district…" oninput="window.POSAdmin.renderTargetsTable()">
                     <button class="btn-add" onclick="window.POSAdmin.openTgtModal()">+ Add PO</button>
                 </div>
             </div>
-            <div class="pos-scroll-wrap pos-tgt-wrap" style="max-height:560px;">
+            <div class="pos-scroll-wrap pos-tgt-wrap" id="posTgtWrap" style="max-height:560px;">
                 <table><thead id="posTgtThead"></thead><tbody id="posTgtTbody"></tbody></table>
+            </div>
+            <div class="pos-scroll-wrap pos-tgt-wrap" id="posTgtDWrap" style="max-height:560px;display:none;">
+                <table><thead id="posTgtDThead"></thead><tbody id="posTgtDTbody"></tbody></table>
+            </div>
+
+            <!-- QUARTER & WHOLE-YEAR TARGETS (Nov 2026) — pos.js uploadQyTargets, table qy_targets.
+                 PO file -> PO view · District file -> District view · PM / DM add up their districts' rows. -->
+            <div class="pos-src-card" style="margin-top:22px;">
+                <div class="pos-src-head">
+                    <div class="pos-src-tile" style="background:#e8f6f1;"><span class="fr-ico fr-i-month" aria-hidden="true"></span></div>
+                    <div class="pos-src-titles">
+                        <div class="pos-src-title">Quarter &amp; Whole-Year targets (G2 · G3)</div>
+                        <div class="pos-src-sub">One file per level and period. PO rows are used for a PO's review, District rows for a District's review; PM and DM add up the rows of their districts. Same column headers as the monthly targets file (PM, visits, case study and compliance columns are ignored).</div>
+                    </div>
+                    <button type="button" class="pos-btn pos-btn-ghost" onclick="window.POSAdmin.downloadQyTgtCurrent()"><span class="pos-ico pos-ico-dl" aria-hidden="true"></span><span>Download period</span></button>
+                    <button type="button" class="pos-btn pos-btn-ghost" onclick="window.POSAdmin.downloadQyTgtSample()"><span class="pos-ico pos-ico-dl" aria-hidden="true"></span><span>Sample</span></button>
+                </div>
+                <div class="pos-src-controls">
+                    <div class="pos-field"><label>Level</label><select id="posQyTLevel" class="pos-sel" onchange="window.POSAdmin.loadQyTargets()"><option value="PO">PO</option><option value="District">District</option></select></div>
+                    <div class="pos-field"><label>Academic year</label><select id="posQyTYear" class="pos-sel" onchange="window.POSAdmin.loadQyTargets()"></select></div>
+                    <div class="pos-field"><label>Period</label><select id="posQyTPeriod" class="pos-sel" onchange="window.POSAdmin.loadQyTargets()"></select></div>
+                    <div class="pos-field pos-field--grow">
+                        <label>Targets Excel for this period</label>
+                        <label class="pos-file">
+                            <input type="file" id="posQyTFile" accept=".xlsx,.xls,.csv" onchange="window.POSAdmin.onFilePicked(this)">
+                            <span class="pos-file-icon" aria-hidden="true"></span>
+                            <span class="pos-file-text">Choose an Excel file</span>
+                        </label>
+                    </div>
+                    <button type="button" class="pos-btn pos-btn-primary" id="posQyTUploadBtn" onclick="window.POSAdmin.uploadQyTargets()">Upload</button>
+                </div>
+                <div class="pos-tgt-status" id="posQyTStatus" aria-live="polite"><span class="pos-tgt-st-text">Loading…</span></div>
+            </div>
+            <div class="pos-scroll-wrap pos-tgt-wrap" style="max-height:420px;">
+                <table><thead id="posQyTThead"></thead><tbody id="posQyTTbody"></tbody></table>
             </div>
         </div>
 
@@ -2012,6 +2300,42 @@
                     <button type="button" class="pos-btn pos-btn-primary" id="posVaUploadBtn" onclick="window.POSAdmin.uploadVa()">Upload</button>
                 </div>
                 <div id="posVaLogTbody"><div class="pos-last pos-last--empty">Loading…</div></div>
+            </div>
+            <!-- QUARTER & WHOLE-YEAR DATA (Nov 2026) — pos.js uploadQyData. Feeds the Quarter total,
+                 Yearly and Whole Year columns of the review (G2 · G3). Tables: sql/2026-11-25-field-review-quarterly-yearly.sql -->
+            <div class="pos-src-card">
+                <div class="pos-src-head">
+                    <div class="pos-src-tile" style="background:#e8f6f1;"><span class="fr-ico fr-i-month" aria-hidden="true"></span></div>
+                    <div class="pos-src-titles">
+                        <div class="pos-src-title">Quarter &amp; Whole-Year data</div>
+                        <div class="pos-src-sub">The Vinoba Block Status Report or Staff Connect event report exported for a whole quarter or the whole academic year (same file formats as the monthly cards). Used for G2 · G3 in the Quarterly, Yearly and Whole Year tabs.</div>
+                    </div>
+                    <button type="button" class="pos-btn pos-btn-ghost" onclick="window.POSAdmin.downloadQyDataSample()"><span class="pos-ico pos-ico-dl" aria-hidden="true"></span><span>Sample</span></button>
+                </div>
+                <div class="pos-src-controls">
+                    <div class="pos-field">
+                        <label>Source</label>
+                        <select id="posQySrc" class="pos-sel"><option value="vinoba">Vinoba</option><option value="sc">Staff Connect (Events)</option></select>
+                    </div>
+                    <div class="pos-field">
+                        <label>Academic year</label>
+                        <select id="posQyYear" class="pos-sel"></select>
+                    </div>
+                    <div class="pos-field">
+                        <label>Period</label>
+                        <select id="posQyPeriod" class="pos-sel"></select>
+                    </div>
+                    <div class="pos-field pos-field--grow">
+                        <label>File</label>
+                        <label class="pos-file">
+                            <input type="file" id="posQyFile" accept=".xlsx,.xls,.csv" onchange="window.POSAdmin.onFilePicked(this)">
+                            <span class="pos-file-icon" aria-hidden="true"></span>
+                            <span class="pos-file-text">Choose an Excel file</span>
+                        </label>
+                    </div>
+                    <button type="button" class="pos-btn pos-btn-primary" id="posQyUploadBtn" onclick="window.POSAdmin.uploadQyData()">Upload</button>
+                </div>
+                <div id="posQyDataLog"><div class="pos-last pos-last--empty">Loading…</div></div>
             </div>
 
         </div>

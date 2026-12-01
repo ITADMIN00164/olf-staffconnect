@@ -22,7 +22,8 @@ import {
     query,
     where,
     serverTimestamp,
-    onSnapshot
+    onSnapshot,
+    runTransaction
 } from "https://www.gstatic.com/firebasejs/11.0.0/firebase-firestore.js";
 
 /* ====================================
@@ -538,7 +539,10 @@ onAuthStateChanged(auth, async (user) => {
         maybeShowNewsPopup();          // once-per-session announcement nudge
         refreshNewsBell();             // live announcements count on the bell
 
-        await navigate("home");
+        // Back to the page that was open before a reload (or the one in a shared link); Home otherwise.
+        const startPage = pageFromAddress();
+        await navigate(startPage);
+        if (startPage !== "home" && currentPage !== startPage) await navigate("home");   // that page is switched off for this person
     } else {
         currentRole = "User";
         stopWatchingPageAccess();
@@ -608,6 +612,7 @@ async function login() {
 async function logout() {
     try {
         forgetSignIn();
+        forgetPage();                  // the next person to sign in starts from Home
         await signOut(auth);
     } catch (err) {
         console.error(err);
@@ -893,8 +898,13 @@ function showAccessDenied(email) {
 ==================================== */
 
 function hideLoading() {
-    loadingScreen.classList.add("hidden");
-    setTimeout(() => loadingScreen.style.display = "none", 300);
+    // The opening screen plays through (about 1.6 seconds) before it lets go,
+    // so a fast sign-in does not flash it away mid-animation.
+    const wait = Math.max(0, 1600 - performance.now());
+    setTimeout(() => {
+        loadingScreen.classList.add("hidden");
+        setTimeout(() => loadingScreen.style.display = "none", 850);
+    }, wait);
 }
 
 function showSignin() {
@@ -1442,6 +1452,223 @@ window.olfGetEmployees = async function () {
         list.push({ id: String(d.id || "").trim(), ...d.data() });
     });
     return list;
+};
+
+/* ====================================
+   ROOM BOOKING (Firestore)
+
+   Collections
+     roomConfig/{roomId}           optional per-room overrides: name, label, active, order
+     roomBookings/{bookingId}      one document per booking
+     roomSlots/{roomId_date_HHMM}  one document per 15 minutes of a booking
+
+   The slot documents are what make double-booking impossible: a booking
+   claims every 15-minute slot it covers inside ONE transaction, and a slot
+   that already exists makes the whole booking fail. rooms.js talks to this
+   through window.olfRooms only, so the page itself never imports Firebase.
+==================================== */
+
+const RB_OPEN = 9 * 60, RB_CLOSE = 19 * 60, RB_STEP = 15, RB_HORIZON_DAYS = 30;
+// The CEO, COO and CoS spaces can be marked "present". While one is, that space cannot be booked today.
+const RB_PRESENCE_IDS = ["ceo", "coo", "cos"];
+function rbPresenceMap(snap) {
+    const out = {};
+    snap.forEach(d => {
+        const v = d.data() || {};
+        out[d.id] = { present: v.present === true, byName: String(v.byName || v.by || ""), at: v.at && v.at.toMillis ? v.at.toMillis() : 0 };
+    });
+    return out;
+}
+
+function rbPad(n) { return n < 10 ? "0" + n : String(n); }
+function rbIst() {
+    const d = new Date(Date.now() + 5.5 * 3600000);
+    return {
+        date: d.getUTCFullYear() + "-" + rbPad(d.getUTCMonth() + 1) + "-" + rbPad(d.getUTCDate()),
+        min: d.getUTCHours() * 60 + d.getUTCMinutes()
+    };
+}
+function rbDay(dateStr) {
+    const p = String(dateStr).split("-");
+    return new Date(Date.UTC(+p[0], +p[1] - 1, +p[2]));
+}
+function rbSlotIds(roomId, date, startMin, endMin) {
+    const ids = [];
+    for (let m = startMin; m < endMin; m += RB_STEP) ids.push(roomId + "_" + date + "_" + rbPad(Math.floor(m / 60)) + rbPad(m % 60));
+    return ids;
+}
+// Checks the rules of the booking itself. The Firestore rules repeat the important ones.
+function rbValidate(b, opts) {
+    if (!b || !b.roomId) throw new Error("Choose a space.");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(String(b.date || ""))) throw new Error("Choose a date.");
+    if (!Number.isInteger(b.startMin) || !Number.isInteger(b.endMin)) throw new Error("Choose a start and end time.");
+    if (b.startMin < RB_OPEN || b.endMin > RB_CLOSE || b.endMin <= b.startMin) throw new Error("Choose a time between 9:00 am and 7:00 pm.");
+    if (rbDay(b.date).getUTCDay() === 0) throw new Error("Spaces are closed on Sundays.");
+    const now = rbIst();
+    if (b.date < now.date || (b.date === now.date && b.endMin <= now.min)) throw new Error("That time has already passed.");
+    if (b.date === now.date && b.startMin < now.min - 2 && !(opts && opts.allowPastStart)) throw new Error("That start time has already passed.");
+    const last = new Date(rbDay(now.date).getTime() + RB_HORIZON_DAYS * 86400000);
+    if (rbDay(b.date) > last) throw new Error("You can book up to " + RB_HORIZON_DAYS + " days ahead.");
+    const title = String(b.title || "").trim();
+    if (!title) throw new Error("Enter a title.");
+    if (title.length > 120) throw new Error("Keep the title under 120 characters.");
+}
+// Bookings are exact minutes. A clash is checked against one small record per space and date (roomDays), inside a transaction.
+function rbDayRef(roomId, date) { return doc(db, "roomDays", roomId + "_" + date); }
+function rbHit(items, s, e, exceptId) {
+    for (const id of Object.keys(items || {})) {
+        if (id === exceptId) continue;
+        const it = items[id];
+        if (it && it.s < e && s < it.e) return it;
+    }
+    return null;
+}
+// Older bookings were kept in 15-minute slot records. They still count: any block they hold that touches the new time is taken.
+function rbLegacyIds(roomId, date, s, e) {
+    return rbSlotIds(roomId, date, Math.floor(s / RB_STEP) * RB_STEP, Math.ceil(e / RB_STEP) * RB_STEP);
+}
+function rbCleanAttendees(list) {
+    return (Array.isArray(list) ? list : []).slice(0, 30).map(a => ({
+        name: String((a && a.name) || "").slice(0, 80),
+        email: String((a && a.email) || "").toLowerCase().slice(0, 120)
+    })).filter(a => a.name || a.email);
+}
+
+window.olfRooms = {
+    user() {
+        const u = window.__olfUser || {};
+        const email = String(u.email || auth.currentUser?.email || "").toLowerCase();
+        return { email, name: u.displayName || auth.currentUser?.displayName || email, isAdmin: email === ORG_ADMIN_EMAIL };
+    },
+
+    // Who is in: anyone signed in can see it and can change it.
+    async loadPresence() { return rbPresenceMap(await getDocs(collection(db, "roomPresence"))); },
+    watchPresence(onData, onError) {
+        return onSnapshot(collection(db, "roomPresence"), snap => onData(rbPresenceMap(snap)), err => { if (onError) onError(err); });
+    },
+    async setPresence(roomId, present) {
+        const me = this.user();
+        if (!me.email) throw new Error("Sign in again to do this.");
+        if (RB_PRESENCE_IDS.indexOf(roomId) < 0) throw new Error("This space has no present setting.");
+        await setDoc(doc(db, "roomPresence", roomId), { present: !!present, by: me.email, byName: me.name, at: serverTimestamp() });
+    },
+
+    async loadConfig() {
+        const snap = await getDocs(collection(db, "roomConfig"));
+        const out = {};
+        snap.forEach(d => { out[d.id] = d.data(); });
+        return out;
+    },
+
+    async saveConfig(roomId, cfg) {
+        if (!this.user().isAdmin) throw new Error("Only an admin can change the spaces.");
+        await setDoc(doc(db, "roomConfig", roomId), {
+            name: String(cfg.name || "").trim().slice(0, 40),
+            label: String(cfg.label || "").trim().slice(0, 40),
+            active: cfg.active !== false,
+            order: Number.isFinite(cfg.order) ? cfg.order : 0,
+            updatedAt: serverTimestamp()
+        }, { merge: true });
+    },
+
+    // Live list of the bookings of one day. Returns the function that stops listening.
+    watchDay(date, onData, onError) {
+        const q = query(collection(db, "roomBookings"), where("date", "==", date));
+        return onSnapshot(q, snap => onData(snap.docs.map(d => ({ id: d.id, ...d.data() }))), err => { if (onError) onError(err); });
+    },
+
+    async myBookings() {
+        const me = this.user();
+        const snap = await getDocs(query(collection(db, "roomBookings"), where("bookedBy", "==", me.email)));
+        return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    },
+
+    async createBooking(b) {
+        const me = this.user();
+        if (!me.email) throw new Error("Sign in again to book a space.");
+        rbValidate(b);
+        const ref = doc(collection(db, "roomBookings")), dayRef = rbDayRef(b.roomId, b.date);
+        const legacy = rbLegacyIds(b.roomId, b.date, b.startMin, b.endMin);
+        await runTransaction(db, async (tx) => {
+            if (RB_PRESENCE_IDS.indexOf(b.roomId) > -1 && b.date === rbIst().date) {
+                const ps = await tx.get(doc(db, "roomPresence", b.roomId));
+                if (ps.exists() && ps.data().present === true) throw new Error("This person is present, so the space can not be booked today.");
+            }
+            const ds = await tx.get(dayRef);
+            const items = ds.exists() ? (ds.data().items || {}) : {};
+            if (rbHit(items, b.startMin, b.endMin)) throw new Error("SLOT_TAKEN");
+            const ls = await Promise.all(legacy.map(id => tx.get(doc(db, "roomSlots", id))));
+            if (ls.some(sn => sn.exists())) throw new Error("SLOT_TAKEN");
+            tx.set(ref, {
+                roomId: b.roomId, date: b.date, startMin: b.startMin, endMin: b.endMin, v: 2,
+                title: String(b.title).trim(), notes: String(b.notes || "").slice(0, 500),
+                attendees: rbCleanAttendees(b.attendees),
+                bookedBy: me.email, bookedByName: me.name,
+                createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+            });
+            tx.set(dayRef, { items: Object.assign({}, items, { [ref.id]: { s: b.startMin, e: b.endMin, by: me.email } }) });
+        });
+        return ref.id;
+    },
+
+    // Change the time, title, notes or attendees of your own booking.
+    async updateBooking(id, b) {
+        const me = this.user();
+        const ref = doc(db, "roomBookings", id);
+        await runTransaction(db, async (tx) => {
+            const cur = await tx.get(ref);
+            if (!cur.exists()) throw new Error("That booking no longer exists.");
+            const old = cur.data();
+            if (old.bookedBy !== me.email) throw new Error("You can only change your own bookings.");
+            const next = Object.assign({}, old, b, { roomId: old.roomId, date: old.date });
+            rbValidate(next, { allowPastStart: next.startMin === old.startMin || next.startMin === old.fromMin });
+            const dayRef = rbDayRef(old.roomId, old.date);
+            const ds = await tx.get(dayRef);
+            const items = ds.exists() ? (ds.data().items || {}) : {};
+            if (rbHit(items, next.startMin, next.endMin, id)) throw new Error("SLOT_TAKEN");
+            const oldLegacy = old.v === 2 ? [] : rbSlotIds(old.roomId, old.date, old.startMin, old.endMin);
+            const newLegacy = rbLegacyIds(old.roomId, old.date, next.startMin, next.endMin).filter(x => oldLegacy.indexOf(x) < 0);
+            const ls = await Promise.all(newLegacy.map(sid => tx.get(doc(db, "roomSlots", sid))));
+            if (ls.some(sn => sn.exists())) throw new Error("SLOT_TAKEN");
+            oldLegacy.forEach(sid => tx.delete(doc(db, "roomSlots", sid)));
+            tx.set(dayRef, { items: Object.assign({}, items, { [id]: { s: next.startMin, e: next.endMin, by: old.bookedBy } }) });
+            tx.update(ref, {
+                startMin: next.startMin, endMin: next.endMin, v: 2, fromMin: null, toMin: null,
+                title: String(next.title).trim(), notes: String(next.notes || "").slice(0, 500),
+                attendees: rbCleanAttendees(next.attendees), updatedAt: serverTimestamp()
+            });
+        });
+    },
+
+    // The person who booked it, or an admin, can cancel.
+    async cancelBooking(id) {
+        const me = this.user();
+        const ref = doc(db, "roomBookings", id);
+        await runTransaction(db, async (tx) => {
+            const cur = await tx.get(ref);
+            if (!cur.exists()) return;
+            const old = cur.data();
+            if (old.bookedBy !== me.email && !me.isAdmin) throw new Error("You can only cancel your own bookings.");
+            const dayRef = rbDayRef(old.roomId, old.date);
+            const ds = await tx.get(dayRef);
+            if (old.v !== 2) rbSlotIds(old.roomId, old.date, old.startMin, old.endMin).forEach(sid => tx.delete(doc(db, "roomSlots", sid)));
+            if (ds.exists()) {
+                const items = Object.assign({}, ds.data().items || {});
+                if (items[id]) { delete items[id]; tx.set(dayRef, { items }); }
+            }
+            tx.delete(ref);
+        });
+    },
+
+    // Active staff, for the attendees list.
+    async staff() {
+        const rows = await window.olfGetEmployees();
+        return rows.filter(r => {
+            const st = String(r["Status"] || r["Employee status"] || r["Employee Status"] || r.status || "").trim().toLowerCase();
+            return st !== "inactive" && String(r.Name || "").trim();
+        }).map(r => ({ name: String(r.Name).trim(), email: String(r.Email || "").trim().toLowerCase(), dept: String(r.Dept || "").trim() }))
+          .sort((a, b) => a.name.localeCompare(b.name));
+    }
 };
 
 /* ====================================
@@ -2013,6 +2240,31 @@ async function setAwardTabLocked(key, locked) {
 // Retired page names still lead somewhere sensible (old links, bookmarks).
 const PAGE_ALIASES = { "expense-report": "er-dashboards", "data-dashboards": "er-dashboards" };
 
+/* ------------------------------------
+   REMEMBER THE PAGE ACROSS A RELOAD
+   The page that is open is kept in the address (#award-management), so a
+   reload - or a link sent to a colleague - comes back to that page instead
+   of going to Home. Only pages in the menu are accepted; anything else
+   (an old or mistyped address) simply means Home.
+------------------------------------ */
+function pageFromAddress() {
+    let raw = "";
+    try { raw = decodeURIComponent((location.hash || "").replace(/^#\/?/, "")).trim(); } catch (e) { raw = ""; }
+    const page = PAGE_ALIASES[raw] || raw;
+    if (!page || page === "home") return "home";
+    const inMenu = [...document.querySelectorAll("#appSidebar .nav-item")].some(el => el.dataset.page === page);
+    return inMenu ? page : "home";
+}
+function rememberPage(page) {
+    try {
+        const next = "#" + page;
+        if (location.hash !== next) history.replaceState(null, "", location.pathname + location.search + next);
+    } catch (e) { /* the address cannot be changed here: nothing is remembered and Home stays the start */ }
+}
+function forgetPage() {
+    try { history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
+}
+
 /* The menu's selected card is one piece that glides to the page you open,
    rather than jumping. It follows the menu as it opens and closes, and hides
    if the open page isn't in the menu for this person. */
@@ -2208,6 +2460,7 @@ window.navigate = async function (page) {
         }
     }
     currentPage = page;
+    rememberPage(page);
     if (window.olfTopbarShow) window.olfTopbarShow();
 
     // Google Analytics: one page_view per Staff Connect page opened
@@ -2237,6 +2490,7 @@ window.navigate = async function (page) {
 
     if (page === "home") {
         initHomePage();
+        if (window.RoomBooking && typeof window.RoomBooking.homeTile === "function") window.RoomBooking.homeTile();
     }
     else if (page === "employees") {
         initEmployeesPage();
@@ -2282,6 +2536,21 @@ window.navigate = async function (page) {
             window.SmartGoals.mount();
         }
     }
+
+    else if (page === "ho-plan-new") {
+        // The copy runs in its own frame: hand it the same plan-admin answer the live tab gets.
+        const user = window.__olfUser;
+        if (user) {
+            const isPlanAdmin = await isSmartGoalsAdmin(user.email.toLowerCase());
+            window.SMART_GOALS_USER = { email: user.email, isAdmin: isPlanAdmin };
+            const fw = document.getElementById("hpNewFrame")?.contentWindow;
+            if (fw && fw.SmartGoals && typeof fw.SmartGoals.setUser === "function") {
+                fw.SMART_GOALS_USER = window.SMART_GOALS_USER;
+                fw.SmartGoals.setUser(window.SMART_GOALS_USER);
+            }
+        }
+    }
+
 
     else if (page === "award-management") {
         // award.js reads window.__olfUser / window.__olfEmployee itself for the
@@ -2638,6 +2907,9 @@ async function initHomePage() {
     // Field snapshot: headline numbers from the Field Review System
     renderHomeFacts();
 
+    // Review Pulse: this month's HO Plan & Review and Field Review completion
+    renderHomePulse();
+
     // Local weather: the banner's sky follows it (refreshed every 30 minutes while Home is open)
     renderHomeWeather();
     clearInterval(homeWxTimer);
@@ -2799,18 +3071,23 @@ async function loadHomeFacts(sb) {
         }
     };
     // Programme reach only (no state / district / block counts or field-team numbers on Home)
+    // Newest "All Month" periods first. A month can be listed before its Vinoba report is
+    // uploaded (another report came in first), so step back to the newest month that has rows.
     const periods = await sb.from("data_periods").select("year,month").eq("week", 0)
-        .order("year", { ascending: false }).order("month", { ascending: false }).limit(1);
+        .order("year", { ascending: false }).order("month", { ascending: false }).limit(6);
     const facts = [];
     const add = (icon, color, value, label) => { if (value > 0) facts.push({ icon, color, value, label }); };
 
-    let when = "";
-    const p = periods && !periods.error && periods.data && periods.data[0];
-    if (p) {
-        const rows = await pages(() => sb.from("vinoba_v")            // the same view the Field Review dashboard reads
+    let when = "", p = null, rows = [];
+    const list = (periods && !periods.error && periods.data) || [];
+    for (const cand of list) {
+        const got = await pages(() => sb.from("vinoba_v")            // the same view the Field Review dashboard reads
             .select("total_schools,total_teachers,unique_schools_posting,unique_teachers_posting,total_posts,total_lifeskills,star_teachers,"
                   + "creative_writing,storytelling,poetry_recitation,spoken_english,spelling_bee")
-            .eq("year", p.year).eq("month", p.month).eq("week", 0));
+            .eq("year", cand.year).eq("month", cand.month).eq("week", 0));
+        if (got.some(r => (Number(r.total_schools) || 0) + (Number(r.total_posts) || 0) > 0)) { p = cand; rows = got; break; }
+    }
+    if (p) {
         const sum = (k) => rows.reduce((t, r) => t + (Number(r[k]) || 0), 0);
         const mon = MON[p.month - 1];
         when = mon + " " + p.year;
@@ -2858,6 +3135,258 @@ async function renderHomeFacts() {
         run.style.setProperty("--roll", Math.max(20, Math.round(half / 45)) + "s");   // ~45px a second
         box.classList.add("is-rolling");
     });
+}
+
+/* ── Home: Review Pulse ─────────────────────────────────────────────────
+   This calendar month's planning and review completion, as four cards. Each card
+   splits its whole team into three groups (red / amber / green) that add up to
+   the total; Admins can click a number to see the people in that group.
+     HO Monthly Plan      0 tasks · 1–10 tasks · more than 10 tasks
+     HO Monthly Review    not filled · filled, not fully scored by manager · every goal scored by manager
+     Field Weekly Review  0 weeks Done · some weeks · all weeks so far   (Weekly Summary rule)
+     Field Monthly Review not filled / incomplete · waiting for manager · done   (Monthly Summary rule)
+   Shared snapshot: the result is saved in home_pulse (Field Review project) and
+   reused by everyone for 30 minutes, so only one visit in 30 minutes reads the
+   review tables. Without that table each visitor works it out (10-minute page cache). */
+const PULSE_TTL = 30 * 60 * 1000;
+const PULSE_VERSION = 3;   // bump when the saved shape or rules change, so old snapshots are recomputed
+let homePulseCache = null;
+const PULSE_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+async function loadHoPulse(y, m) {
+    const sb = window.SG_SUPA && window.SG_SUPA._client;
+    if (!sb) return null;
+    const month = PULSE_MONTHS[m - 1];
+    const startY = m >= 6 ? y : y - 1;
+    const ay = `June ${startY} - May ${startY + 1}`;          // how HO Plan & Review stores the academic year
+    const pages = async (build) => {
+        let out = [], from = 0;
+        for (;;) {
+            const { data, error } = await build().range(from, from + 999);
+            if (error) throw error;
+            out = out.concat(data || []);
+            if (!data || data.length < 1000) return out;
+            from += 1000;
+        }
+    };
+    const [members, tasks, reviews, staff] = await Promise.all([
+        pages(() => sb.from("members").select("id,name,dept,email").order("id")),
+        pages(() => sb.from("tasks").select("id,member").eq("year", ay).eq("month", month).order("id")),
+        pages(() => sb.from("reviews").select("id,member").eq("year", ay).eq("month", month).order("id")),
+        (window.olfGetEmployees ? window.olfGetEmployees() : Promise.resolve([]))
+            .catch(e => { console.warn("Review Pulse: Employees list not read, inactive staff not filtered:", e); return []; })
+    ]);
+    // Leave out members who are Inactive in the Employees tab. Matched by email first
+    // (accounts get renamed when staff change, so an active record with the email wins),
+    // then by name; a member not found in Employees at all is kept.
+    const low = (s) => String(s || "").trim().toLowerCase();
+    const actE = new Set(), offE = new Set(), actN = new Set(), offN = new Set();
+    staff.forEach(e => {
+        const on = isActiveEmployee(e), em = low(e.Email), nm = low(e.Name);
+        if (em) (on ? actE : offE).add(em);
+        if (nm) (on ? actN : offN).add(nm);
+    });
+    const isOut = (m) => {
+        const em = low(m.email), nm = low(m.name);
+        if (em && actE.has(em)) return false;
+        if (em && offE.has(em)) return true;
+        if (nm && actN.has(nm)) return false;
+        return !!(nm && offN.has(nm));
+    };
+    // manager scores of this month's reviews (a few dozen reviews -> one or two requests)
+    let items = [];
+    const ids = reviews.map(r => r.id);
+    for (let i = 0; i < ids.length; i += 100) {
+        const part = ids.slice(i, i + 100);
+        items = items.concat(await pages(() => sb.from("review_items").select("pk,review_id,mgr_score").in("review_id", part).order("pk")));
+    }
+    const key = (s) => String(s || "").trim().toLowerCase();
+    const people = new Map();                                   // one entry per member name
+    members.forEach(r => { const k = key(r.name); if (k && !people.has(k) && !isOut(r)) people.set(k, { name: String(r.name).trim(), where: r.dept || "" }); });
+
+    const taskCount = {};
+    tasks.forEach(t => { const k = key(t.member); taskCount[k] = (taskCount[k] || 0) + 1; });
+    const itemsBy = {};
+    items.forEach(it => { (itemsBy[it.review_id] = itemsBy[it.review_id] || []).push(it); });
+    const best = {};                                            // a member's most complete review this month
+    reviews.forEach(r => {
+        const k = key(r.member), its = itemsBy[r.id] || [];
+        const scored = its.filter(it => it.mgr_score !== null && it.mgr_score !== undefined).length;
+        const st = its.length && scored === its.length ? 2 : 1;
+        if (!best[k] || st > best[k].st || (st === best[k].st && scored > best[k].scored)) best[k] = { st, scored, total: its.length };
+    });
+
+    const plan = { zero: [], few: [], many: [] }, review = { none: [], self: [], mgr: [] };
+    people.forEach((p, k) => {
+        const n = taskCount[k] || 0;
+        plan[n === 0 ? "zero" : (n <= 10 ? "few" : "many")].push({ ...p, note: n + (n === 1 ? " task" : " tasks") });
+        const b = best[k];
+        if (!b) review.none.push({ ...p, note: "No review this month" });
+        else if (b.st === 2) review.mgr.push({ ...p, note: `All ${b.total} goal rows scored by manager` });
+        else review.self.push({ ...p, note: b.total ? `${b.scored} of ${b.total} goal rows scored by manager` : "Filled, no goal rows yet" });
+    });
+    const byName = (a, b) => a.name.localeCompare(b.name);
+    [plan, review].forEach(g => Object.values(g).forEach(list => list.sort(byName)));
+    return { members: people.size, plan, review };
+}
+
+async function loadHomePulse() {
+    const now = new Date(), y = now.getFullYear(), m = now.getMonth() + 1;
+    const ym = String(y) + String(m).padStart(2, "0");
+    const fsb = window.posSupabase;
+    let snap = null;
+    if (fsb) {
+        try {
+            const r = await fsb.from("home_pulse").select("data,computed_at").eq("period", ym).maybeSingle();
+            if (!r.error && r.data && r.data.data && r.data.data.v === PULSE_VERSION) snap = r.data;
+        } catch (e) { /* table not set up yet: work it out below */ }
+    }
+    if (snap && Date.now() - Date.parse(snap.computed_at) < PULSE_TTL) return { ...snap.data, at: snap.computed_at };
+
+    const [field, ho] = await Promise.all([
+        (window.FTRDashboard && window.FTRDashboard.homePulse && fsb)
+            ? window.FTRDashboard.homePulse(y, m).catch(e => { console.warn("Review Pulse (Field) not loaded:", e); return null; })
+            : null,
+        loadHoPulse(y, m).catch(e => { console.warn("Review Pulse (HO) not loaded:", e); return null; })
+    ]);
+    if (!field && !ho) return snap ? { ...snap.data, at: snap.computed_at } : null;
+    const data = { v: PULSE_VERSION, ym, field, ho };
+    const at = new Date().toISOString();
+    if (fsb && field && ho) {   // only share a complete result
+        fsb.from("home_pulse").upsert({ period: ym, data, computed_at: at }, { onConflict: "period" })
+            .then(r => { if (r.error && !/home_pulse/.test(r.error.message || "")) console.warn("Review Pulse not saved:", r.error); }, () => {});
+    }
+    return { ...data, at };
+}
+
+// The four cards, built from the loaded data. Each segment: [group key, tone, label].
+function homePulseCards(d) {
+    const mon = PULSE_MONTHS[Number(String(d.ym).slice(4, 6)) - 1] || "";
+    const cards = [];
+    if (d.ho && d.ho.members > 0) {
+        const n = d.ho.members;
+        cards.push({ id: "hoPlan", team: "ho", title: "HO Monthly Plan", sub: `${mon} plan · ${n} members`, total: n, groups: d.ho.plan,
+            segs: [["zero", "red", "have filled 0 tasks"], ["few", "amber", "have filled 1–10 tasks"], ["many", "green", "have filled more than 10 tasks"]] });
+        cards.push({ id: "hoRev", team: "ho", title: "HO Monthly Review", sub: `${mon} review · ${n} members`, total: n, groups: d.ho.review,
+            segs: [["none", "red", "have not filled the monthly review"], ["self", "amber", "filled, not yet scored by manager"], ["mgr", "green", "filled and scored by manager"]] });
+    }
+    if (d.field && d.field.people > 0 && d.field.weekGroups) {
+        const f = d.field, n = f.people, wk = (f.weeks || []).length;
+        if (wk) cards.push({ id: "fWeek", team: "field", title: "Field Weekly Review", sub: `${wk} week${wk > 1 ? "s" : ""} so far this month · ${n} PO · PM · DM`, total: n, groups: f.weekGroups,
+            segs: [["none", "red", "completed 0 weeks"], ["some", "amber", "completed some weeks"], ["all", "green", `completed all ${wk} week${wk > 1 ? "s" : ""}`]] });
+        cards.push({ id: "fMon", team: "field", title: "Field Monthly Review", sub: `${mon} review · ${n} PO · PM · DM`, total: n, groups: f.monthGroups,
+            segs: [["none", "red", "not filled / incomplete"], ["partial", "amber", "filled, waiting for manager"], ["done", "green", "filled and reviewed by manager"]] });
+    }
+    return cards;
+}
+
+async function renderHomePulse() {
+    const box = document.getElementById("homePulse"), grid = document.getElementById("homePulseGrid");
+    if (!box || !grid) return;
+    try {
+        if (!homePulseCache || Date.now() - homePulseCache.t > 10 * 60 * 1000) {
+            homePulseCache = { t: Date.now(), data: await loadHomePulse() };
+        }
+    } catch (err) {
+        console.warn("Review Pulse not loaded:", err);
+        return;
+    }
+    const d = homePulseCache.data;
+    if (!d || !document.body.contains(box)) return;
+    const cards = homePulseCards(d);
+    if (!cards.length) return;
+
+    const fmt = (v) => Number(v || 0).toLocaleString("en-IN");
+    const canOpen = currentRole === "Admin";
+    grid.innerHTML = cards.map(c => {
+        const counts = c.segs.map(s => (c.groups[s[0]] || []).length);
+        const stats = c.segs.map((s, i) => {
+            const inner = `<span class="hm-pc-num"><b>${fmt(counts[i])}</b><span>/ ${fmt(c.total)}</span></span><span class="hm-pc-lbl">${escHtml(s[2])}</span>`;
+            return canOpen && counts[i]
+                ? `<button type="button" class="hm-pc-stat is-${s[1]}" data-pulse="${c.id}|${s[0]}" title="See who">${inner}</button>`
+                : `<div class="hm-pc-stat is-${s[1]}">${inner}</div>`;
+        }).join("");
+        const bar = c.segs.map((s, i) => counts[i] ? `<i class="is-${s[1]}" style="flex:${counts[i]}"></i>` : "").join("");
+        return `<article class="hm-pc hm-pc--${c.team}"><header class="hm-pc-head"><span class="hm-pc-title">${escHtml(c.title)}</span>`
+            + `<span class="hm-pc-sub">${escHtml(c.sub)}</span></header>`
+            + `<div class="hm-pc-stats">${stats}</div><div class="hm-pc-bar" aria-hidden="true">${bar}</div></article>`;
+    }).join("");
+
+    const [yy, mm] = [Number(String(d.ym).slice(0, 4)), Number(String(d.ym).slice(4, 6))];
+    document.getElementById("homePulseWhen").textContent = `${PULSE_MONTHS[mm - 1] || ""} ${yy}`;
+    const at = d.at ? new Date(d.at) : null;
+    document.getElementById("homePulseUpd").textContent = (at && !isNaN(at)
+        ? "Updated " + at.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true }) : "")
+        + (canOpen ? " · click a number to see who" : "");
+
+    // Collapsed by default (every visit). While closed, the head shows one small
+    // red / amber / green bar per card; clicking the head opens the four cards.
+    const short = { hoPlan: "HO Plan", hoRev: "HO Review", fWeek: "Field Weekly", fMon: "Field Monthly" };
+    document.getElementById("homePulsePeek").innerHTML = cards.map(c => {
+        const bar = c.segs.map(s => {
+            const n = (c.groups[s[0]] || []).length;
+            return n ? `<i class="is-${s[1]}" style="flex:${n}"></i>` : "";
+        }).join("");
+        return `<span class="hm-peek">${escHtml(short[c.id] || c.title)}<span class="hm-peek-bar">${bar}</span></span>`;
+    }).join("");
+    const toggle = document.getElementById("homePulseToggle");
+    if (toggle && !toggle.dataset.wired) {
+        toggle.dataset.wired = "1";
+        toggle.addEventListener("click", () => {
+            const open = !box.classList.contains("is-open");
+            box.classList.toggle("is-open", open);
+            grid.hidden = !open;
+            toggle.setAttribute("aria-expanded", String(open));
+        });
+    }
+    box.hidden = false;
+
+    if (canOpen && !grid.dataset.wired) {
+        grid.dataset.wired = "1";
+        grid.addEventListener("click", (e) => {
+            const btn = e.target.closest("[data-pulse]");
+            if (!btn) return;
+            const [cid, seg] = btn.dataset.pulse.split("|");
+            const card = homePulseCards(homePulseCache.data).find(c => c.id === cid);
+            const s = card && card.segs.find(x => x[0] === seg);
+            if (card && s) openPulseList(card, s);
+        });
+    }
+}
+
+// Admin pop-up: the people in one group, searchable.
+function openPulseList(card, seg) {
+    let modal = document.getElementById("hmPulseModal");
+    if (!modal) {
+        modal = document.createElement("div");
+        modal.id = "hmPulseModal";
+        modal.className = "hm-pl-back";
+        modal.innerHTML = `<div class="hm-pl" role="dialog" aria-modal="true" aria-labelledby="hmPlTitle">
+            <div class="hm-pl-head"><div><div class="hm-pl-kicker" id="hmPlKicker"></div><div class="hm-pl-title" id="hmPlTitle"></div></div>
+            <button type="button" class="hm-pl-x" id="hmPlClose" aria-label="Close">×</button></div>
+            <input type="search" class="hm-pl-q" id="hmPlQ" placeholder="Search name, department or district…">
+            <div class="hm-pl-list" id="hmPlList"></div></div>`;
+        document.body.appendChild(modal);
+        const close = () => { modal.hidden = true; };
+        modal.addEventListener("click", (e) => { if (e.target === modal) close(); });
+        modal.querySelector("#hmPlClose").addEventListener("click", close);
+        document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !modal.hidden) close(); });
+    }
+    const people = card.groups[seg[0]] || [];
+    const paint = () => {
+        const q = (modal.querySelector("#hmPlQ").value || "").trim().toLowerCase();
+        const rows = people.filter(p => !q || [p.name, p.where, p.role].join(" ").toLowerCase().includes(q));
+        modal.querySelector("#hmPlList").innerHTML = rows.length
+            ? rows.map((p, i) => `<div class="hm-pl-row"><span class="hm-pl-n">${i + 1}</span><div class="hm-pl-who"><b>${escHtml(p.name)}</b>`
+                + `<small>${escHtml([p.role, p.where].filter(Boolean).join(" · "))}</small></div><span class="hm-pl-note">${escHtml(p.note || "")}</span></div>`).join("")
+            : `<div class="hm-pl-empty">No one matches.</div>`;
+    };
+    modal.querySelector("#hmPlKicker").textContent = card.title;
+    modal.querySelector("#hmPlTitle").innerHTML = `<span class="hm-pl-dot is-${seg[1]}"></span>${people.length} ${people.length === 1 ? "person" : "people"} ${escHtml(seg[2])}`;
+    modal.querySelector("#hmPlQ").value = "";
+    modal.querySelector("#hmPlQ").oninput = paint;
+    paint();
+    modal.hidden = false;
 }
 
 /* ====================================

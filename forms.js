@@ -8,6 +8,16 @@
                Forms admin rights are not editable here; they live in
                SUPER_ADMINS in Code.gs.
 
+   Last quarter's answers: on a one-entry-per-employee form, a question can
+   link to a column of the Previous Answers tab in OLF Forms Data (set in
+   the builder). Once an employee is picked, that question shows a "Last
+   quarter" button that opens their previous answer in a pop-up.
+
+   Auto-fill: a question can fill itself in (today's date, a field from the
+   Employees page for the picked employee, or the tenure band worked out from
+   a joining date). Whatever is filled stays editable, and an entry being
+   edited keeps its saved answers.
+
    Repeat entries: when a form allows more than one submission per person,
    it must say what keeps those entries apart - one per employee, or one
    per date. That key is unique per person per form, so the same employee
@@ -70,7 +80,14 @@ var frmState = {
   detail: null,        // the form being inspected on the dashboard
   detailOpen: {},      // which respondents are expanded
   admins: [],
-  adminSearch: ''
+  adminSearch: '',
+  prevFields: [],      // Previous Answers columns a question can link to (admins)
+  prevRows: 0,
+  detailFields: [],    // Employee Details columns a question can fill from (admins)
+  detailRows: 0,
+  prev: {},            // 'formId|email' -> { state, data } for last-quarter answers
+  details: null,       // Employee Details values sent with the open form
+  empFull: null        // Promise of { email -> full Employees record }, loaded on demand
 };
 
 /* --------------------------------------------------------- 3. transport */
@@ -220,7 +237,11 @@ function frmWriteCache() {
       email: u ? u.email : '',
       isAdmin: frmState.isAdmin,
       forms: frmState.forms,
-      mine: frmState.mine
+      mine: frmState.mine,
+      prevFields: frmState.prevFields,
+      prevRows: frmState.prevRows,
+      detailFields: frmState.detailFields,
+      detailRows: frmState.detailRows
     }));
   } catch (e) {}
 }
@@ -413,6 +434,10 @@ function frmInit(force) {
       frmState.isAdmin = !!cached.isAdmin;
       frmState.forms = cached.forms || [];
       frmState.mine = cached.mine || [];
+      frmState.prevFields = cached.prevFields || [];
+      frmState.prevRows = cached.prevRows || 0;
+      frmState.detailFields = cached.detailFields || [];
+      frmState.detailRows = cached.detailRows || 0;
       frmRender();
     } else {
       root.innerHTML = '<div class="frm-blank">Loading your forms\u2026</div>';
@@ -445,6 +470,10 @@ function frmBootstrap(showBusy) {
     frmState.user = d.user;
     frmState.forms = d.forms || [];
     frmState.mine = d.myResponses || [];
+    frmState.prevFields = d.prevFields || [];
+    frmState.prevRows = d.prevRows || 0;
+    frmState.detailFields = d.detailFields || [];
+    frmState.detailRows = d.detailRows || 0;
     frmWriteCache();
     frmSetStatus('');
     frmRender();
@@ -783,6 +812,8 @@ function frmOpenForm(formId) {
     frmState.openForm = d.form;
     frmState.myEntries = d.myEntries || [];
     frmState.taken = d.takenKeys || [];
+    frmState.prev = {};
+    frmState.details = frmDetailsIndex(d.employeeDetails);
     frmState.editingId = null;
     frmState.entryKey = '';
     frmState.submitId = null;
@@ -897,14 +928,28 @@ function frmRenderFill() {
 
   if (multi) html += frmKeyField(f, editing);
 
+  var withPrev = frmPrevOn(f);
   html += '<div class="frm-qs">';
   f.questions.forEach(function (q, i) {
-    html += '<div class="frm-q">' +
-      '<label class="frm-q__label" for="frm_f_' + frmEsc(q.id) + '">' +
+    var label = '<label class="frm-q__label" for="frm_f_' + frmEsc(q.id) + '">' +
         '<span class="frm-q__n">' + (i + 1) + '</span>' + frmEsc(q.label) +
         (q.required ? '<span class="frm-star" title="Required">*</span>' : '') +
-      '</label>' +
-      (q.help ? '<p class="frm-q__help">' + frmEsc(q.help) + '</p>' : '') +
+        frmAutoChip(q) +
+      '</label>';
+    if (withPrev && q.prev) {
+      label = '<div class="frm-q__head">' + label +
+        '<button type="button" class="frm-prevbtn" data-q="' + frmEsc(q.id) +
+          '" data-state="pick" disabled onclick="frmShowPrev(\'' +
+          frmEsc(q.id) + '\')">' + frmPrevIcon() +
+          '<span class="frm-prevbtn__t">Last quarter</span></button>' +
+      '</div>';
+    }
+    var autoState = (/^details:/.test(q.autofill || '') || q.autofill === 'tenure')
+      ? '<div class="frm-autostate" data-q="' + frmEsc(q.id) + '" role="status" hidden></div>'
+      : '';
+    html += '<div class="frm-q">' + label +
+      frmHelpHtml(q.help) +
+      autoState +
       frmFieldHtml(q) +
     '</div>';
   });
@@ -925,6 +970,8 @@ function frmRenderFill() {
   document.getElementById('frmRoot').innerHTML = html;
 
   if (editing) frmFillAnswers(f, editing.answers || {});
+  if (withPrev) frmLoadPrev(frmPrevKey());
+  frmAutoApply();
 }
 
 function frmEntriesList(f) {
@@ -1034,6 +1081,8 @@ function frmKeyField(f, editing) {
 function frmKeyChanged() {
   var el = document.getElementById('frmEntryKey');
   frmState.entryKey = el ? el.value : '';
+  if (frmState.openForm && frmPrevOn(frmState.openForm)) frmLoadPrev(frmPrevKey());
+  frmAutoApply();
 }
 
 function frmAddEntry() {
@@ -1077,6 +1126,54 @@ function frmScrollToEntry() {
   }
 }
 
+/**
+ * A question's hint. One line stays a plain line, as before. A hint written
+ * over several lines is laid out as separate rows:
+ *   "Key Element: ..."   a row with the label in bold (any "Label:" start)
+ *   "• ..." or "- ..."   bullet list
+ *   "1. ..."             numbered list
+ * Everything is escaped; nothing in a hint is treated as HTML.
+ */
+function frmHelpHtml(text) {
+  var t = String(text == null ? '' : text).replace(/\r/g, '').trim();
+  if (!t) return '';
+  if (t.indexOf('\n') === -1) return '<p class="frm-q__help">' + frmEsc(t) + '</p>';
+
+  var out = [], list = null;
+  var close = function () { if (list) { out.push('</' + list + '>'); list = null; } };
+  t.split('\n').forEach(function (raw) {
+    var line = raw.trim();
+    var m;
+    if (!line) { close(); return; }
+    if ((m = line.match(/^[•\-*]\s+([\s\S]+)$/))) {
+      if (list !== 'ul') { close(); out.push('<ul class="frm-qh__list">'); list = 'ul'; }
+      out.push('<li>' + frmEsc(m[1]) + '</li>');
+      return;
+    }
+    if ((m = line.match(/^\d{1,2}[.)]\s+([\s\S]+)$/))) {
+      if (list !== 'ol') { close(); out.push('<ol class="frm-qh__list frm-qh__list--num">'); list = 'ol'; }
+      out.push('<li>' + frmEsc(m[1]) + '</li>');
+      return;
+    }
+    close();
+    if ((m = line.match(/^([A-Z][^:]{0,40}):\s*([\s\S]*)$/))) {
+      out.push('<div class="frm-qh__row"><b class="frm-qh__k">' + frmEsc(m[1]) + ':</b>' +
+        (m[2] ? ' <span class="frm-qh__v">' + frmEsc(m[2]) + '</span>' : '') + '</div>');
+      return;
+    }
+    out.push('<div class="frm-qh__row">' + frmEsc(line) + '</div>');
+  });
+  close();
+  return '<div class="frm-q__help frm-qh">' + out.join('') + '</div>';
+}
+
+/** A rating choice such as "4 — Clear and organised: ..." gets its title in bold. */
+function frmOptHtml(o) {
+  var m = String(o).match(/^((?:[0-9]|NA)\s+—\s+[^:]{2,90}):\s+([\s\S]+)$/);
+  if (!m) return frmEsc(o);
+  return '<b class="frm-opt__head">' + frmEsc(m[1]) + ':</b> ' + frmEsc(m[2]);
+}
+
 function frmFieldHtml(q) {
   var n = 'frm_f_' + q.id;
   if (q.type === 'long_text') {
@@ -1099,13 +1196,13 @@ function frmFieldHtml(q) {
   if (q.type === 'radio' || q.type === 'yes_no') {
     return '<div class="frm-opts" id="' + n + '">' + q.options.map(function (o) {
       return '<label class="frm-opt"><input type="radio" name="' + n +
-             '" value="' + frmEsc(o) + '"><span>' + frmEsc(o) + '</span></label>';
+             '" value="' + frmEsc(o) + '"><span>' + frmOptHtml(o) + '</span></label>';
     }).join('') + '</div>';
   }
   if (q.type === 'checkbox') {
     return '<div class="frm-opts" id="' + n + '">' + q.options.map(function (o) {
       return '<label class="frm-opt"><input type="checkbox" name="' + n +
-             '" value="' + frmEsc(o) + '"><span>' + frmEsc(o) + '</span></label>';
+             '" value="' + frmEsc(o) + '"><span>' + frmOptHtml(o) + '</span></label>';
     }).join('') + '</div>';
   }
   return '<input class="frm-input" type="text" id="' + n + '">';
@@ -1408,7 +1505,557 @@ function frmTypeName(v) {
 
 function frmBlankQuestion(n) {
   return { id: 'q' + n, type: 'short_text', label: '', help: '',
-           required: false, options: [], correct: [], points: 1 };
+           required: false, options: [], correct: [], points: 1, prev: '',
+           autofill: '' };
+}
+
+/* ------------------------------------------------------------ auto-fill */
+
+/** What a question can fill in by itself. Employees fields are read for the
+    employee picked on a one-entry-per-employee form. */
+var FRM_AUTOFILL = [
+  { v: '',                           t: 'Nothing' },
+  { v: 'today',                      t: 'Today’s date' },
+  { v: 'employee:id',                t: 'Employee ID (Employees page)' },
+  { v: 'employee:District',          t: 'District (Employees page)' },
+  { v: 'employee:State',             t: 'State (Employees page)' },
+  { v: 'employee:Designation',       t: 'Designation (Employees page)' },
+  { v: 'employee:Reporting manager', t: 'Reporting manager (Employees page)' },
+  { v: 'employee:Location',          t: 'Location (Employees page)' },
+  { v: 'tenure',                     t: 'Tenure band, from the joining date question' }
+];
+
+function frmAutoName(v) {
+  for (var i = 0; i < FRM_AUTOFILL.length; i++) {
+    if (FRM_AUTOFILL[i].v === v) return FRM_AUTOFILL[i].t;
+  }
+  if (/^details:/.test(v)) return v.slice(8) + ' (Employee Details sheet)';
+  return /^employee:/.test(v) ? v.slice(9) + ' (Employees page)' : v;
+}
+
+function frmAutoChip(q) {
+  if (!q.autofill) return '';
+  var t = q.autofill === 'today' ? 'Today' :
+          q.autofill === 'tenure' ? 'From joining date' :
+          /^details:/.test(q.autofill) ? 'From Employee Details' : 'From Employees';
+  return '<span class="frm-autochip" title="Filled in for you. You can change it.">' +
+    frmEsc(t) + '</span>';
+}
+
+/** Full Employees records keyed by email, fetched once per page load. */
+function frmEmpFull() {
+  if (frmState.empFull) return frmState.empFull;
+  var load = (typeof window.olfGetEmployees === 'function')
+    ? window.olfGetEmployees()
+    : Promise.resolve(window.__olfEmployees || []);
+  frmState.empFull = Promise.resolve(load).then(function (list) {
+    var map = {};
+    (list || []).forEach(function (r) {
+      var email = String(r.Email || r.email || '').trim().toLowerCase();
+      if (email) map[email] = r;
+    });
+    return map;
+  }).catch(function (err) {
+    console.error('Forms: Employees details did not load:', err);
+    frmState.empFull = null;          // try again next time
+    return {};
+  });
+  return frmState.empFull;
+}
+
+/** A date written any of the usual ways, as yyyy-mm-dd, or ''. */
+function frmIsoDate(v) {
+  if (v && typeof v === 'object' && typeof v.toDate === 'function') v = v.toDate();
+  if (v instanceof Date && !isNaN(v.getTime())) {
+    return v.getFullYear() + '-' + ('0' + (v.getMonth() + 1)).slice(-2) + '-' +
+           ('0' + v.getDate()).slice(-2);
+  }
+  var t = String(v == null ? '' : v).trim();
+  var m;
+  // An Excel date that arrived as its serial number (e.g. 45946).
+  if (/^\d{5}(\.\d+)?$/.test(t) && +t > 20000 && +t < 80000) {
+    return frmIsoDate(new Date(Math.round((+t - 25569) * 86400000) +
+                               new Date().getTimezoneOffset() * 60000));
+  }
+  if ((m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/))) {
+    return m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2);
+  }
+  if ((m = t.match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{4})$/))) {        // dd-mm-yyyy
+    return m[3] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2);
+  }
+  if ((m = t.match(/^(\d{1,2})[ \-]([A-Za-z]{3})[A-Za-z]*[ \-,]+(\d{4})$/))) {   // 14-Mar-2025
+    var mi = FRM_MONTHS.map(function (x) { return x.toLowerCase(); })
+                       .indexOf(m[2].toLowerCase());
+    if (mi !== -1) return m[3] + '-' + ('0' + (mi + 1)).slice(-2) + '-' + ('0' + m[1]).slice(-2);
+  }
+  return '';
+}
+
+/** One Employees value, ready for a form field. */
+function frmEmpValue(rec, field, type) {
+  if (!rec) return '';
+  var v = field === 'id' ? rec.id : rec[field];
+  if (v == null) return '';
+  if (type === 'date') return frmIsoDate(v);
+  return String(v).split(';').map(function (x) { return x.trim(); })
+    .filter(function (x) { return !!x; }).join(', ');
+}
+
+/**
+ * Puts a value into a text, date or number field, but only over an empty
+ * field or a value this code put there itself. Anything the person typed
+ * is left alone.
+ */
+function frmAutoSet(q, value) {
+  var el = document.getElementById('frm_f_' + q.id);
+  if (!el || el.tagName === 'DIV') return;
+  var mine = el.getAttribute('data-auto');
+  if (el.value !== '' && el.value !== mine) return;
+  el.value = value || '';
+  if (value) el.setAttribute('data-auto', value); else el.removeAttribute('data-auto');
+}
+
+/** Whole months from one yyyy-mm-dd date to another. */
+function frmMonthsBetween(from, to) {
+  var a = from.split('-').map(Number), b = to.split('-').map(Number);
+  return (b[0] - a[0]) * 12 + (b[1] - a[1]) - (b[2] < a[2] ? 1 : 0);
+}
+
+/** Picks the tenure band from the joining date, unless the person chose one. */
+function frmAutoTenure() {
+  var f = frmState.openForm;
+  if (!f) return;
+  var tq = f.questions.filter(function (q) { return q.autofill === 'tenure'; })[0];
+  if (!tq) return;
+  var dates = f.questions.filter(function (q) { return q.type === 'date'; });
+  var jq = dates.filter(function (q) {
+    return /join/i.test(q.autofill || '') || /join/i.test(q.label || '');
+  })[0];
+  var rq = dates.filter(function (q) { return q.autofill === 'today'; })[0];
+  var jEl = jq && document.getElementById('frm_f_' + jq.id);
+  var rEl = rq && document.getElementById('frm_f_' + rq.id);
+  var joined = jEl ? frmIsoDate(jEl.value) : '';
+  var asOf = (rEl && frmIsoDate(rEl.value)) || frmToday();
+
+  var box = document.getElementById('frm_f_' + tq.id);
+  if (!box) return;
+  var radios = box.querySelectorAll('input[type="radio"]');
+  var picked = box.querySelector('input[type="radio"]:checked');
+  var mine = box.getAttribute('data-auto') || '';
+  if (picked && picked.value !== mine) return;          // the person chose one
+
+  var want = '';
+  if (joined && joined <= asOf) {
+    var months = frmMonthsBetween(joined, asOf);
+    var tests = months < 6 ? [/under\s*6|less than 6|0\s*(to|-)\s*5/i, 0] :
+                months < 12 ? [/6\s*(to|-)\s*1[12]/i, 1] :
+                              [/over\s*12|more than 12|12\s*or more/i, 2];
+    for (var i = 0; i < radios.length; i++) {
+      if (tests[0].test(radios[i].value)) { want = radios[i].value; break; }
+    }
+    if (!want && radios[tests[1]]) want = radios[tests[1]].value;
+  }
+  for (var k = 0; k < radios.length; k++) radios[k].checked = radios[k].value === want;
+  if (want) box.setAttribute('data-auto', want); else box.removeAttribute('data-auto');
+}
+
+/** Fills today's date, the picked employee's details and the tenure band. */
+function frmAutoApply() {
+  var f = frmState.openForm;
+  if (!f || frmState.view !== 'fill' || frmEditingEntry()) return;
+  var qs = f.questions.filter(function (q) { return !!q.autofill; });
+  if (!qs.length) return;
+
+  qs.forEach(function (q) {
+    if (q.autofill === 'today' && q.type === 'date') frmAutoSet(q, frmToday());
+  });
+  frmAutoWire();
+  frmAutoDetails();
+
+  var emp = qs.filter(function (q) { return /^employee:/.test(q.autofill); });
+  if (!emp.length || f.multiMode !== 'employee') { frmAutoTenure(); return; }
+
+  var key = String(frmState.entryKey || '').trim().toLowerCase();
+  if (!key) {
+    emp.forEach(function (q) { frmAutoSet(q, ''); });
+    frmAutoTenure();
+    return;
+  }
+  frmEmpFull().then(function (map) {
+    // The person may have moved on to another employee while this loaded.
+    if (String(frmState.entryKey || '').trim().toLowerCase() !== key) return;
+    var rec = map[key];
+    emp.forEach(function (q) {
+      frmAutoSet(q, frmEmpValue(rec, q.autofill.slice(9), q.type));
+    });
+    frmAutoTenure();
+  });
+}
+
+/** The Employee Details values sent with the form, indexed both ways. */
+function frmDetailsIndex(d) {
+  if (!d || !Array.isArray(d.rows)) return null;
+  var idx = { byEmail: {}, byId: {} };
+  d.rows.forEach(function (r) {
+    var email = String(r[0] || '').trim().toLowerCase();
+    var id = String(r[1] || '').replace(/\s+/g, '').toUpperCase();
+    if (email) idx.byEmail[email] = r[2] || {};       // a lower row wins
+    if (id) idx.byId[id] = r[2] || {};
+  });
+  return idx;
+}
+
+/**
+ * The line under a question filled from Employee Details: a loading bar
+ * while it is being looked up, a note when the employee is not in the tab,
+ * nothing once it is filled. The tenure band shows the bar too, since it
+ * waits on the joining date.
+ */
+function frmDetailsState(qs, state) {
+  var f = frmState.openForm;
+  var ids = qs.map(function (q) { return q.id; });
+  if (f && state === 'loading') {
+    f.questions.forEach(function (q) { if (q.autofill === 'tenure') ids.push(q.id); });
+  }
+  var all = document.querySelectorAll('#page-forms .frm-autostate');
+  for (var i = 0; i < all.length; i++) {
+    var el = all[i];
+    var on = ids.indexOf(el.getAttribute('data-q')) !== -1;
+    var isDet = qs.some(function (q) { return q.id === el.getAttribute('data-q'); });
+    if (on && state === 'loading') {
+      el.innerHTML = '<span class="frm-loadbar" aria-hidden="true"><span></span></span>' +
+        '<span class="frm-autostate__t">' + (isDet
+          ? 'Looking this up in Employee Details\u2026'
+          : 'Waiting for the joining date\u2026') + '</span>';
+      el.setAttribute('data-state', 'loading');
+      el.hidden = false;
+    } else if (on && isDet && state === 'none') {
+      el.innerHTML = '<span class="frm-autostate__t">Not in the Employee Details sheet ' +
+        '\u2014 type it in.</span>';
+      el.setAttribute('data-state', 'none');
+      el.hidden = false;
+    } else {
+      el.innerHTML = '';
+      el.removeAttribute('data-state');
+      el.hidden = true;
+    }
+  }
+}
+
+/**
+ * Fills the questions set to an Employee Details column. The values came
+ * with the form, so an employee found by email fills at once; one found
+ * only by Employee ID waits for the Employees list, with a loading bar.
+ */
+function frmAutoDetails() {
+  var f = frmState.openForm;
+  if (!f || frmState.view !== 'fill' || frmEditingEntry()) return;
+  var qs = f.questions.filter(function (q) { return /^details:/.test(q.autofill || ''); });
+  if (!qs.length) return;
+  var key = String(frmState.entryKey || '').trim().toLowerCase();
+  var idx = frmState.details || { byEmail: {}, byId: {} };
+  var apply = function (vals, state) {
+    qs.forEach(function (q) {
+      var v = String((vals || {})[q.id] == null ? '' : vals[q.id]);
+      frmAutoSet(q, q.type === 'date' ? frmIsoDate(v) : v);
+    });
+    frmDetailsState(qs, state);
+    frmAutoTenure();
+  };
+  if (!key) { apply(null, ''); return; }
+  if (idx.byEmail[key]) { apply(idx.byEmail[key], ''); return; }
+
+  apply(null, 'loading');
+  frmEmpFull().then(function (map) {
+    // The person may have moved on to another employee while this loaded.
+    if (String(frmState.entryKey || '').trim().toLowerCase() !== key) return;
+    var rec = map[key];
+    var id = rec && rec.id ? String(rec.id).replace(/\s+/g, '').toUpperCase() : '';
+    var vals = id ? idx.byId[id] : null;
+    apply(vals, vals ? '' : 'none');
+  });
+}
+
+/** Re-works the tenure band whenever a date on the form changes. Wired once. */
+function frmAutoWire() {
+  if (frmAutoWire.done) return;
+  frmAutoWire.done = true;
+  var onDate = function (e) {
+    var t = e.target;
+    if (t && t.type === 'date' && /^frm_f_/.test(t.id || '')) frmAutoTenure();
+  };
+  document.addEventListener('change', onDate, true);
+  document.addEventListener('input', onDate, true);
+}
+
+/** Builder: what this question fills in by itself. */
+function frmAutoField(q) {
+  var opts = FRM_AUTOFILL.slice();
+  (frmState.detailFields || []).forEach(function (name) {
+    opts.push({ v: 'details:' + name, t: name + ' (Employee Details sheet)' });
+  });
+  var known = opts.some(function (o) { return o.v === (q.autofill || ''); });
+  if (!known) opts.push({ v: q.autofill, t: frmAutoName(q.autofill) });
+  var d = frmState.draft || {};
+  var note = '';
+  if (/^(employee|details):/.test(q.autofill || '') &&
+      !(d.allowMultiple && d.multiMode === 'employee')) {
+    note = '<p class="frm-field__note frm-warnnote">Employees details are filled ' +
+      'only when the form takes one entry per employee.</p>';
+  }
+  if (q.autofill === 'tenure') {
+    note = '<p class="frm-field__note">Works from the date question whose text ' +
+      'mentions “joining”, counted up to the date set to today’s date ' +
+      '(or today). Choices should read “Under 6”, “6 to 12” and ' +
+      '“Over 12” months.</p>';
+  }
+  return '<div class="frm-field"><label>Fill in automatically ' +
+      '<span class="frm-soft">the person filling the form can still change it</span>' +
+    '</label>' +
+    '<select class="frm-input" data-f="autofill" onchange="frmSyncDraft();frmRender()">' +
+      opts.map(function (o) {
+        return '<option value="' + frmEsc(o.v) + '"' +
+          ((q.autofill || '') === o.v ? ' selected' : '') + '>' + frmEsc(o.t) + '</option>';
+      }).join('') +
+    '</select>' + note + '</div>';
+}
+
+/* ----------------------------------------------- last quarter's answers */
+
+/** True when this form can show last quarter's answers at all. */
+function frmPrevOn(f) {
+  if (!f || !f.allowMultiple || f.multiMode !== 'employee') return false;
+  return (f.questions || []).some(function (q) { return !!q.prev; });
+}
+
+
+/** The employee the open entry is for: the one being edited, or the one picked. */
+function frmPrevKey() {
+  var editing = frmEditingEntry();
+  var key = editing ? editing.entryKey : frmState.entryKey;
+  return String(key || '').trim().toLowerCase();
+}
+
+function frmPrevIcon() {
+  return '<svg class="frm-i frm-prevbtn__i" viewBox="0 0 24 24" aria-hidden="true">' +
+    '<path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 8v4l3 2"/></svg>';
+}
+
+/** Fetches one employee's previous answers once per opened form. */
+function frmLoadPrev(key) {
+  var f = frmState.openForm;
+  if (!f || !frmPrevOn(f)) return;
+  if (!key) { frmPaintPrev(); return; }
+  var ck = f.formId + '|' + key;
+  var have = frmState.prev[ck];
+  if (have && have.state !== 'error') { frmPaintPrev(); return; }
+
+  frmState.prev[ck] = { state: 'loading' };
+  frmPaintPrev();
+  // A read, so one quiet retry on a dropped request is safe. Employee
+  // Details values already came with the form, so they are not asked for.
+  frmApi('getPrevious', { formId: f.formId, entryKey: key, withDetails: false }, 1)
+    .then(function (d) {
+      frmState.prev[ck] = { state: d.found ? 'ok' : 'none', data: d };
+    }).catch(function (err) {
+      frmState.prev[ck] = { state: 'error', error: err.message };
+    }).then(function () {
+      if (frmState.openForm && frmState.openForm.formId === f.formId) frmPaintPrev();
+    });
+}
+
+/** Updates the buttons in place, so nothing typed into the form is lost. */
+function frmPaintPrev() {
+  var f = frmState.openForm;
+  if (!f) return;
+  var key = frmPrevKey();
+  var entry = key ? frmState.prev[f.formId + '|' + key] : null;
+  var btns = document.querySelectorAll('#page-forms .frm-prevbtn');
+  for (var i = 0; i < btns.length; i++) {
+    var b = btns[i];
+    var qid = b.getAttribute('data-q');
+    var state, text, tip;
+    if (!key) {
+      state = 'pick'; text = 'Last quarter';
+      tip = 'Choose an employee to see their answer from last quarter';
+    } else if (!entry || entry.state === 'loading') {
+      state = 'loading'; text = 'Loading…'; tip = '';
+    } else if (entry.state === 'error') {
+      state = 'error'; text = 'Last quarter — retry';
+      tip = entry.error || 'Could not load';
+    } else if (entry.state === 'none') {
+      state = 'none'; text = 'No review last quarter';
+      tip = 'This employee has no answers from the last review';
+    } else if (!String((entry.data.answers || {})[qid] || '').trim()) {
+      state = 'blank'; text = 'Not answered last quarter';
+      tip = 'This question was left blank in the last review';
+    } else {
+      state = 'ok'; text = 'Last quarter’s answer';
+      tip = 'Open what was recorded in ' + (entry.data.round || 'the last review');
+    }
+    b.setAttribute('data-state', state);
+    b.disabled = !(state === 'ok' || state === 'error');
+    b.title = tip;
+    var t = b.querySelector('.frm-prevbtn__t');
+    if (t) t.textContent = text;
+  }
+}
+
+/** The pop-up. Steps through every linked question for this employee. */
+function frmShowPrev(qid) {
+  var f = frmState.openForm;
+  var key = frmPrevKey();
+  var entry = (f && key) ? frmState.prev[f.formId + '|' + key] : null;
+  if (!entry) return;
+  if (entry.state === 'error') {
+    delete frmState.prev[f.formId + '|' + key];
+    frmLoadPrev(key);
+    return;
+  }
+  if (entry.state !== 'ok') return;
+
+  var d = entry.data;
+  var linked = f.questions.filter(function (q) { return !!q.prev; });
+  var at = 0;
+  linked.forEach(function (q, k) { if (q.id === qid) at = k; });
+  var host = document.getElementById('frmModal');
+  if (!host) return;
+  var opener = document.activeElement;
+
+  var close = function () {
+    document.removeEventListener('keydown', onKey);
+    host.hidden = true;
+    host.innerHTML = '';
+    host.onclick = null;
+    if (opener && opener.focus) opener.focus();
+  };
+  var onKey = function (e) {
+    if (e.key === 'Escape') close();
+    else if (e.key === 'ArrowRight' && at < linked.length - 1) { at++; paint(); }
+    else if (e.key === 'ArrowLeft' && at > 0) { at--; paint(); }
+  };
+  var paint = function () {
+    var q = linked[at];
+    var n = f.questions.indexOf(q) + 1;
+    var ans = String((d.answers || {})[q.id] || '').trim();
+    var who = [];
+    if (d.reviewer) who.push('Reviewed by <b>' + frmEsc(d.reviewer) + '</b>');
+    if (d.reviewDate) who.push('on ' + frmEsc(d.reviewDate));
+    host.innerHTML =
+      '<div class="frm-modal__sheet frm-prev" role="dialog" aria-modal="true" ' +
+        'aria-labelledby="frmPrevTitle">' +
+        '<div class="frm-prev__top">' +
+          '<span class="frm-prev__tag">' + frmPrevIcon() +
+            frmEsc(d.round || 'Last quarter') + '</span>' +
+          '<button type="button" class="frm-prev__x" id="frmPrevX" ' +
+            'aria-label="Close">×</button>' +
+        '</div>' +
+        '<p class="frm-prev__person">' + frmEsc(d.name || key) + '</p>' +
+        '<h2 class="frm-modal__title frm-prev__q" id="frmPrevTitle">' +
+          '<span class="frm-q__n">' + n + '</span>' + frmEsc(q.label) + '</h2>' +
+        '<div class="frm-prev__answer' + (ans ? '' : ' is-empty') + '">' +
+          (ans ? frmEsc(ans) : 'Not answered last quarter.') + '</div>' +
+        (who.length ? '<p class="frm-prev__who">' + who.join(' ') + '</p>' : '') +
+        '<div class="frm-prev__foot">' +
+          (linked.length > 1
+            ? '<div class="frm-prev__step">' +
+                '<button type="button" class="frm-btn frm-btn--tiny" id="frmPrevBack"' +
+                  (at === 0 ? ' disabled' : '') + ' aria-label="Previous question">' +
+                  '‹ Prev</button>' +
+                '<span class="frm-prev__count">' + (at + 1) + ' of ' +
+                  linked.length + '</span>' +
+                '<button type="button" class="frm-btn frm-btn--tiny" id="frmPrevNext"' +
+                  (at === linked.length - 1 ? ' disabled' : '') +
+                  ' aria-label="Next question">Next ›</button>' +
+              '</div>'
+            : '<span></span>') +
+          '<button type="button" class="frm-btn frm-btn--key" id="frmPrevClose">' +
+            'Close</button>' +
+        '</div>' +
+      '</div>';
+    document.getElementById('frmPrevX').onclick = close;
+    document.getElementById('frmPrevClose').onclick = close;
+    var back = document.getElementById('frmPrevBack');
+    var next = document.getElementById('frmPrevNext');
+    if (back) back.onclick = function () { if (at > 0) { at--; paint(); } };
+    if (next) next.onclick = function () {
+      if (at < linked.length - 1) { at++; paint(); }
+    };
+    document.getElementById('frmPrevClose').focus();
+  };
+
+  host.onclick = function (e) { if (e.target === host) close(); };
+  document.addEventListener('keydown', onKey);
+  host.hidden = false;
+  paint();
+}
+
+/** Loose comparison, so "Notes:" and "notes" are the same heading. */
+function frmPrevNorm(s) {
+  return String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+/** A Previous Answers column that looks like this question, if any. */
+function frmPrevSuggest(label) {
+  var a = frmPrevNorm(label);
+  if (a.length < 8) return '';
+  var fields = frmState.prevFields || [];
+  for (var i = 0; i < fields.length; i++) {
+    var b = frmPrevNorm(fields[i]);
+    if (b.length >= 8 && (a === b || a.indexOf(b) === 0 || b.indexOf(a) === 0)) {
+      return fields[i];
+    }
+  }
+  return '';
+}
+
+/** Builder: which previous answer, if any, this question shows. */
+function frmPrevLinkField(q, i) {
+  var fields = frmState.prevFields || [];
+  if (!fields.length && !q.prev) return '';
+  var d = frmState.draft || {};
+  var known = !q.prev || fields.indexOf(q.prev) !== -1;
+  var opts = '<option value="">Don’t show</option>';
+  fields.forEach(function (name) {
+    opts += '<option value="' + frmEsc(name) + '"' +
+      (q.prev === name ? ' selected' : '') + '>' + frmEsc(name) + '</option>';
+  });
+  if (!known) {
+    opts += '<option value="' + frmEsc(q.prev) + '" selected>' +
+      frmEsc(q.prev) + ' (not in Previous Answers)</option>';
+  }
+  var guess = q.prev ? '' : frmPrevSuggest(q.label);
+  var notes = '';
+  if (!known) {
+    notes += '<p class="frm-field__note frm-warnnote">No column with this heading ' +
+      'is in the Previous Answers tab now, so the button will say there is ' +
+      'no answer.</p>';
+  }
+  if (q.prev && !(d.allowMultiple && d.multiMode === 'employee')) {
+    notes += '<p class="frm-field__note frm-warnnote">Shown only when the form ' +
+      'takes one entry per employee.</p>';
+  }
+  if (guess) {
+    notes += '<p class="frm-field__note frm-prevguess">Looks like “' +
+      frmEsc(guess) + '” from last quarter. ' +
+      '<button type="button" class="frm-btn frm-btn--tiny" ' +
+        'onclick="frmLinkPrev(' + i + ')">Link it</button></p>';
+  }
+  return '<div class="frm-field frm-field--prev">' +
+    '<label>Show last quarter’s answer ' +
+      '<span class="frm-soft">a button beside the question opens it in a ' +
+      'pop-up once an employee is picked</span></label>' +
+    '<select class="frm-input" data-f="prev" onchange="frmSyncDraft();frmRender()">' +
+      opts + '</select>' + notes +
+  '</div>';
+}
+
+function frmLinkPrev(i) {
+  frmSyncDraft();
+  var q = frmState.draft.questions[i];
+  if (!q) return;
+  q.prev = frmPrevSuggest(q.label) || q.prev || '';
+  frmRender();
 }
 
 function frmNewForm() {
@@ -1447,7 +2094,7 @@ function frmDraftFrom(f) {
         id: q.id || ('q' + (i + 1)), type: q.type, label: q.label,
         help: q.help || '', required: !!q.required,
         options: q.options || [], correct: q.correct || [],
-        points: q.points || 1
+        points: q.points || 1, prev: q.prev || '', autofill: q.autofill || ''
       };
     })
   };
@@ -1898,6 +2545,11 @@ function frmBuilderQuestion(q, i, scored, total) {
         '<span class="frm-qcard__title' + (q.label ? '' : ' is-empty') + '">' +
           frmEsc(q.label || 'Untitled question') + '</span>' +
         '<span class="frm-qcard__type">' + frmEsc(frmTypeName(q.type)) + '</span>' +
+        (q.autofill ? '<span class="frm-qcard__auto" title="Fills in by itself: ' +
+          frmEsc(frmAutoName(q.autofill)) + '">Auto-fill</span>' : '') +
+        (q.prev ? '<span class="frm-qcard__prev" title="Shows last quarter\'s ' +
+          'answer from: ' + frmEsc(q.prev) + '">' + frmPrevIcon() +
+          'Last quarter</span>' : '') +
         (q.required ? '<span class="frm-qcard__req">Required</span>' : '') +
         '<span class="frm-qcard__chev" aria-hidden="true"></span>' +
       '</button>' +
@@ -1931,9 +2583,15 @@ function frmBuilderQuestion(q, i, scored, total) {
           (q.required ? ' checked' : '') + '><span>Must be answered</span></label>' +
       '</div>' +
     '</div>' +
-    '<div class="frm-field"><label>Hint below the question</label>' +
-      '<input class="frm-input" data-f="help" value="' + frmEsc(q.help) +
-      '" placeholder="Optional"></div>';
+    '<div class="frm-field"><label>Hint below the question ' +
+      '<span class="frm-soft">one point per line: "Key Element: …" rows show ' +
+      'the label in bold, • or - makes a bullet, 1. makes a numbered list</span>' +
+      '</label>' +
+      '<textarea class="frm-input" data-f="help" rows="' +
+        Math.min(14, Math.max(2, String(q.help || '').split('\n').length + 1)) +
+        '" placeholder="Optional">' + frmEsc(q.help) + '</textarea></div>' +
+    frmPrevLinkField(q, i) +
+    frmAutoField(q);
 
   if (editableOpts) {
     // One box per choice, so a choice can run to several lines and it is
@@ -2070,6 +2728,8 @@ function frmSyncDraft() {
     if (f('type')) q.type = f('type').value;
     if (f('help')) q.help = f('help').value.trim();
     if (f('required')) q.required = f('required').checked;
+    if (f('prev')) q.prev = f('prev').value;
+    if (f('autofill')) q.autofill = f('autofill').value;
     // Choices come from one box each, so internal line breaks survive.
     var boxes = b.querySelectorAll('[data-f="opt"]');
     if (boxes.length) {

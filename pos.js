@@ -149,9 +149,9 @@ function showTab(tab) {
     if (tgt) tgt.style.display = tab === "targets" ? "" : "none";
     if (als) als.style.display = tab === "aliases" ? "" : "none";
     if (tab === "academic") initAcademicTab();
-    if (tab === "targets") initTargetsTab();
+    if (tab === "targets") { initTargetsTab(); initQyTargets(); }
     if (tab === "aliases") initAliasTab();
-    if (tab === "data") { initDataTab(); initErTab(); initKekaTab(); initScTab(); initNimbleTab(); initVaTab(); }
+    if (tab === "data") { initDataTab(); initErTab(); initKekaTab(); initScTab(); initNimbleTab(); initVaTab(); initQyData(); }
 }
 
 /* ====================================
@@ -2446,6 +2446,10 @@ function renderGenericLog(tbodyId, rawData, sourceName, deleteFnName) {
    PO ID | PO Name | District | Program Name | Test Cycle | Preferred Month | Fixed Date
    plus plan_month (YYYYMM): the month the exam counts in on the Monthly tab.
    Fixed Date decides the month; Preferred Month is the fallback.
+   Nov 2026: the exams belong to the DISTRICT. The Monthly review shows a PO every exam of
+   their districts and counts each district exam once for PM / DM / District. "Completed"
+   ticks live in academic_exam_done (keyed by District + Program + Test Cycle) and are never
+   touched by an upload, edit or delete here.
 ==================================== */
 
 const ACAD_COLUMNS = [
@@ -2624,6 +2628,7 @@ async function uploadAcademic() {
             message: `This replaces all ${acadRows.length} current rows with the ${rows.length} rows in this file `
                 + `(academic year ${ay}–${String(ay + 1).slice(2)}).`
                 + (noMonth ? ` ${noMonth} rows have no usable Fixed Date or Preferred Month and will be marked "Needs attention".` : "")
+                + " Exams already ticked Completed by POs are kept as they are (an exam is matched by District + Program + Test Cycle, so keep those names the same)."
                 + " Continue?",
             type: "warning", confirmText: "Replace", cancelText: "Cancel"
         });
@@ -3332,6 +3337,632 @@ function refreshFileLabel(input) {
 }
 
 /* ====================================
+   QUARTER & WHOLE-YEAR UPLOADS (Nov 2026)
+   Feed the Quarterly (Quarter total), Yearly and Whole Year tabs of the review.
+   Academic year = June to May; "year" below = its start (2026 = 2026-27).
+     Q1 Jun-Aug · Q2 Sep-Nov · Q3 Dec-Feb · Q4 Mar-May · FY = whole year
+   1. Data  -> vinoba_qy_data / staffconnect_qy_data: the same Vinoba and Staff Connect files
+               as the monthly cards, exported for the whole quarter / year.
+               Stored with week = 1-4 (quarter) or 9 (year), month = first month of the period.
+   2. Targets -> qy_targets: G2 · G3 targets per period, one file per level:
+               PO rows (PO view) or District rows (District view; PM / DM add up their districts).
+               Same columns as the monthly targets file; G5 / PM columns are ignored.
+   Tables: sql/2026-11-25-field-review-quarterly-yearly.sql
+==================================== */
+
+const QY_PERIODS = [
+    { v: "Q1", label: "Q1 · Jun–Aug", week: 1, month: 6 },
+    { v: "Q2", label: "Q2 · Sep–Nov", week: 2, month: 9 },
+    { v: "Q3", label: "Q3 · Dec–Feb", week: 3, month: 12 },
+    { v: "Q4", label: "Q4 · Mar–May", week: 4, month: 3 },
+    { v: "FY", label: "Whole year",   week: 9, month: 6 },
+];
+const QY_SOURCES = {
+    vinoba: { label: "Vinoba", table: "vinoba_qy_data" },
+    sc:     { label: "Staff Connect", table: "staffconnect_qy_data" },
+};
+function qyPeriod(v) { return QY_PERIODS.find(p => p.v === v) || null; }
+function qyPeriodOfWeek(w) { return QY_PERIODS.find(p => p.week === Number(w)) || null; }
+function qyAyLabel(ay) { return ay + "-" + String(Number(ay) + 1).slice(2); }
+function qyCurAy() { const d = new Date(); return d.getMonth() + 1 >= 6 ? d.getFullYear() : d.getFullYear() - 1; }
+function qyCurPeriod() { const m = new Date().getMonth() + 1; return m >= 6 && m <= 8 ? "Q1" : m >= 9 && m <= 11 ? "Q2" : (m === 12 || m <= 2) ? "Q3" : "Q4"; }
+function qyFillAy(sel) {
+    if (!sel || sel.options.length) return;
+    const cur = qyCurAy();
+    for (let y = cur - 1; y <= cur + 1; y++) {
+        const o = document.createElement("option");
+        o.value = y; o.textContent = qyAyLabel(y);
+        if (y === cur) o.selected = true;
+        sel.appendChild(o);
+    }
+}
+function qyFillPeriods(sel) {
+    if (!sel || sel.options.length) return;
+    QY_PERIODS.forEach(p => { const o = document.createElement("option"); o.value = p.v; o.textContent = p.label; sel.appendChild(o); });
+    sel.value = qyCurPeriod();
+}
+function qyTableMissing(err) {
+    const m = String((err && (err.message || err.details || err.hint)) || "");
+    return (err && (err.code === "42P01" || err.code === "PGRST205")) || /does not exist|could not find the table|schema cache/i.test(m);
+}
+const QY_SETUP_MSG = "The quarter / year tables are not in Supabase yet. Run sql/2026-11-25-field-review-quarterly-yearly.sql in the Supabase SQL editor first.";
+
+/* ---------- 1. Data (Vinoba + Staff Connect for a quarter / year) ---------- */
+function initQyData() {
+    const ys = document.getElementById("posQyYear");
+    if (!ys || ys.options.length) return;          // same markup, already set up
+    qyFillAy(ys);
+    qyFillPeriods(document.getElementById("posQyPeriod"));
+    loadQyDataLog();
+}
+
+async function downloadQyDataSample() {
+    const src = document.getElementById("posQySrc")?.value || "vinoba";
+    if (src === "sc") return downloadScTempl();
+    return downloadVinobaTempl();
+}
+
+async function loadQyDataLog() {
+    const el = document.getElementById("posQyDataLog");
+    if (!el) return;
+    try {
+        const out = [];
+        for (const key of Object.keys(QY_SOURCES)) {
+            const { data, error } = await posSupabase.from(QY_SOURCES[key].table)
+                .select("year, month, week, uploaded_at").order("year", { ascending: false }).range(0, 9999);
+            if (error) throw error;
+            const map = new Map();
+            (data || []).forEach(r => {
+                const k = r.year + "-" + r.week;
+                const e = map.get(k) || { src: key, year: r.year, week: r.week, month: r.month, n: 0, last: r.uploaded_at };
+                e.n++; if (r.uploaded_at > e.last) e.last = r.uploaded_at;
+                map.set(k, e);
+            });
+            out.push(...map.values());
+        }
+        if (!out.length) { el.innerHTML = `<div class="pos-last pos-last--empty">No quarter or whole-year uploads yet</div>`; return; }
+        out.sort((a, b) => b.year - a.year || a.week - b.week || a.src.localeCompare(b.src));
+        el.innerHTML = out.map(e => {
+            const p = qyPeriodOfWeek(e.week);
+            const when = e.last ? new Date(e.last).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
+            return `<div class="pos-last">
+                <span class="pos-last-label">${escHtml(QY_SOURCES[e.src].label)}</span>
+                <span class="pos-last-period">${qyAyLabel(e.year)} · ${escHtml(p ? p.label : "week " + e.week)}</span>
+                <span class="pos-last-dot"></span><span>${e.n} rows</span>
+                <span class="pos-last-dot"></span><span>${when}</span>
+                <button class="pos-icon-btn delete" title="Delete this upload"
+                    onclick="window.POSAdmin.deleteQyData('${e.src}',${e.year},${e.week})"></button>
+            </div>`;
+        }).join("");
+    } catch (err) {
+        console.error("Quarter / year data log failed:", err);
+        el.innerHTML = `<div class="pos-last pos-last--empty">${escHtml(qyTableMissing(err) ? QY_SETUP_MSG : "Failed to load the list.")}</div>`;
+    }
+}
+
+async function uploadQyData() {
+    const src = document.getElementById("posQySrc").value;
+    const ay = Number(document.getElementById("posQyYear").value);
+    const per = qyPeriod(document.getElementById("posQyPeriod").value);
+    const fileInput = document.getElementById("posQyFile");
+    const file = fileInput && fileInput.files[0];
+    if (!QY_SOURCES[src] || !ay || !per) { window.notify("Pick the source, academic year and period first.", "warning"); return; }
+    if (!file) { window.notify("Select a file first.", "warning"); return; }
+    const label = `${QY_SOURCES[src].label} · ${qyAyLabel(ay)} · ${per.label}`;
+    const btn = document.getElementById("posQyUploadBtn");
+    if (btn) { btn.disabled = true; btn.textContent = "Uploading…"; }
+    try {
+        const XLSX = await loadXLSX();
+        const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
+        const ws = wb.Sheets[wb.SheetNames[0]];
+        const fileHeaders = (XLSX.utils.sheet_to_json(ws, { header: 1 })[0] || []).map(h => String(h || "").trim()).filter(h => h);
+
+        // same column checks as the monthly cards
+        let columns = null;
+        if (src === "vinoba") {
+            const sameSet = cols => cols.every(c => fileHeaders.includes(c.excel)) && fileHeaders.every(h => cols.some(c => c.excel === h));
+            columns = sameSet(VINOBA_COLUMNS) ? VINOBA_COLUMNS : sameSet(VINOBA_COLUMNS_OCT2026) ? VINOBA_COLUMNS_OCT2026 : null;
+            if (!columns) {
+                const exp = VINOBA_COLUMNS.map(c => c.excel);
+                const missing = exp.filter(h => !fileHeaders.includes(h)), extra = fileHeaders.filter(h => !exp.includes(h));
+                await window.showAppAlert({ title: "Column mismatch", type: "error", okText: "OK",
+                    message: "This file's columns don't match the Vinoba format.\n\n" + (missing.length ? "Missing: " + missing.join(", ") + "\n" : "")
+                        + (extra.length ? "Unexpected: " + extra.join(", ") + "\n" : "") + "\nDownload the sample to see the expected headers." });
+                return;
+            }
+        } else {
+            const exp = SC_COLUMNS.map(c => c.excel);
+            const missing = exp.filter(h => !fileHeaders.includes(h)), extra = fileHeaders.filter(h => !exp.includes(h));
+            if (missing.length || extra.length) {
+                await window.showAppAlert({ title: "Column mismatch", type: "error", okText: "OK",
+                    message: "This file's columns don't match the Staff Connect format.\n\n" + (missing.length ? "Missing: " + missing.join(", ") + "\n" : "")
+                        + (extra.length ? "Unexpected: " + extra.join(", ") + "\n" : "") + "\nDownload the sample to see the expected headers." });
+                return;
+            }
+            columns = SC_COLUMNS;
+        }
+
+        let json = XLSX.utils.sheet_to_json(ws);
+        if (src === "sc") json = json.filter(r => r["State"] || r["District"] || r["Block"]);
+        if (!json.length) { window.notify("File is empty — no data rows found.", "warning"); return; }
+
+        const table = QY_SOURCES[src].table;
+        const { count, error: cntErr } = await posSupabase.from(table).select("id", { count: "exact", head: true })
+            .eq("year", ay).eq("month", per.month).eq("week", per.week);
+        if (cntErr) throw cntErr;
+        const ok = await window.showAppConfirm({
+            title: count ? "Replace this upload?" : "Upload?",
+            message: count ? `${label} already has ${count} rows. Replace them with the ${json.length} rows in this file?`
+                           : `Save ${json.length} rows for ${label}?`,
+            type: "warning", confirmText: count ? "Replace" : "Upload", cancelText: "Cancel"
+        });
+        if (!ok) return;
+
+        const rows = json.map(row => {
+            const o = { year: ay, month: per.month, week: per.week, period: per.v };
+            for (const col of columns) {
+                let val = row[col.excel];
+                if (src === "sc") {
+                    if (typeof val === "string") val = val.trim();
+                    const isText = ["state", "district", "block", "event_month"].includes(col.db);
+                    o[col.db] = val !== undefined && val !== null && val !== "" ? val : (isText ? null : 0);
+                } else {
+                    o[col.db] = val !== undefined && val !== null && val !== "" ? val : null;
+                }
+            }
+            return o;
+        });
+        await replacePeriodRows(table, ay, per.month, per.week, rows);
+        window.notify(`${rows.length} rows saved for ${label}.`, "success");
+        fileInput.value = ""; refreshFileLabel(fileInput);
+        loadQyDataLog();
+    } catch (err) {
+        console.error("Quarter / year upload failed:", err);
+        window.notify(qyTableMissing(err) ? QY_SETUP_MSG : friendlyDbError(err), "error");
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "Upload"; }
+    }
+}
+
+async function deleteQyData(src, year, week) {
+    const per = qyPeriodOfWeek(week), s = QY_SOURCES[src];
+    if (!s || !per) return;
+    const ok = await window.showAppConfirm({
+        title: "Delete upload?",
+        message: `Delete all ${s.label} data for ${qyAyLabel(year)} · ${per.label}? This cannot be undone.`,
+        type: "error", confirmText: "Delete", cancelText: "Cancel"
+    });
+    if (!ok) return;
+    const { error } = await posSupabase.from(s.table).delete().eq("year", year).eq("week", week);
+    if (error) { window.notify(friendlyDbError(error), "error"); return; }
+    window.notify("Upload deleted.", "success");
+    loadQyDataLog();
+}
+
+/* ---------- 2. Targets (G2 · G3) for a quarter / year ---------- */
+const QY_TGT_TABLE = "qy_targets";
+// G2 · G3 columns of the monthly targets file (same headers)
+const QY_TGT_NUM = TGT_NUM.filter(c => [
+    "story_telling", "poetry_recitation", "creative_writing", "spoken_english", "spelling_bee", "morning_assembly",
+    "st_streak", "pr_streak", "cw_streak", "se_streak", "sb_streak",
+    "kathawli", "online_unique_teachers", "online_unique_schools", "posts_per_teacher", "star_teachers",
+    "teachers_using_expert_coupon", "pom_transformed_clusters", "blocks_with_recognition_events",
+    "district_recognition_event", "teachers_recognized", "cluster_heads_recognized"].includes(c.db));
+const QY_TGT_TEXT = {
+    PO:       [{ excel: "PO ID", db: "po_id" }, { excel: "PO Name", db: "po_name" }, { excel: "District", db: "district" }],
+    District: [{ excel: "District", db: "district" }],
+};
+let qyTgtRows = [], qyTgtSeq = 0;
+
+function qyTgtPicked() {
+    const level = document.getElementById("posQyTLevel")?.value || "PO";
+    const ay = Number(document.getElementById("posQyTYear")?.value);
+    const per = qyPeriod(document.getElementById("posQyTPeriod")?.value);
+    return { level, ay, per, label: ay && per ? `${level === "PO" ? "PO" : "District"} targets · ${qyAyLabel(ay)} · ${per.label}` : "" };
+}
+function initQyTargets() {
+    const ys = document.getElementById("posQyTYear");
+    if (!ys || ys.options.length) return;
+    qyFillAy(ys);
+    qyFillPeriods(document.getElementById("posQyTPeriod"));
+    loadQyTargets();
+}
+async function loadQyTargets() {
+    const { level, ay, per } = qyTgtPicked();
+    const st = document.getElementById("posQyTStatus");
+    if (!ay || !per) return;
+    const seq = ++qyTgtSeq;
+    if (st) st.innerHTML = `<span class="pos-tgt-st-text">Loading…</span>`;
+    try {
+        const { data, error } = await posSupabase.from(QY_TGT_TABLE).select("*")
+            .eq("year", ay).eq("period", per.v).eq("level", level).order("district").range(0, 4999);
+        if (error) throw error;
+        if (seq !== qyTgtSeq) return;
+        qyTgtRows = data || [];
+        renderQyTargets();
+    } catch (err) {
+        if (seq !== qyTgtSeq) return;
+        qyTgtRows = [];
+        renderQyTargets(qyTableMissing(err) ? QY_SETUP_MSG : "Couldn't load: " + friendlyDbError(err));
+    }
+}
+function renderQyTargets(errorText) {
+    const { level, label } = qyTgtPicked();
+    const st = document.getElementById("posQyTStatus"), th = document.getElementById("posQyTThead"), tb = document.getElementById("posQyTTbody");
+    if (!th || !tb) return;
+    const last = qyTgtRows.reduce((a, r) => (r.updated_at > a ? r.updated_at : a), "");
+    if (st) st.innerHTML = errorText ? `<span class="pos-tgt-st-text">${escHtml(errorText)}</span>`
+        : qyTgtRows.length
+            ? `<span class="pos-tgt-st-text"><b>${escHtml(label)}</b>: ${qyTgtRows.length} ${level === "PO" ? "PO" : "district"} rows saved${last ? " · last updated " + new Date(last).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : ""}. Uploading again replaces them.</span>
+               <button type="button" class="pos-btn pos-btn-ghost" onclick="window.POSAdmin.deleteQyTargets()">Delete these rows</button>`
+            : `<span class="pos-tgt-st-text"><b>${escHtml(label)}</b>: nothing saved yet.</span>`;
+    const text = QY_TGT_TEXT[level];
+    th.innerHTML = "<tr>" + text.map(c => `<th>${escHtml(c.excel)}</th>`).join("") + QY_TGT_NUM.map(c => `<th title="${escHtml(c.excel)}">${escHtml(c.short)}</th>`).join("") + "</tr>";
+    tb.innerHTML = qyTgtRows.length
+        ? qyTgtRows.map(r => "<tr>" + text.map(c => `<td>${escHtml(r[c.db] || "")}</td>`).join("")
+            + QY_TGT_NUM.map(c => `<td>${r[c.db] == null ? "" : escHtml(String(r[c.db]))}</td>`).join("") + "</tr>").join("")
+        : `<tr><td colspan="${text.length + QY_TGT_NUM.length}" class="empty-state">No rows for this period.</td></tr>`;
+}
+async function downloadQyTgtSample() {
+    const { level } = qyTgtPicked();
+    const XLSX = await loadXLSX();
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([QY_TGT_TEXT[level].concat(QY_TGT_NUM).map(c => c.excel)]), "Sheet1");
+    XLSX.writeFile(wb, `qy_targets_${level}_sample.xlsx`);
+}
+async function downloadQyTgtCurrent() {
+    const { level, label } = qyTgtPicked();
+    if (!qyTgtRows.length) { window.notify(`Nothing saved for ${label || "this period"}.`, "warning"); return; }
+    const cols = QY_TGT_TEXT[level].concat(QY_TGT_NUM);
+    const XLSX = await loadXLSX();
+    const aoa = [cols.map(c => c.excel)].concat(qyTgtRows.map(r => cols.map(c => r[c.db] == null ? "" : r[c.db])));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), "Sheet1");
+    XLSX.writeFile(wb, label.replace(/[^A-Za-z0-9-]+/g, "_") + ".xlsx");
+}
+async function uploadQyTargets() {
+    const { level, ay, per, label } = qyTgtPicked();
+    const fileInput = document.getElementById("posQyTFile");
+    const file = fileInput && fileInput.files[0];
+    if (!ay || !per) { window.notify("Pick the academic year and period first.", "warning"); return; }
+    if (!file) { window.notify("Select a file first.", "warning"); return; }
+    const btn = document.getElementById("posQyTUploadBtn");
+    if (btn) { btn.disabled = true; btn.textContent = "Uploading…"; }
+    try {
+        const XLSX = await loadXLSX();
+        const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
+        const ws = wb.Sheets[wb.SheetNames[0]];
+        const fileHeaders = (XLSX.utils.sheet_to_json(ws, { header: 1 })[0] || []).map(h => String(h || "").trim()).filter(h => h);
+        const text = QY_TGT_TEXT[level];
+        // required: the level's key columns + the G2 · G3 columns (SB Streak optional, as monthly);
+        // any other column of the monthly targets file (PM, visits, case study, compliance, PO ID / Name) is ignored
+        const required = text.concat(QY_TGT_NUM.filter(c => !c.optional)).map(c => c.excel);
+        const known = new Set(TGT_ALL.map(c => c.excel).concat(text.map(c => c.excel)).concat(["State"]));
+        const missing = required.filter(h => !fileHeaders.includes(h)), extra = fileHeaders.filter(h => !known.has(h));
+        if (missing.length || extra.length) {
+            await window.showAppAlert({ title: "Column mismatch", type: "error", okText: "OK",
+                message: "This file's columns don't match the targets format.\n\n" + (missing.length ? "Missing: " + missing.join(", ") + "\n" : "")
+                    + (extra.length ? "Unexpected: " + extra.join(", ") + "\n" : "") + "\nDownload the sample to see the expected headers." });
+            return;
+        }
+        const json = XLSX.utils.sheet_to_json(ws, { raw: false, defval: "" });
+        const rows = [], bad = [], skipped = [];
+        const distNames = new Map(posData.districts.map(d => [String(d.name).replace(/\s+/g, " ").trim().toLowerCase(), d.name]));
+        json.forEach((r, i) => {
+            if (required.every(h => String(r[h] || "").trim() === "")) return;          // blank line
+            const o = { level, year: ay, period: per.v };
+            text.forEach(c => { o[c.db] = String(r[c.excel] || "").trim(); });
+            if (level === "PO") {
+                if (!o.po_id) { bad.push(`Row ${i + 2}: PO ID is empty`); return; }
+                const a = posData.assignments.find(x => x.emp_id === o.po_id);
+                if (a && a.designation !== "PO") { skipped.push(`${o.po_id} ${a.name} (${a.designation})`); return; }
+            } else {
+                const known = distNames.get(o.district.replace(/\s+/g, " ").toLowerCase());
+                if (!o.district) { bad.push(`Row ${i + 2}: District is empty`); return; }
+                if (!known) { bad.push(`Row ${i + 2}: "${o.district}" is not a district in Locations`); return; }
+                o.district = known;
+            }
+            QY_TGT_NUM.forEach(c => {
+                const n = tgtNum(r[c.excel]);
+                if (Number.isNaN(n)) bad.push(`${o.po_id || o.district}: "${c.excel}" is not a number ("${r[c.excel]}")`);
+                o[c.db] = Number.isNaN(n) ? null : n;
+            });
+            rows.push(o);
+        });
+        if (bad.length) {
+            await window.showAppAlert({ title: "File not accepted", type: "error", okText: "OK",
+                message: bad.slice(0, 12).join("\n") + (bad.length > 12 ? `\n…and ${bad.length - 12} more` : "") + "\n\nNothing was saved." });
+            return;
+        }
+        if (!rows.length) { window.notify("No rows found in the file.", "warning"); return; }
+        const keyOf = o => level === "PO" ? o.po_id : o.district;
+        const dups = rows.map(keyOf).filter((k, i, a) => a.indexOf(k) !== i);
+        if (dups.length) {
+            await window.showAppAlert({ title: "File not accepted", type: "error", okText: "OK",
+                message: `Each ${level === "PO" ? "PO" : "district"} must appear once. Repeated: ` + [...new Set(dups)].join(", ") + "\n\nNothing was saved." });
+            return;
+        }
+        const forPeriod = q => q.eq("year", ay).eq("period", per.v).eq("level", level);
+        const { count, error: cntErr } = await forPeriod(posSupabase.from(QY_TGT_TABLE).select("id", { count: "exact", head: true }));
+        if (cntErr) throw cntErr;
+        const ok = await window.showAppConfirm({
+            title: count ? "Replace these targets?" : "Upload targets?",
+            message: (count ? `${label} already has ${count} rows. All of them will be replaced by the ` : "This will save ") + `${rows.length} rows in this file.`
+                + (skipped.length ? ` ${skipped.length} non-PO row${skipped.length === 1 ? "" : "s"} skipped: ${skipped.join("; ")}.` : "") + " Continue?",
+            type: "warning", confirmText: count ? "Replace" : "Upload", cancelText: "Cancel"
+        });
+        if (!ok) return;
+        const by = currentAdminEmail(), now = new Date().toISOString();
+        rows.forEach(o => { o.updated_by = by; o.updated_at = now; });
+        // new rows in first; the period's old rows out only after every batch succeeded
+        const { data: last, error: lastErr } = await forPeriod(posSupabase.from(QY_TGT_TABLE).select("id")).order("id", { ascending: false }).limit(1);
+        if (lastErr) throw lastErr;
+        const maxOldId = last && last.length ? last[0].id : null;
+        try {
+            for (let i = 0; i < rows.length; i += 200) {
+                const { error } = await posSupabase.from(QY_TGT_TABLE).insert(rows.slice(i, i + 200));
+                if (error) throw error;
+            }
+        } catch (err) {
+            let undo = forPeriod(posSupabase.from(QY_TGT_TABLE).delete());
+            if (maxOldId != null) undo = undo.gt("id", maxOldId);
+            await undo;
+            throw err;
+        }
+        if (maxOldId != null) {
+            const { error } = await forPeriod(posSupabase.from(QY_TGT_TABLE).delete()).lte("id", maxOldId);
+            if (error) throw error;
+        }
+        window.notify(`${rows.length} rows saved for ${label}.`, "success");
+        fileInput.value = ""; refreshFileLabel(fileInput);
+        await loadQyTargets();
+    } catch (err) {
+        console.error("Quarter / year targets upload failed:", err);
+        window.notify(qyTableMissing(err) ? QY_SETUP_MSG : friendlyDbError(err), "error");
+    } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "Upload"; }
+    }
+}
+async function deleteQyTargets() {
+    const { level, ay, per, label } = qyTgtPicked();
+    if (!ay || !per || !qyTgtRows.length) return;
+    const ok = await window.showAppConfirm({
+        title: "Delete targets?", message: `Delete all ${qyTgtRows.length} rows of ${label}? This cannot be undone.`,
+        type: "error", confirmText: "Delete", cancelText: "Cancel"
+    });
+    if (!ok) return;
+    const { error } = await posSupabase.from(QY_TGT_TABLE).delete().eq("year", ay).eq("period", per.v).eq("level", level);
+    if (error) { window.notify(friendlyDbError(error), "error"); return; }
+    window.notify("Targets deleted.", "success");
+    loadQyTargets();
+}
+
+/* ====================================
+   MONTHLY DISTRICT TARGETS (Nov 2026) — district_targets
+   Same card as the PO targets, Level: District. One row per district per month.
+   The review uses a district's own row for District / PM / DM views; a district
+   without one falls back to adding up its PO rows (the rule above).
+   Check column: the month's PO rows of that district added up vs the district row.
+   Table: sql/2026-11-25-district-month-targets.sql
+==================================== */
+const DTGT_TABLE = "district_targets";
+// targets that can be added up across POs (ratios, per-district events and % can't)
+const DTGT_ADDABLE = TGT_NUM.filter(c => !["posts_per_teacher", "district_recognition_event", "compliance_pct"].includes(c.db));
+let dtgtRows = [], dtgtSeq = 0, dtgtLoaded = null;
+
+function tgtLevel() { return document.getElementById("posTgtLevel")?.value === "District" ? "District" : "PO"; }
+function dtgtNd(s) { return String(s || "").replace(/\s+/g, " ").trim().toLowerCase(); }
+
+// Level picker: show the PO pieces or the District pieces of the card
+function onTgtLevelChange() {
+    const dist = tgtLevel() === "District";
+    ["posTgtStatus", "posTgtRules", "posTgtToolbar", "posTgtWrap"].forEach(id => { const el = document.getElementById(id); if (el) el.style.display = dist ? "none" : ""; });
+    ["posTgtDStatus", "posTgtDWrap"].forEach(id => { const el = document.getElementById(id); if (el) el.style.display = dist ? "" : "none"; });
+    const lbl = document.getElementById("posTgtFileLabel");
+    if (lbl) lbl.textContent = dist ? "District targets Excel for this month" : "Targets Excel for this month";
+    if (dist) loadDistTargets(); else tgtRenderStatus();
+}
+async function onTgtPeriodChangeAll() {
+    await onTgtPeriodChange();
+    if (tgtLevel() === "District") loadDistTargets();
+}
+function tgtUploadAny() { return tgtLevel() === "District" ? uploadDistTargets() : uploadTargets(); }
+function tgtDownloadAny() { return tgtLevel() === "District" ? downloadDistTargets() : downloadTgtCurrent(); }
+function tgtSampleAny() { return tgtLevel() === "District" ? downloadDistSample() : downloadTgtSample(); }
+
+async function loadDistTargets() {
+    const p = tgtPicked();
+    if (!p.year || !p.month) return;
+    const seq = ++dtgtSeq;
+    dtgtLoaded = null;
+    renderDistTargets();
+    try {
+        const { data, error } = await posSupabase.from(DTGT_TABLE).select("*").eq("year", p.year).eq("month", p.month).order("district").range(0, 4999);
+        if (error) throw error;
+        if (seq !== dtgtSeq) return;
+        dtgtRows = data || [];
+        dtgtLoaded = { year: p.year, month: p.month };
+        renderDistTargets();
+    } catch (err) {
+        if (seq !== dtgtSeq) return;
+        dtgtRows = [];
+        renderDistTargets(qyTableMissing(err)
+            ? "The district targets table is not in Supabase yet. Run sql/2026-11-25-district-month-targets.sql in the Supabase SQL editor first."
+            : "Couldn't load: " + friendlyDbError(err));
+    }
+}
+
+// PO rows of the same month (tgtRows) added up per district vs the district row
+function dtgtCheck(drow) {
+    const p = tgtPicked();
+    if (!(tgtCur && tgtCur.year === p.year && tgtCur.month === p.month)) return { cls: "warn", text: "PO rows still loading" };
+    const pos = tgtRows.filter(r => dtgtNd(r.district) === dtgtNd(drow.district));
+    if (!pos.length) return { cls: "warn", text: "No PO rows for this district this month" };
+    const diffs = [];
+    DTGT_ADDABLE.forEach(c => {
+        const sum = pos.reduce((a, r) => a + (Number(r[c.db]) || 0), 0), dv = drow[c.db] == null ? null : Number(drow[c.db]);
+        if (dv == null && !sum) return;
+        if (Math.abs((dv || 0) - sum) > 1e-9) diffs.push(`${c.short}: POs ${sum.toLocaleString("en-IN")} · district ${dv == null ? "blank" : dv.toLocaleString("en-IN")}`);
+    });
+    return diffs.length ? { cls: "warn", text: `POs add up differently on ${diffs.length} target${diffs.length === 1 ? "" : "s"}`, title: diffs.join("\n") + `\n\n(${pos.length} PO row${pos.length === 1 ? "" : "s"})` }
+                        : { ok: true, text: `Matches ${pos.length} PO row${pos.length === 1 ? "" : "s"}` };
+}
+
+function renderDistTargets(errorText) {
+    const p = tgtPicked();
+    const st = document.getElementById("posTgtDStatus"), th = document.getElementById("posTgtDThead"), tb = document.getElementById("posTgtDTbody");
+    const btn = document.getElementById("posTgtUploadBtn");
+    const loaded = dtgtLoaded && dtgtLoaded.year === p.year && dtgtLoaded.month === p.month;
+    if (btn && !btn.disabled && tgtLevel() === "District") btn.textContent = loaded && dtgtRows.length ? "Replace month" : "Upload";
+    if (st) {
+        const last = dtgtRows.reduce((a, r) => (r.updated_at > a ? r.updated_at : a), "");
+        st.className = "pos-tgt-status" + (loaded && dtgtRows.length ? " has-data" : "");
+        st.innerHTML = errorText ? `<span class="pos-tgt-st-text">${escHtml(errorText)}</span>`
+            : !loaded ? `<span class="pos-tgt-st-text">Loading ${escHtml(p.label)}…</span>`
+            : dtgtRows.length
+                ? `<span class="pos-tgt-st-dot is-on" aria-hidden="true"></span><span class="pos-tgt-st-text"><b>${escHtml(p.label)}</b> has ${dtgtRows.length} district row${dtgtRows.length === 1 ? "" : "s"}${last ? " · last updated " + new Date(last).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : ""}. District, PM and DM reviews use these; a district without a row adds up its PO rows. Uploading again replaces the month.</span>
+                   <button type="button" class="pos-btn pos-btn-ghost" onclick="window.POSAdmin.deleteDistTargets()">Delete month</button>`
+                : `<span class="pos-tgt-st-dot" aria-hidden="true"></span><span class="pos-tgt-st-text">No district targets for <b>${escHtml(p.label)}</b> yet. Until you upload them, District, PM and DM reviews add up the PO rows.</span>`;
+    }
+    if (!th || !tb) return;
+    th.innerHTML = "<tr><th>Check vs PO rows</th><th>District</th>" + TGT_NUM.map(c => `<th class="pos-num" title="${escHtml(c.excel)}">${escHtml(c.short)}</th>`).join("") + "</tr>";
+    tb.innerHTML = loaded && dtgtRows.length
+        ? dtgtRows.map(r => {
+            const ck = dtgtCheck(r);
+            const chk = ck.ok ? `<span class="pos-tgt-ok" title="${escHtml(ck.text)}">OK</span>`
+                              : `<span class="pos-tgt-flag ${ck.cls}" title="${escHtml(ck.title || ck.text)}">${escHtml(ck.text)}</span>`;
+            return `<tr><td class="pos-tgt-check">${chk}</td><td>${escHtml(r.district)}</td>`
+                + TGT_NUM.map(c => { const v = r[c.db]; return `<td class="pos-num${v === 0 ? " pos-zero" : ""}">${v == null ? "" : Number(v).toLocaleString("en-IN", { maximumFractionDigits: 4 }) + (c.pct ? "%" : "")}</td>`; }).join("")
+                + "</tr>";
+        }).join("")
+        : `<tr><td colspan="${TGT_NUM.length + 2}" class="empty-state">${loaded ? "No district rows for this month." : "Loading…"}</td></tr>`;
+}
+
+async function downloadDistSample() {
+    const XLSX = await loadXLSX();
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["District"].concat(TGT_NUM.map(c => c.excel))]), "Sheet1");
+    XLSX.writeFile(wb, "district_targets_sample.xlsx");
+}
+async function downloadDistTargets() {
+    const p = tgtPicked();
+    if (!dtgtRows.length) { window.notify(`No district targets saved for ${p.label || "this month"}.`, "warning"); return; }
+    const XLSX = await loadXLSX();
+    const aoa = [["District"].concat(TGT_NUM.map(c => c.excel))]
+        .concat(dtgtRows.map(r => [r.district].concat(TGT_NUM.map(c => r[c.db] == null ? "" : (c.pct ? r[c.db] + "%" : r[c.db])))));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), "Sheet1");
+    XLSX.writeFile(wb, `District_Targets_${p.label.replace(/\s+/g, "_")}.xlsx`);
+}
+
+async function uploadDistTargets() {
+    const { year, month, label } = tgtPicked();
+    const fileInput = document.getElementById("posTgtFile");
+    const file = fileInput && fileInput.files[0];
+    if (!year || !month) { window.notify("Pick the year and month first.", "warning"); return; }
+    if (!file) { window.notify("Select a file first.", "warning"); return; }
+    const btn = document.getElementById("posTgtUploadBtn");
+    if (btn) { btn.disabled = true; btn.textContent = "Uploading…"; }
+    try {
+        const XLSX = await loadXLSX();
+        const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
+        const ws = wb.Sheets[wb.SheetNames[0]];
+        const fileHeaders = (XLSX.utils.sheet_to_json(ws, { header: 1 })[0] || []).map(h => String(h || "").trim()).filter(h => h);
+        const required = ["District"].concat(TGT_NUM.filter(c => !c.optional).map(c => c.excel));
+        const known = new Set(TGT_ALL.map(c => c.excel).concat(["District", "State"]));     // PO ID / PO Name / PM columns are ignored
+        const missing = required.filter(h => !fileHeaders.includes(h)), extra = fileHeaders.filter(h => !known.has(h));
+        if (missing.length || extra.length) {
+            await window.showAppAlert({ title: "Column mismatch", type: "error", okText: "OK",
+                message: "This file's columns don't match the district targets format.\n\n" + (missing.length ? "Missing: " + missing.join(", ") + "\n" : "")
+                    + (extra.length ? "Unexpected: " + extra.join(", ") + "\n" : "") + "\nDownload the sample to see the expected headers." });
+            return;
+        }
+        const json = XLSX.utils.sheet_to_json(ws, { raw: false, defval: "" });
+        const distNames = new Map(posData.districts.map(d => [dtgtNd(d.name), d.name]));
+        const rows = [], bad = [];
+        json.forEach((r, i) => {
+            if (required.every(h => String(r[h] || "").trim() === "")) return;          // blank line
+            const name = String(r["District"] || "").trim();
+            if (!name) { bad.push(`Row ${i + 2}: District is empty`); return; }
+            const known = distNames.get(dtgtNd(name));
+            if (!known) { bad.push(`Row ${i + 2}: "${name}" is not a district in Locations`); return; }
+            const o = { year, month, district: known };
+            TGT_NUM.forEach(c => {
+                const n = tgtNum(r[c.excel]);
+                if (Number.isNaN(n)) bad.push(`${known}: "${c.excel}" is not a number ("${r[c.excel]}")`);
+                o[c.db] = Number.isNaN(n) ? null : n;
+            });
+            rows.push(o);
+        });
+        if (bad.length) {
+            await window.showAppAlert({ title: "File not accepted", type: "error", okText: "OK",
+                message: bad.slice(0, 12).join("\n") + (bad.length > 12 ? `\n…and ${bad.length - 12} more` : "") + "\n\nNothing was saved." });
+            return;
+        }
+        if (!rows.length) { window.notify("No district rows found in the file.", "warning"); return; }
+        const dups = rows.map(o => o.district).filter((d, i, a) => a.indexOf(d) !== i);
+        if (dups.length) {
+            await window.showAppAlert({ title: "File not accepted", type: "error", okText: "OK",
+                message: "Each district must appear once. Repeated: " + [...new Set(dups)].join(", ") + "\n\nNothing was saved." });
+            return;
+        }
+        const forMonth = q => q.eq("year", year).eq("month", month);
+        const { count, error: cntErr } = await forMonth(posSupabase.from(DTGT_TABLE).select("id", { count: "exact", head: true }));
+        if (cntErr) throw cntErr;
+        const ok = await window.showAppConfirm({
+            title: count ? `Replace district targets for ${label}?` : `Upload district targets for ${label}?`,
+            message: (count ? `${label} already has ${count} district rows. All of them will be replaced by the ` : "This will save ") + `${rows.length} district rows in this file. PO targets are not touched. Continue?`,
+            type: "warning", confirmText: count ? "Replace" : "Upload", cancelText: "Cancel"
+        });
+        if (!ok) return;
+        const by = currentAdminEmail(), now = new Date().toISOString();
+        rows.forEach(o => { o.updated_by = by; o.updated_at = now; });
+        // new rows in first; the month's old rows out only after every batch succeeded
+        const { data: last, error: lastErr } = await forMonth(posSupabase.from(DTGT_TABLE).select("id")).order("id", { ascending: false }).limit(1);
+        if (lastErr) throw lastErr;
+        const maxOldId = last && last.length ? last[0].id : null;
+        try {
+            for (let i = 0; i < rows.length; i += 200) {
+                const { error } = await posSupabase.from(DTGT_TABLE).insert(rows.slice(i, i + 200));
+                if (error) throw error;
+            }
+        } catch (err) {
+            let undo = forMonth(posSupabase.from(DTGT_TABLE).delete());
+            if (maxOldId != null) undo = undo.gt("id", maxOldId);
+            await undo;
+            throw err;
+        }
+        if (maxOldId != null) {
+            const { error } = await forMonth(posSupabase.from(DTGT_TABLE).delete()).lte("id", maxOldId);
+            if (error) throw error;
+        }
+        window.notify(`${rows.length} district rows saved for ${label}.`, "success");
+        fileInput.value = ""; refreshFileLabel(fileInput);
+        await loadDistTargets();
+    } catch (err) {
+        console.error("District targets upload failed:", err);
+        window.notify(qyTableMissing(err) ? "The district targets table is not in Supabase yet. Run sql/2026-11-25-district-month-targets.sql first." : friendlyDbError(err), "error");
+    } finally {
+        if (btn) btn.disabled = false;
+        renderDistTargets();
+    }
+}
+
+async function deleteDistTargets() {
+    const { year, month, label } = tgtPicked();
+    if (!dtgtRows.length) return;
+    const ok = await window.showAppConfirm({
+        title: "Delete district targets?", message: `Delete all ${dtgtRows.length} district rows of ${label}? District, PM and DM reviews will go back to adding up the PO rows.`,
+        type: "error", confirmText: "Delete", cancelText: "Cancel"
+    });
+    if (!ok) return;
+    const { error } = await posSupabase.from(DTGT_TABLE).delete().eq("year", year).eq("month", month);
+    if (error) { window.notify(friendlyDbError(error), "error"); return; }
+    window.notify("District targets deleted.", "success");
+    loadDistTargets();
+}
+
+/* ====================================
    EXPORT
 ==================================== */
 
@@ -3361,5 +3992,8 @@ window.POSAdmin = {
     openAcadModal, onAcadPoIdChange, closeAcadModal, saveAcadRow, deleteAcadRow,
     loadTargetRows, renderTargetsTable, downloadTgtSample, downloadTgtCurrent, uploadTargets,
     onTgtPeriodChange,
-    openTgtModal, onTgtPoIdChange, closeTgtModal, saveTgtRow, deleteTgtRow
+    openTgtModal, onTgtPoIdChange, closeTgtModal, saveTgtRow, deleteTgtRow,
+    downloadQyDataSample, uploadQyData, deleteQyData, loadQyDataLog,
+    loadQyTargets, downloadQyTgtSample, downloadQyTgtCurrent, uploadQyTargets, deleteQyTargets,
+    onTgtLevelChange, onTgtPeriodChangeAll, tgtUploadAny, tgtDownloadAny, tgtSampleAny, deleteDistTargets
 };

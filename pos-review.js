@@ -633,7 +633,7 @@
   // Called by pos.js after an assignment is added, edited or marked resigned, so the
   // Dashboard stops using the org structure it cached when it first opened.
   var ORG_STALE = false;
-  function orgChanged() { ORG = null; ORG_STALE = true; MSUM.cache = {}; MSUM.data = null; }
+  function orgChanged() { ORG = null; ORG_STALE = true; MSUM.cache = {}; MSUM.data = null; QV = { quarterly: null, yearly: null, wholeyear: null }; }
 
   function mount() {
     var root = $("ftrRoot"); if (!root) return;
@@ -644,7 +644,7 @@
     ORG_STALE = false;
     root.dataset.mounted = "1";
     if (!window.posSupabase) { prBody('<div class="pr-empty pr-error">Supabase client not loaded — check that pos-supabase.js is included.</div>'); return; }
-    wireNav(); wireFilters(); wireMonthly(); sumWire(); msumWire();
+    wireNav(); wireFilters(); wireMonthly(); sumWire(); msumWire(); qyWire();
     if ($("prModalSave")) $("prModalSave").addEventListener("click", saveTextModal);
     wireWeekDates();
     if ($("prModalClose")) $("prModalClose").addEventListener("click", closeTextModal);
@@ -658,19 +658,36 @@
   }
   function prBody(html) { var b = $("prBody"); if (b) b.innerHTML = html; }
 
-  /* ---------- nav ---------- */
+  /* ---------- nav ----------
+     Reviews: Weekly · Monthly · Quarterly · Yearly · Whole Year (one group).
+     Analytics: opens a small switch for Weekly Summary (view "summary") and Monthly Summary ("mosum"). */
+  var PR_VIEWS = ["weekly", "summary", "monthly", "mosum", "quarterly", "yearly", "wholeyear"];
+  function prShowView(v) {
+    PR_VIEWS.forEach(function (name) {
+      var el = $("pr" + name.charAt(0).toUpperCase() + name.slice(1)); if (el) el.hidden = (name !== v);
+    });
+    if (v === "monthly") moSyncFromWeekly();
+    if (QY_TABS[v]) qySyncFrom(v);
+    if (v === "mosum") msumOnOpen();
+  }
   function wireNav() {
-    var btns = document.querySelectorAll("#prNav .pr-navbtn");
+    var btns = document.querySelectorAll("#prNav .pr-navbtn"), sw = $("prAnaSwitch");
+    var subs = document.querySelectorAll("#prAnaSwitch .pr-anabtn"), anaView = "summary";
     btns.forEach(function (b) {
       b.addEventListener("click", function () {
         btns.forEach(function (x) { x.classList.remove("is-active"); });
         b.classList.add("is-active");
         var v = b.dataset.view;
-        ["weekly", "summary", "monthly", "mosum"].forEach(function (name) {
-          var el = $("pr" + name.charAt(0).toUpperCase() + name.slice(1)); if (el) el.hidden = (name !== v);
-        });
-        if (v === "monthly") moSyncFromWeekly();
-        if (v === "mosum") msumOnOpen();
+        if (sw) sw.hidden = v !== "analytics";
+        prShowView(v === "analytics" ? anaView : v);
+      });
+    });
+    subs.forEach(function (s2) {
+      s2.addEventListener("click", function () {
+        subs.forEach(function (x) { x.classList.remove("is-on"); x.setAttribute("aria-selected", "false"); });
+        s2.classList.add("is-on"); s2.setAttribute("aria-selected", "true");
+        anaView = s2.dataset.ana;
+        prShowView(anaView);
       });
     });
   }
@@ -702,6 +719,7 @@
       moFillFromBase();
       sumFillFromBase();
       msumFillFromBase();
+      qyFillFromBase();
       prBody('<div class="pr-empty">Choose a review unit, a value and a month, then open the review.</div>');
     }).catch(function (e) {
       prBody('<div class="pr-empty pr-error">Couldn\'t load base data: ' + esc(e.message || String(e)) + '</div>');
@@ -737,6 +755,7 @@
     DIRTY = {};
     SELWK = { 1: true, 2: true, 3: true, 4: true, 5: true };
     prBody('<div class="pr-empty pr-loading">Loading review…</div>');
+    prSetMember("prLoad", "");
     sbGetWeeklyView(unit, value, month).then(function (data) {
       VIEW = data; renderWeeklyView();
     }).catch(function (e) { prBody('<div class="pr-empty pr-error">Couldn\'t load: ' + esc(e.message || String(e)) + "</div>"); });
@@ -812,7 +831,8 @@
     computeCalendar();
     Object.keys(CELL_VALS).forEach(function (k) { if (!/00\|/.test(k)) delete CELL_VALS[k]; });   // keep Monthly's
     var h = VIEW.header || {};
-    var html = renderHeader(h) + renderBlocks(h) + phoneWeekBarHtml() + renderCards() + renderTable();
+    prSetMember("prLoad", renderHeader(h) + renderBlocks(h));
+    var html = phoneWeekBarHtml() + renderCards() + renderTable();
     var canEdit = canEditSelf() || canEditManager();
     if (canEdit) html += '<div class="pr-savebar"><span class="pr-savehint">You can edit the sections your role owns.</span>'
       + '<button class="pr-btn pr-btn-primary" id="prSave">Save review</button></div>';
@@ -866,6 +886,16 @@
       + '<span class="pr-mut">view only</span></div>', h.unit || "District");
   }
 
+  // Blocks / districts / team chips under the person card: folded by default, click the heading to open.
+  // Open / closed is remembered while the page is open (all tabs share it).
+  var PR_BLOCKS_OPEN = false;
+  function prBlocksOpenCls() { return PR_BLOCKS_OPEN ? " is-open" : ""; }
+  document.addEventListener("click", function (e) {
+    var hd = e.target.closest && e.target.closest(".pr-blocks .pr-blocks-h");
+    if (!hd) return;
+    PR_BLOCKS_OPEN = !hd.closest(".pr-blocks").classList.contains("is-open");
+    document.querySelectorAll(".pr-blocks").forEach(function (p) { p.classList.toggle("is-open", PR_BLOCKS_OPEN); });
+  });
   function renderBlocks(h, v) {
     v = v || VIEW;
     if (v.roster && v.roster.members) {
@@ -873,7 +903,24 @@
       var mc = v.roster.members.map(function (m) {
         return '<span class="pr-chip">' + esc(m.name) + (m.total ? ' <code>' + m.total + ' PO' + (m.total > 1 ? "s" : "") + '</code>' : "") + '</span>';
       }).join("");
-      return '<div class="pr-panel pr-blocks"><div class="pr-blocks-h">Team — ' + kind + '<b>' + v.roster.members.length + '</b></div><div class="pr-chips">' + mc + '</div></div>';
+      return '<div class="pr-panel pr-blocks' + prBlocksOpenCls() + '"><div class="pr-blocks-h">Team — ' + kind + '<b>' + v.roster.members.length + '</b></div><div class="pr-chips">' + mc + '</div></div>';
+    }
+    // PM / DM / COO: the districts they review and their team, instead of a long list of blocks
+    if (h.unit === "PM" || h.unit === "DM" || h.unit === "COO") {
+      var ds = (h.districts || []).slice().sort();
+      var pms = h.unit === "PM" ? [] : peopleOver("PM", ds);
+      var pos = (h.pos || []).slice().sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); });
+      var who = function (name, empId) {
+        var pp = person(empId), dd = pp ? (pp.assigned_districts || []).join(", ") : "";
+        return '<span class="pr-chip"' + (dd ? ' title="' + esc(dd) + '"' : "") + ">" + esc(name) + (dd ? ' <code>' + esc(dd) + "</code>" : "") + "</span>";
+      };
+      var row = function (label, n, chipsHtml) {
+        return n ? '<div class="pr-blocks-h">' + label + "<b>" + n + '</b></div><div class="pr-chips">' + chipsHtml + "</div>" : "";
+      };
+      var out = row("Districts reviewed", ds.length, ds.map(function (d) { return '<span class="pr-chip">' + esc(d) + "</span>"; }).join(""))
+        + row("Team \u2014 PMs", pms.length, pms.map(function (p) { return who(p.name, p.emp_id); }).join(""))
+        + row("Team \u2014 POs", pos.length, pos.map(function (p) { return who(p.name, p.empId); }).join(""));
+      return out ? '<div class="pr-panel pr-blocks pr-team' + prBlocksOpenCls() + '">' + out + "</div>" : "";
     }
     var blocks = h.blocks || []; if (!blocks.length) return "";
     var chips = blocks.map(function (b) {
@@ -882,7 +929,7 @@
       if (m) { code = m[1].replace(/\s/g, ""); name = m[2]; }
       return '<span class="pr-chip">' + (code ? '<code>' + esc(code) + '</code>' : "") + esc(name) + '</span>';
     }).join("");
-    return '<div class="pr-panel pr-blocks"><div class="pr-blocks-h">Blocks reviewed<b>' + blocks.length + '</b></div>'
+    return '<div class="pr-panel pr-blocks' + prBlocksOpenCls() + '"><div class="pr-blocks-h">Blocks reviewed<b>' + blocks.length + '</b></div>'
       + '<div class="pr-chips">' + chips + '</div></div>';
   }
 
@@ -1394,7 +1441,8 @@
     });
   }
   function markDirty(wc, fid, val) {
-    var map = /00$/.test(wc) ? MDIRTY : DIRTY;   // YYYYMM00 = Monthly tab, weeks 01-05 = Weekly
+    // <AY>9q00 / <AY>9900 = Quarterly / Whole Year, YYYYMM00 = Monthly tab, weeks 01-05 = Weekly
+    var map = qyIsCode(wc) ? QDIRTY : (/00$/.test(wc) ? MDIRTY : DIRTY);
     (map[wc] = map[wc] || {})[fid] = val;
     try { window.dispatchEvent(new Event("pr-dirty")); } catch (e) { /* older browsers: the phone layer simply keeps Save visible */ }
   }
@@ -1465,7 +1513,7 @@
   var MO_GOALS = [
     { key: "G1", title: "Academic Programs", weight: 40, rows: [
       { lvl: 0, label: "Exams planned this month", w: 40, academic: true,
-        note: "Planned: from Admin \u2192 Academic Plan \u00B7 click the number to see the exams. Done: enter how many of them were completed." } ] },
+        note: "Planned: the district's exams from Admin \u2192 Academic Plan. Done: click a number and tick each exam when it is completed \u2014 a tick counts for every PO, PM and DM of that district." } ] },
 
     { key: "G2", title: "Life Skills Programs", weight: 20, rows: [
       // Core = the 5 core clubs (Spelling Bee joined the core in Nov 2026), compared with the sum of their 5 targets.
@@ -1478,18 +1526,18 @@
       { lvl: 0, label: "LS Program Cycle (Non-core)", w: 0, v: A(function (rp) { return mv(rp, "vinoba", "Morning Assembly"); }, "Vinoba \u00B7 Morning Assembly") },
       { lvl: 1, label: "Morning Assembly", v: A(function (rp) { return mv(rp, "vinoba", "Morning Assembly"); }, "Vinoba \u00B7 morning_assembly") },
       // Streak is scored on IMPROVED streaks of the 5 core clubs, compared with the sum of their 5 streak targets.
-      // Shown as two blocks: Total streaks (achieved only - no target, no score) with the 5 clubs under it,
-      // then Streaks improved (target + achieved) with the 5 clubs under it.
+      // Shown as: Streaks improved (target + achieved) with the 5 clubs, then Total streaks (achieved only,
+      // no target, no score) folded by default - click it to show its 5 clubs (Monthly and Quarterly / Yearly).
       { lvl: 0, label: "Streak", w: 10, note: "Scored on improved streaks of the 5 core clubs",
         v: A(function (rp) { return mv(rp, "vinoba", "Improved Streaks"); }, "Vinoba \u00B7 improved streaks, sum of the 5 core clubs") },
-      { lvl: 1, label: "Total streaks", info: true, note: "Achieved only \u2014 no target",
-        v: A(function (rp) { return mv(rp, "vinoba", "Total Streaks"); }, "Vinoba \u00B7 total streaks, sum of the 5 core clubs (information only)") }
-    ].concat(MO_STREAK_CLUBS.map(function (c) {
-      return { lvl: 2, label: "Total \u00B7 " + c[0], info: true, v: A(function (rp) { return mv(rp, "vinoba", "Total Streak \u00B7 " + c[1]); }, "Vinoba \u00B7 total streaks \u00B7 " + c[1] + " (information only)") };
-    })).concat([
       { lvl: 1, label: "Streaks improved", v: A(function (rp) { return mv(rp, "vinoba", "Improved Streaks"); }, "Vinoba \u00B7 improved streaks, sum of the 5 core clubs") }
-    ]).concat(MO_STREAK_CLUBS.map(function (c) {
+    ].concat(MO_STREAK_CLUBS.map(function (c) {
       return { lvl: 2, label: "Improved \u00B7 " + c[0], v: A(function (rp) { return mv(rp, "vinoba", "Improved Streak \u00B7 " + c[1]); }, "Vinoba \u00B7 improved streaks \u00B7 " + c[1]) };
+    })).concat([
+      { lvl: 1, label: "Total streaks", info: true, fold: "streakTotal", note: "Achieved only \u2014 no target. Click to show the clubs.",
+        v: A(function (rp) { return mv(rp, "vinoba", "Total Streaks"); }, "Vinoba \u00B7 total streaks, sum of the 5 core clubs (information only)") }
+    ]).concat(MO_STREAK_CLUBS.map(function (c) {
+      return { lvl: 2, label: "Total \u00B7 " + c[0], info: true, foldOf: "streakTotal", v: A(function (rp) { return mv(rp, "vinoba", "Total Streak \u00B7 " + c[1]); }, "Vinoba \u00B7 total streaks \u00B7 " + c[1] + " (information only)") };
     })) },
 
     { key: "G3", title: "Vibrant Teacher Community", weight: 20, rows: [
@@ -1621,6 +1669,7 @@
     MDIRTY = {};
     var ticket = ++MO_LOAD_SEQ;                     // only the latest pick may render
     $("prMoBody").innerHTML = '<div class="pr-empty pr-loading">Loading monthly review\u2026</div>';
+    prSetStatus("prMoLoad", ""); prSetMember("prMoLoad", "");
     Promise.all([
       sbGetWeeklyView(unit, value, month),
       sbGetAcademic(unit, value, month).catch(function (e) { console.warn("Academic plan not loaded:", e); return null; }),
@@ -1676,7 +1725,7 @@
   // so unsaved A / B / G / H edits stay exactly as typed).
   var MO_ENT = [];
   function moRefreshScores() {
-    var rp = moW0().readPoints || {}, total = 0, n = 0;
+    var rp = moW0().readPoints || {};
     document.querySelectorAll("#prMoBody tr[data-ent]").forEach(function (tr) {
       var it = MO_ENT[Number(tr.dataset.ent)]; if (!it) return;
       var ev = moEval(it.g, it.r, rp), weighted = (it.r.lvl === 0 && it.r.w > 0) || it.r.community;
@@ -1693,11 +1742,11 @@
     moG4SummaryRefresh();
     MO_GOALS.forEach(function (g) {
       var gs = moGoalScore(g, rp);
-      if (gs.score != null) { total += gs.score; n++; }
       var card = document.querySelector('#prMoBody .pr-card[data-goal="' + g.key + '"]');
       if (card) {
         card.querySelector(".pr-card-v").innerHTML = (gs.score != null ? fmtNum(r2(gs.score)) : "\u2014") + "<small>/ " + g.weight + "</small>";
         if (g.key === "G4") card.querySelector(".pr-wkcard-foot span").textContent = moG4Foot();
+        else if (g.key === "G1") card.querySelector(".pr-wkcard-foot span").textContent = moG1Foot();
         else if (g.key !== "G1" && gs.scored) card.querySelector(".pr-wkcard-foot span").textContent = gs.scored + " of " + gs.total + " parts scored";
       }
       if (g.key === "G5") {
@@ -1707,8 +1756,9 @@
     });
     var tc = document.querySelector('#prMoBody .pr-card[data-goal="TOTAL"]');
     if (tc) {
-      tc.querySelector(".pr-card-v").innerHTML = (n ? fmtNum(r2(total)) : "\u2014") + "<small>/ 100</small>";
-      tc.querySelector(".pr-wkcard-foot span").textContent = n === 5 ? "All goals scored" : n ? "Partial \u2014 " + n + " of 5 goals scored" : "Shown once targets and data are in";
+      var T = moTotals(rp);
+      tc.querySelector(".pr-card-v").innerHTML = (T.total != null ? fmtNum(r2(T.total)) : "\u2014") + "<small>/ 100</small>";
+      tc.querySelector(".pr-wkcard-foot span").textContent = moTotalFoot(T);
     }
   }
   var MO_WHY = [];
@@ -1849,9 +1899,83 @@
     var v = ((moW0().sections || {}).M || {})[fid];
     return v == null ? "" : v;
   }
-  function moG1Done() {
+  // G1 done comes from the exams ticked Completed for the unit's districts (shared, see acadFromRows).
+  // Months from before the ticks: nothing ticked + a number typed in the old box -> that number.
+  function moG1Legacy() {
     var v = moValue("M_G1_DONE");
     return (v === undefined || v === null || v === "") ? "" : num(v);
+  }
+  // This month's G1 programs (core share the 40, non-core listed only); null when the plan didn't load
+  function moG1P() { var ac = MVIEW && MVIEW.academic; return ac ? acadPrograms(ac, moG1Legacy()) : null; }
+  function moG1Foot() {
+    var P = moG1P();
+    if (!P) return "Academic Plan unavailable";
+    if (P.na) return "No core exams this month — not scored";
+    return P.n + " core exam" + (P.n === 1 ? "" : "s") + " · " + fmtNum(P.coreD) + " of " + fmtNum(P.coreT) + " done";
+  }
+  // The G1 rows of the Monthly table: Core exams (weight 40, split equally per program) + each
+  // core program, then Non-core exams + each non-core program (listed, no weight).
+  function moG1Rows() {
+    var P = moG1P(), out = "";
+    var tr = function (lvl, label, tip, w, t, d, pct, s, link) {
+      var lk = function (v) { return link && v !== "" && v != null ? '<button type="button" class="pr-mo-link" title="See and tick the exams">' + fmtNum(v) + "</button>" : (v === "" || v == null ? moDash() : fmtNum(v)); };
+      return '<tr class="pr-row pr-hidden pr-mo-l' + lvl + '" data-secrow="mG1" data-g1row="1"><td class="pr-item"' + (tip ? ' title="' + esc(tip) + '"' : "") + ">" + esc(label) + "</td>"
+        + '<td class="pr-num">' + (w == null ? "" : fmtNum(r2(w))) + "</td>"
+        + '<td class="pr-num">' + lk(t) + "</td>" + '<td class="pr-num">' + lk(d) + "</td>"
+        + '<td class="pr-num">' + (pct == null ? moDash() : fmtNum(Math.round(pct * 1000) / 10) + "%") + "</td>"
+        + '<td class="pr-num">' + (s === "" ? "" : s == null ? moDash() : fmtNum(r2(s))) + "</td></tr>";
+    };
+    if (!P) return tr(0, "Core exams", "The Academic Plan could not be loaded", 40, "", "", null, null, false);
+    var legacyTip = P.legacy ? " Done here is the number typed earlier in the old “exams completed” box — tick the exams to replace it." : "";
+    if (P.na) {
+      out += '<tr class="pr-row pr-hidden pr-mo-l0" data-secrow="mG1" data-g1row="1"><td class="pr-item" title="No core exam in the Academic Plan this month, so G1 is left out and the monthly score is worked out from the other goals.">Core exams</td>'
+        + '<td class="pr-num">40</td><td class="pr-num">0</td><td class="pr-num">' + moDash() + '</td><td class="pr-num">' + moDash() + "</td>"
+        + '<td class="pr-num">' + moPill("Not scored", "pr-mo-na", "No core exam this month") + "</td></tr>";
+    } else {
+      out += tr(0, "Core exams", "40 points shared equally by this month's " + P.n + " core exam program" + (P.n === 1 ? "" : "s") + "." + legacyTip,
+                40, P.coreT, P.coreD, P.score / 40, P.score, true);
+      P.core.forEach(function (p) { out += tr(1, p.label, legacyTip.trim(), p.w, p.t, p.d, p.pct, p.w == null ? "" : p.s, true); });
+    }
+    if (P.noncore.length) {
+      out += tr(0, "Non-core exams", "Listed for follow-up; not part of the G1 score.", null, P.ncT, P.ncD, P.ncT > 0 ? Math.min(P.ncD / P.ncT, 1) : null, "", true);
+      P.noncore.forEach(function (p) { out += tr(1, p.label, "", null, p.t, p.d, p.pct, "", true); });
+    }
+    return out;
+  }
+  function moG1Section(g) {
+    return moGroupHead(g.key, '<span class="pr-grp-k">' + g.key + "</span>" + esc(g.title), "Goal", "auto", '<span class="pr-grpcount">Weight ' + g.weight + "</span>") + moG1Rows();
+  }
+  // After a tick: redraw the G1 rows (keeping the section open or closed) and the score cards
+  function moRefreshG1() {
+    var head = document.querySelector('#prMoBody tr.pr-grp[data-grp="mG1"]');
+    if (head) {
+      document.querySelectorAll('#prMoBody tr[data-g1row]').forEach(function (tr) { tr.remove(); });
+      head.insertAdjacentHTML("afterend", moG1Rows());
+      var open = head.classList.contains("is-open");
+      document.querySelectorAll('#prMoBody tr[data-g1row]').forEach(function (tr) {
+        tr.classList.toggle("pr-hidden", !open);
+        tr.querySelectorAll(".pr-mo-link").forEach(function (b) { b.addEventListener("click", openAcadList); });
+      });
+    }
+    var foot = document.querySelector('#prMoBody .pr-card[data-goal="G1"] .pr-wkcard-foot span');
+    if (foot) foot.textContent = moG1Foot();
+    moRefreshScores();
+  }
+  // Monthly total: goals scored, out of 100. When G1 has no core exam it is left out and the
+  // other goals are scaled up to 100 (their weights add up to 60).
+  function moTotals(rp) {
+    var total = 0, n = 0, g1na = false;
+    MO_GOALS.forEach(function (g) {
+      var gs = moGoalScore(g, rp);
+      if (gs.na) { g1na = true; return; }
+      if (gs.score != null) { total += gs.score; n++; }
+    });
+    var of = g1na ? 100 - MO_GOALS[0].weight : 100;
+    return { total: n ? total * 100 / of : null, n: n, of: g1na ? 4 : 5, g1na: g1na };
+  }
+  function moTotalFoot(T) {
+    var s = T.n === T.of ? "All goals scored" : T.n ? "Partial — " + T.n + " of " + T.of + " goals scored" : "Shown once targets and data are in";
+    return T.g1na ? s + " · no core exams, G1 left out" : s;
   }
   // Sheet B rule: % done = done / target, capped at 100%; score = weight x % done
   function moPctScore(done, target, weight) {
@@ -1885,8 +2009,8 @@
     var label = monthLabel(month);
     var selfOk = canEditSelf(v), mgrOk = canEditManager(v);
 
-    var html = renderHeader(h) + renderBlocks(h, v);
-    html += moStatusBanner(v, w0);
+    prSetMember("prMoLoad", renderHeader(h) + renderBlocks(h, v));
+    var html = "";
     html += moCards(rp);
 
     var head = '<tr><th class="pr-item">Item</th><th class="pr-num">Weight</th><th class="pr-num">Target</th><th class="pr-num">Done</th><th class="pr-num">% done</th><th class="pr-num">Score</th></tr>';
@@ -1899,6 +2023,14 @@
       + '<button class="pr-btn pr-btn-primary" id="prMoSave">Save monthly review</button></div>';
     $("prMoBody").innerHTML = html;
     bindTable("#prMoBody");
+    // folded lines (Total streaks): click the line to show / hide its clubs
+    document.querySelectorAll("#prMoBody tr.pr-foldhead").forEach(function (h) {
+      h.addEventListener("click", function () {
+        var open = h.classList.toggle("is-unfolded");
+        h.querySelector(".pr-fold-caret").textContent = open ? "\u25BE" : "\u25B8";
+        document.querySelectorAll('#prMoBody tr[data-foldof="' + h.dataset.fold + '"]').forEach(function (tr) { tr.classList.toggle("pr-folded", !open); });
+      });
+    });
     document.querySelectorAll("#prMoBody .pr-mo-link").forEach(function (b) { b.addEventListener("click", openAcadList); });
     document.querySelectorAll("#prMoBody .pr-mo-num").forEach(function (i) { i.addEventListener("input", moOnNumInput); });
     document.querySelectorAll("#prMoBody .pr-mo-tlink").forEach(function (b) { b.addEventListener("click", function () { openTargetPopup(Number(b.dataset.ti)); }); });
@@ -1922,6 +2054,10 @@
         more.hidden = !open; t.setAttribute("aria-expanded", open ? "true" : "false");
         t.textContent = open ? "Hide pending items" : "Click here to see what\u2019s pending";
       });
+    });
+    var stSlot = prSetStatus("prMoLoad", moStatusBanner(v, w0));
+    if (stSlot) stSlot.querySelectorAll("[data-jgrp]").forEach(function (b) {
+      b.addEventListener("click", function () { prCloseStatus(); moJump(b.dataset.jgrp, b.dataset.jfid); });
     });
     document.querySelectorAll("#prMoBody [data-jgrp]").forEach(function (b) {
       b.addEventListener("click", function () { moJump(b.dataset.jgrp, b.dataset.jfid); });
@@ -1983,6 +2119,66 @@
       + (list.length ? '<div class="pr-mstat-more" hidden><div class="pr-mstat-hint">Click an item to go to it. Save monthly review after filling.</div>' + chips(list) + "</div>" : "")
       + "</div>";
   }
+  /* ---------- review status as a small button next to "Open review" ----------
+     The status banner (Not started / Not done / Partially done / Review done) is shown as a coloured
+     button after the filter's load button; clicking it opens the specifics (what's pending). */
+  function prStatusSlot(btnId) {
+    var btn = $(btnId); if (!btn || !btn.parentNode) return null;
+    var slot = btn.parentNode.querySelector('.pr-statslot[data-for="' + btnId + '"]');
+    if (!slot) {
+      slot = document.createElement("span"); slot.className = "pr-statslot"; slot.dataset.for = btnId;
+      btn.insertAdjacentElement("afterend", slot);
+    }
+    return slot;
+  }
+  function prCloseStatus() {
+    document.querySelectorAll(".pr-statpop").forEach(function (p) { p.hidden = true; });
+    document.querySelectorAll(".pr-statbtn").forEach(function (b) { b.setAttribute("aria-expanded", "false"); });
+  }
+  document.addEventListener("click", prCloseStatus);
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape") prCloseStatus(); });
+  function prSetStatus(btnId, bannerHtml) {
+    var slot = prStatusSlot(btnId); if (!slot) return null;
+    if (!bannerHtml) { slot.innerHTML = ""; return slot; }
+    var tmp = document.createElement("div"); tmp.innerHTML = bannerHtml;
+    var box = tmp.firstElementChild;
+    var cls = ["is-new", "is-none", "is-partial", "is-done"].filter(function (c) { return box.classList.contains(c); })[0] || "";
+    var pill = ((box.querySelector(".pr-mstat-pill") || {}).textContent || "").trim();
+    tmp.querySelectorAll(".pr-mstat-toggle").forEach(function (t) { t.remove(); });       // details are shown open here
+    tmp.querySelectorAll(".pr-mstat-more").forEach(function (m) { m.hidden = false; });
+    box.classList.remove("pr-panel");
+    slot.innerHTML = '<button type="button" class="pr-statbtn ' + cls + '" aria-expanded="false" title="Click to see the details">'
+      + '<span class="pr-statdot"></span>' + esc(pill) + '<span class="pr-statcar">\u25BE</span></button>'
+      + '<div class="pr-statpop" hidden>' + tmp.innerHTML + "</div>";
+    var b = slot.querySelector(".pr-statbtn"), pop = slot.querySelector(".pr-statpop");
+    b.addEventListener("click", function (e) {
+      e.stopPropagation();
+      var open = pop.hidden; prCloseStatus(); pop.hidden = !open; b.setAttribute("aria-expanded", open ? "true" : "false");
+    });
+    pop.addEventListener("click", function (e) { e.stopPropagation(); });
+    return slot;
+  }
+  // "Member information": the person / district card (name, district, PM / DM, blocks or team) sits
+  // behind a button after the status button; clicking it opens the card in a pop-over.
+  function prSetMember(btnId, cardHtml) {
+    var stat = prStatusSlot(btnId); if (!stat) return null;
+    var slot = stat.parentNode.querySelector('.pr-memslot[data-for="' + btnId + '"]');
+    if (!slot) {
+      slot = document.createElement("span"); slot.className = "pr-statslot pr-memslot"; slot.dataset.for = btnId;
+      stat.insertAdjacentElement("afterend", slot);
+    }
+    if (!cardHtml) { slot.innerHTML = ""; return slot; }
+    slot.innerHTML = '<button type="button" class="pr-statbtn pr-membtn" aria-expanded="false" title="Name, district, PM / DM and blocks or team">'
+      + '<span class="pr-memico" aria-hidden="true"></span>Member information<span class="pr-statcar">\u25BE</span></button>'
+      + '<div class="pr-statpop pr-mempop" hidden>' + cardHtml + "</div>";
+    var b = slot.querySelector(".pr-membtn"), pop = slot.querySelector(".pr-mempop");
+    b.addEventListener("click", function (e) {
+      e.stopPropagation();
+      var open = pop.hidden; prCloseStatus(); pop.hidden = !open; b.setAttribute("aria-expanded", open ? "true" : "false");
+    });
+    pop.addEventListener("click", function (e) { e.stopPropagation(); });
+    return slot;
+  }
   // Open a section of the Monthly table and bring one field into view.
   function moJump(grp, fid) {
     var head = document.querySelector('#prMoBody tr.pr-grp[data-grp="' + grp + '"]');
@@ -2007,20 +2203,19 @@
   }
 
   function moCards(rp) {
-    var total = 0, totalN = 0, others = 0, cards = "";
+    var cards = "", T = moTotals(rp);
     MO_GOALS.forEach(function (g) {
-      var gs = moGoalScore(g, rp), acad = MVIEW.academic;
-      if (gs.score != null) { total += gs.score; totalN++; if (g.key !== "G1") others += gs.score; }
-      var foot = g.key === "G1" ? (acad == null ? "Academic Plan unavailable" : (acadTotal(acad) ? acadTotal(acad) + " exam" + (acadTotal(acad) === 1 ? "" : "s") + " planned" : "No exams planned \u2014 full score"))
+      var gs = moGoalScore(g, rp);
+      var foot = g.key === "G1" ? moG1Foot()
                : g.key === "G4" ? moG4Foot()
                : (gs.scored ? gs.scored + " of " + gs.total + " parts scored" : (MVIEW.targets && MVIEW.targets.rowsInMonth ? "Needs data or targets" : "No targets for this month"));
       cards += '<div class="pr-card" data-goal="' + g.key + '"><div class="pr-card-k">' + g.key + " \u00B7 " + esc(g.title) + '</div><div class="pr-card-v">'
         + (gs.score != null ? fmtNum(r2(gs.score)) : "\u2014") + "<small>/ " + g.weight + "</small></div>"
         + '<div class="pr-wkcard-foot"><span>' + esc(foot) + "</span></div></div>";
     });
-    var head = '<div class="pr-card" data-goal="TOTAL" data-others="' + others + '" data-othersn="' + (totalN - (moGoalScore(MO_GOALS[0], rp).score != null ? 1 : 0)) + '">'
-      + '<div class="pr-card-k">Monthly score</div><div class="pr-card-v">' + (totalN ? fmtNum(r2(total)) : "\u2014") + "<small>/ 100</small></div>"
-      + '<div class="pr-wkcard-foot"><span>' + (totalN === 5 ? "All goals scored" : totalN ? "Partial \u2014 " + totalN + " of 5 goals scored" : "Shown once targets and data are in") + "</span></div></div>";
+    var head = '<div class="pr-card" data-goal="TOTAL">'
+      + '<div class="pr-card-k">Monthly score</div><div class="pr-card-v">' + (T.total != null ? fmtNum(r2(T.total)) : "\u2014") + "<small>/ 100</small></div>"
+      + '<div class="pr-wkcard-foot"><span>' + esc(moTotalFoot(T)) + "</span></div></div>";
     return '<div class="pr-cards pr-mo-cards">' + head + cards + "</div>";
   }
 
@@ -2039,38 +2234,25 @@
   }
   function moGoalSection(g, rp) {
     if (g.key === "G4") return moG4Section(g);
+    if (g.key === "G1") return moG1Section(g);
     var out = moGroupHead(g.key, '<span class="pr-grp-k">' + g.key + "</span>" + esc(g.title), "Goal", "auto", '<span class="pr-grpcount">Weight ' + g.weight + "</span>");
     g.rows.forEach(function (r) {
-      var cls = "pr-row pr-hidden pr-mo-l" + r.lvl + (r.head ? " pr-mo-head" : "");
+      var cls = "pr-row pr-hidden pr-mo-l" + r.lvl + (r.head ? " pr-mo-head" : "") + (r.foldOf ? " pr-folded" : "") + (r.fold ? " pr-foldhead" : "");
       var ev = (r.head || r.academic || r.compliance) ? null : moEval(g, r, rp);
-      var sub = r.note || "";
+      var sub = r.fold ? "" : (r.note || "");
       if (r.community && ev) sub = "Average of the 10 metrics below (a metric with no target counts as 100%) \u2014 " + ev.used + " of " + ev.of + " scored now, \u00D7 15.";
       var item = esc(r.label) + (sub ? '<div class="pr-mo-sub">' + esc(sub) + "</div>" : "");
       var entIdx = null;
       if (r.community) { MO_ENT.push({ g: g, r: r }); entIdx = MO_ENT.length - 1; }
       var rowOpen = '<tr class="' + cls + '" data-secrow="m' + g.key + '"' + (r.compliance ? ' data-comp="1"' : "");
+      if (r.fold) item = '<span class="pr-fold-caret">\u25B8</span>' + item;
+      if (r.fold) rowOpen += ' data-fold="' + r.fold + '" title="' + esc(r.note || "") + '"';
+      if (r.foldOf) rowOpen += ' data-foldof="' + r.foldOf + '"';
       var row = '<td class="pr-item">' + item + "</td>";
       if (r.head) return (out += rowOpen + ">" + row + '<td colspan="5"></td></tr>');
       var done, target = "", pct = moDash(), score = moDash();
 
-      if (r.academic) {
-        var ac = MVIEW.academic, n = ac ? acadTotal(ac) : 0;
-        target = ac == null ? moPill("Unavailable", "pr-mo-na", "The Academic Plan could not be loaded")
-               : (n ? '<button type="button" class="pr-mo-link" title="See the exams">' + n + "</button>" : "0");
-        var dv = moG1Done(), canEd = canEditSelf(MVIEW);
-        if (ac && n) {
-          done = canEd
-            ? '<input type="number" min="0" step="1" inputmode="numeric" class="pr-mo-num" placeholder="0" data-wc="' + moW0().code
-              + '" data-fid="M_G1_DONE" data-target="' + n + '" data-weight="' + r.w + '" value="' + (dv === "" ? "" : dv) + '">'
-              + (dv !== "" && dv > n ? '<div class="pr-mo-over">More than planned</div>' : "")
-            : (dv === "" ? moPill("Not entered", "pr-mo-entry", "Entered by the person under review") : fmtNum(dv));
-          var g1 = moPctScore(dv, n, r.w);
-          if (g1) { pct = fmtNum(g1.pct) + "%"; score = fmtNum(g1.score); }
-        } else if (ac && !n) {           // no exams planned this month = nothing asked -> full score
-          done = '<span class="pr-mut" title="No exams in the Academic Plan for this month \u2014 full score">\u2014</span>';
-          pct = "100%"; score = fmtNum(r.w);
-        } else done = moDash();
-      } else if (r.compliance) {
+      if (r.compliance) {
         var cc = moComplianceCells(g, r, rp);
         done = cc.done; target = String(r.target); pct = cc.pct; score = cc.score;
       } else {
@@ -2142,98 +2324,278 @@
   }
 
 
-  /* ---------- Academic Plan (G1): exams planned in a month ----------
-     PO      -> that PO's own rows.
-     PM / DM -> every row in the districts assigned to them (not a sum of
-                their POs), and District -> rows of that district.
-     For those roll-ups each exam is counted once per district: when two POs
-     share a district the plan lists the same exam under both of them. */
+  /* ---------- Academic Plan (G1): the DISTRICT's exams, completed once per district (Nov 2026) ----------
+     Target  The Academic Plan (academic_targets) is uploaded PO-wise, but the exams belong to the
+             district: a PO sees every exam of the districts they are assigned to (Assignments), and
+             PM / DM / District count each district's exam once. Same exam = same district + program +
+             test cycle (the exam key), whichever PO row it came from.
+     Done    academic_exam_done: one row per completed exam, written when any PO of the district ticks
+             it in the exam list (any PO of that district, or itadmin, can untick). Shared: every PO,
+             PM and DM of the district sees the tick. The row keeps the month it counts in (counts_in,
+             frozen when ticked) and no plan upload / edit ever touches it, so re-uploading the plan
+             can't change what POs already marked.
+             A month's Done = ticks of the unit's districts with counts_in = that month.
+     Older months: when nothing is ticked for a month but a number was typed in the old
+             "exams completed" box (M_G1_DONE), that number is still used. */
+  function acadNorm(s) { return String(s == null ? "" : s).replace(/\s+/g, " ").trim().toLowerCase(); }
+  function acadKey(district, program, test) { return normDist(district) + "|" + acadNorm(program) + "|" + acadNorm(test); }
+  function acadYm(ym) { ym = String(ym || ""); return ym.length === 6 ? MON_SHORT[Number(ym.slice(4)) - 1] + " " + ym.slice(0, 4) : ym; }
+  function acadToday() { var d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
+
+  // All completed exams (small table: one row per exam done in a year). ok = false when the table is missing.
+  async function sbGetAcadDone() {
+    try { return { ok: true, rows: await fetchAll(function () { return db().from("academic_exam_done").select("*"); }) }; }
+    catch (e) { console.warn("academic_exam_done not loaded (run sql/2026-11-25-academic-exam-done.sql):", e); return { ok: false, rows: [] }; }
+  }
   async function sbGetAcademic(unit, value, month) {
     await loadOrg();
-    var rows = await fetchAll(function () { return db().from("academic_targets").select("*").eq("plan_month", month); });
-    return acadFromRows(rows, unit, value);
+    var r = await Promise.all([
+      fetchAll(function () { return db().from("academic_targets").select("*").eq("plan_month", month); }),
+      sbGetAcadDone()
+    ]);
+    var list = acadFromRows(r[0], unit, value, r[1], month);
+    list.args = [unit, value, month];
+    return list;
   }
-  // The month's academic_targets rows -> the exam list for one unit (also used by Monthly Summary).
-  function acadFromRows(rows, unit, value) {
-    var lc = function (s) { return String(s == null ? "" : s).trim().toLowerCase(); };
-    var item = function (r) { return { program: r.program_name || "", test: r.test_cycle || "", date: r.fixed_date || "",
-                                       pref: r.preferred_month || "", district: r.district || "", pos: [] }; };
-    var out = [];
-    if (unit === "PO") {
-      var id = normId(value);
-      rows.filter(function (r) { return normId(r.po_id) === id; })
-          .forEach(function (r) { var it = item(r); it.pos.push(r.po_name || r.po_id); out.push(it); });
-    } else {
-      // PM / DM / District. POs sharing a district each list the district's exams, often with
-      // different test-cycle labels or dates for the same exam (e.g. "Test 1" / "Test 2" / "Test —").
-      // So per district + program, the month's exam count = the most exams any ONE PO lists for it.
-      // (One PO listing Test 1 and Test 2 in the same month still counts 2.)
-      var districts = unit === "District" ? [value] : ((person(value) || {}).assigned_districts || []);
-      var dk = {}; districts.forEach(function (d) { dk[normDist(d)] = 1; });
-      var groups = {};
-      rows.forEach(function (r) {
-        if (!dk[normDist(r.district)]) return;
-        var k = normDist(r.district) + "|" + lc(r.program_name);
-        var gr = groups[k] = groups[k] || { program: r.program_name || "", district: r.district || "", byPo: {}, order: [] };
-        var who = r.po_name || r.po_id || "(no PO)";
-        if (!gr.byPo[who]) { gr.byPo[who] = []; gr.order.push(who); }
-        gr.byPo[who].push({ test: r.test_cycle || "", date: r.fixed_date || "", pref: r.preferred_month || "" });
-      });
-      Object.keys(groups).forEach(function (k) {
-        var gr = groups[k];
-        out.push({ program: gr.program, district: gr.district, count: Math.max.apply(null, gr.order.map(function (w) { return gr.byPo[w].length; })),
-                   byPo: gr.order.map(function (w) { return { po: w, tests: gr.byPo[w] }; }),
-                   date: gr.order.map(function (w) { return gr.byPo[w].map(function (t) { return t.date; }).filter(Boolean).sort()[0] || ""; }).filter(Boolean).sort()[0] || "",
-                   pos: gr.order });
+  // Districts whose exams a unit carries: Assignments first; a PO missing there falls back to their own plan rows.
+  function acadDistrictsOf(unit, value, rows) {
+    if (unit === "District") return [value];
+    var p = person(value), d = ((p && p.assigned_districts) || []).slice();
+    if (!d.length && unit === "PO") {
+      var id = normId(value), seen = {};
+      (rows || []).forEach(function (r) {
+        if (normId(r.po_id) === id && !seen[normDist(r.district)]) { seen[normDist(r.district)] = 1; d.push(r.district); }
       });
     }
-    out.sort(function (a, b) { return (a.date || "9").localeCompare(b.date || "9") || a.district.localeCompare(b.district) || a.program.localeCompare(b.program); });
+    return d;
+  }
+  // One month's academic_targets rows -> the unit's exam list, one item per district exam.
+  // done = { ok, rows } from academic_exam_done; leave it out when only the planned count is needed.
+  function acadFromRows(rows, unit, value, done, month) {
+    var districts = acadDistrictsOf(unit, value, rows), dk = {};
+    districts.forEach(function (d) { dk[normDist(d)] = 1; });
+    var doneRows = (done && done.rows) || [], doneByKey = {};
+    doneRows.forEach(function (d) { doneByKey[d.exam_key] = d; });
+    var out = [], seen = {};
+    (rows || []).forEach(function (r) {
+      if (!dk[normDist(r.district)]) return;
+      var key = acadKey(r.district, r.program_name, r.test_cycle), who = r.po_name || r.po_id || "";
+      if (seen[key]) { if (who && seen[key].pos.indexOf(who) < 0) seen[key].pos.push(who); return; }
+      out.push(seen[key] = { key: key, program: r.program_name || "", test: r.test_cycle || "", date: r.fixed_date || "",
+                             pref: r.preferred_month || "", district: r.district || "", month: String(r.plan_month || month || ""),
+                             count: 1, pos: who ? [who] : [], done: doneByKey[key] || null });
+    });
+    out.sort(function (a, b) {
+      return (a.date || "9").localeCompare(b.date || "9") || a.district.localeCompare(b.district)
+          || a.program.localeCompare(b.program) || a.test.localeCompare(b.test);
+    });
+    // Done this month = the districts' ticks counted in this month (also ones the plan has since moved or dropped)
+    var counted = doneRows.filter(function (d) { return dk[normDist(d.district)] && String(d.counts_in) === String(month); });
+    out.districts = districts;
+    out.month = String(month || "");
+    out.doneOk = !!(done && done.ok);
+    out.doneCount = done && done.ok ? counted.length : null;
+    out.extraDone = counted.filter(function (d) { return !seen[d.exam_key]; });
     return out;
   }
 
-  // Exams planned: a PO's own rows count 1 each; a roll-up item carries its own count.
+  // Exams planned: one per district exam.
   function acadTotal(list) { return (list || []).reduce(function (a, it) { return a + (it.count || 1); }, 0); }
+
+  /* ---------- G1 exam programs: core / non-core (VP target sheet, Nov 2026) ----------
+     Core (Annex A) share G1's 40 points equally among the core programs that have exams in the
+     period (per program, not per test). Non-core (Annex B, and exams not in the VP sheet) are
+     listed with target / done but carry no weight. No core exam in the period = G1 is not scored
+     and the total is scaled to 100 from the other goals.
+     Plan names vary by district, so each is matched to one program label below (first match wins). */
+  var ACAD_PROGRAMS = [
+    // [label, core?, test on the program name: lower-case, punctuation turned into spaces].
+    // Listed in the VP sheet's order (rows are shown in this order); FLN ++ must stay above FLN.
+    ["FLN ++ (Class 6-8)", false, /^fln\s*(\+|plus)/],
+    ["FLN Program", true, /^fln\b/],
+    ["Class 10 Exam", true, /^class 10\b/],
+    ["Class 12 Exam", true, /^class 12\b/],
+    ["JNV", true, /^jnv\b/],
+    ["SE 04", true, /^s[ec] .*\b0?4( ?th)?\b/],
+    ["SE 07", true, /^s[ec] .*\b0?7( ?th)?\b/],
+    ["Scholarship (SE)", true, /^scholarship\b/],
+    ["NMMSE", true, /^nmms/],
+    ["JEE / NEET (Polestar)", true, /\bjee\b|\bneet\b/],
+    ["ISRO / NASA visit", false, /isro|nasa|iucaa|research station/],
+    ["K. Ajitdada Pawar SE", false, /ajitdada|अजितदादा/],
+    ["Balwadi", false, /balwadi/],
+    ["Utkrisht Class 5 Exam", false, /^class 0?5( ?th)?\b/],
+    ["Utkrisht Class 8 Exam", false, /^class 0?8( ?th)?\b/],
+    ["Utkrisht Class 9 Exam", false, /^class 0?9( ?th)?\b/],
+    ["Utkrisht Class 11 Exam", false, /^class 11( ?th)?\b/],
+    ["Pradhnyashodh", false, /pradhnyashodh|pradnyashodh/]
+  ];
+  // program name in the plan -> { label, core, rank }
+  function acadClass(name) {
+    var s = String(name || "").toLowerCase().replace(/[^a-z0-9ऀ-ॿ+]+/g, " ").trim();
+    for (var i = 0; i < ACAD_PROGRAMS.length; i++) {
+      var p = ACAD_PROGRAMS[i];
+      if (p[2].test(s)) return { label: p[0], core: p[1], rank: i };
+    }
+    return { label: String(name || "").replace(/\s+/g, " ").trim() || "Other exam", core: false, rank: 999 };
+  }
+  // Weights and score for a set of programs [{ label, core, rank, t, d }]
+  function acadScore(progs, weight) {
+    weight = weight || 40;
+    progs.sort(function (a, b) { return (a.core === b.core ? 0 : a.core ? -1 : 1) || a.rank - b.rank || a.label.localeCompare(b.label); });
+    var core = progs.filter(function (p) { return p.core; }), nc = progs.filter(function (p) { return !p.core; });
+    var scored = core.filter(function (p) { return p.t > 0; }), w = scored.length ? weight / scored.length : 0, score = 0;
+    progs.forEach(function (p) {
+      p.pct = p.t > 0 ? Math.min(p.d / p.t, 1) : null;
+      p.w = p.core && p.t > 0 ? w : null;
+      p.s = p.w != null ? p.w * p.pct : null;
+      if (p.s != null) score += p.s;
+    });
+    var sum = function (list, k) { return list.reduce(function (a, p) { return a + (p[k] || 0); }, 0); };
+    return { progs: progs, core: core, noncore: nc, n: scored.length, na: !scored.length, score: scored.length ? score : null,
+             coreT: sum(core, "t"), coreD: sum(core, "d"), ncT: sum(nc, "t"), ncD: sum(nc, "d"), weight: weight };
+  }
+  // A month's exam list (acadFromRows) -> programs with target / done.
+  // legacy: the old typed "exams completed" number, used only when nothing is ticked for the month;
+  // it is spread over the programs in order (core first), filling each one's target.
+  function acadPrograms(list, legacy) {
+    var month = String(list.month || ""), map = {};
+    var get = function (name) {
+      var c = acadClass(name);
+      return map[c.label] = map[c.label] || { label: c.label, core: c.core, rank: c.rank, t: 0, d: 0 };
+    };
+    list.forEach(function (it) {
+      var p = get(it.program); p.t += it.count || 1;
+      if (it.done && String(it.done.counts_in) === month) p.d++;
+    });
+    (list.extraDone || []).forEach(function (d) { get(d.program_name).d++; });
+    var progs = Object.keys(map).map(function (k) { return map[k]; });
+    var useLegacy = list.doneCount === 0 && legacy !== "" && legacy != null && Number(legacy) > 0;
+    if (useLegacy) acadSpread(progs, Number(legacy));
+    var out = acadScore(progs);
+    out.legacy = useLegacy;
+    return out;
+  }
+  function acadSpread(progs, n) {
+    progs.sort(function (a, b) { return (a.core === b.core ? 0 : a.core ? -1 : 1) || a.rank - b.rank; });
+    progs.forEach(function (p) { var take = Math.min(n, Math.max(p.t - p.d, 0)); p.d += take; n -= take; });
+    if (n > 0 && progs.length) progs[0].d += n;            // more than planned: keep it on the first program
+  }
 
   function fmtDay(iso) {
     if (!iso) return "";
     var p = iso.split("-"); return Number(p[2]) + " " + MON_SHORT[Number(p[1]) - 1] + " " + p[0];
   }
+
+  /* ---------- who may tick ---------- */
+  function acadViewer() {
+    var e = currentEmail(); if (!e || !ORG) return null;
+    return ORG.people.filter(function (p) { return String(p.email || "").trim().toLowerCase() === e; })[0] || null;
+  }
+  // Any PO of that district (Assignments), or itadmin.
+  function acadCanTick(district) {
+    if (prIsAdmin()) return true;
+    var me = acadViewer();
+    return !!me && me.designation === "PO" && overlaps(me.assigned_districts, [district]);
+  }
+
+  /* ---------- the exam list (click the planned / done number) ---------- */
   function openAcadList() {
-    var list = (MVIEW && MVIEW.academic) || [], h = (MVIEW && MVIEW.header) || {};
+    var list = (MVIEW && MVIEW.academic) || [], h = (MVIEW && MVIEW.header) || {}, month = String(MVIEW.month);
     var who = h.unit === "PO" ? (h.po && h.po.name) : (h.manager || h.district || "");
-    var roll = h.unit !== "PO";
+    var showDist = h.unit !== "PO" || (list.districts || []).length > 1;
     var monIdx = function (s) { return MON_SHORT.map(function (m) { return m.toLowerCase(); }).indexOf(String(s || "").trim().slice(0, 3).toLowerCase()) + 1; };
     var dateHtml = function (t) {
       var off = t.date && t.pref && monIdx(t.pref) !== Number(t.date.slice(5, 7));
       return t.date ? esc(fmtDay(t.date)) + (off ? '<div class="pr-list-warn" title="The plan\'s Preferred Month differs from the Fixed Date">Preferred month: ' + esc(t.pref) + "</div>" : "")
-                    : '<span class="pr-mut">No date</span><div class="pr-list-warn">Preferred month: ' + esc(t.pref) + "</div>";
+                    : '<span class="pr-mut">No date</span>' + (t.pref ? '<div class="pr-list-warn">Preferred month: ' + esc(t.pref) + "</div>" : "");
     };
-    $("prListTitle").textContent = "Exams planned \u2014 " + monthLabel(MVIEW.month) + (who ? " \u00B7 " + who : "") + " (" + acadTotal(list) + ")";
-    var head, body;
-    if (!roll) {
-      head = "<tr><th>#</th><th>Program</th><th>Test cycle</th><th>Date</th></tr>";
-      body = list.map(function (e, i) {
-        return '<tr class="pr-row"><td>' + (i + 1) + "</td><td>" + esc(e.program) + "</td><td>" + esc(e.test) + "</td><td>" + dateHtml(e) + "</td></tr>";
-      }).join("");
-    } else {
-      head = '<tr><th>#</th><th>Program</th><th>District</th><th class="pr-num">Exams</th><th>As listed by each PO</th></tr>';
-      body = list.map(function (e, i) {
-        var lines = e.byPo.map(function (b) {
-          return '<div class="pr-acad-po"><b>' + esc(b.po) + ":</b> " + b.tests.map(function (t) {
-            return esc(t.test || "Test ?") + " \u00B7 " + (t.date ? esc(fmtDay(t.date)) : '<span class="pr-mut">no date</span>')
-              + (t.pref && (!t.date || monIdx(t.pref) !== Number(t.date.slice(5, 7))) ? ' <span class="pr-list-warn">(pref. ' + esc(t.pref) + ")</span>" : "");
-          }).join("; ") + "</div>";
-        }).join("");
-        return '<tr class="pr-row"><td>' + (i + 1) + "</td><td>" + esc(e.program) + "</td><td>" + esc(e.district) + '</td><td class="pr-num"><b>' + e.count + "</b></td><td>" + lines + "</td></tr>";
-      }).join("");
-    }
+    var anyCan = false;
+    var tick = function (key, district, rec) {
+      var can = list.doneOk && acadCanTick(district), on = !!rec;
+      if (can) anyCan = true;
+      var meta = rec ? '<div class="pr-mo-sub">by ' + esc(rec.marked_by_name || rec.marked_by_email || "—")
+        + (rec.marked_at ? " · " + esc(fmtDay(String(rec.marked_at).slice(0, 10))) : "")
+        + (String(rec.counts_in) !== month ? ' · <span class="pr-list-warn">counted in ' + esc(acadYm(rec.counts_in)) + "</span>" : "") + "</div>" : "";
+      return '<label class="pr-acad-tick' + (on ? " is-on" : "") + (can ? "" : " is-ro") + '"><input type="checkbox" data-akey="' + esc(key) + '"'
+        + (on ? " checked" : "") + (can ? "" : " disabled") + "><span>" + (on ? "Completed" : "Not done") + "</span></label>" + meta;
+    };
+    var head = "<tr><th>#</th><th>Program</th><th>Type</th><th>Test cycle</th>" + (showDist ? "<th>District</th>" : "") + "<th>Date</th><th>Status</th></tr>";
+    var typ = function (name) { var c = acadClass(name); return '<span class="pr-acad-type' + (c.core ? " is-core" : "") + '" title="' + esc(c.label) + '">' + (c.core ? "Core" : "Non-core") + "</span>"; };
+    var body = list.map(function (e, i) {
+      return '<tr class="pr-row"><td>' + (i + 1) + "</td><td>" + esc(e.program) + "</td><td>" + typ(e.program) + "</td><td>" + esc(e.test || "—") + "</td>"
+        + (showDist ? "<td>" + esc(e.district) + "</td>" : "") + "<td>" + dateHtml(e) + "</td><td>" + tick(e.key, e.district, e.done) + "</td></tr>";
+    }).join("");
+    (list.extraDone || []).forEach(function (d) {
+      body += '<tr class="pr-row"><td>+</td><td>' + esc(d.program_name) + '<div class="pr-list-warn">Completed this month, no longer in this month’s plan</div></td><td>' + typ(d.program_name) + "</td><td>"
+        + esc(d.test_cycle || "—") + "</td>" + (showDist ? "<td>" + esc(d.district) + "</td>" : "")
+        + "<td>" + (d.exam_date ? esc(fmtDay(String(d.exam_date))) : '<span class="pr-mut">No date</span>') + "</td><td>" + tick(d.exam_key, d.district, d) + "</td></tr>";
+    });
+    var doneTxt = list.doneCount != null ? list.doneCount + " of " + acadTotal(list) + " completed" : acadTotal(list) + " planned";
+    $("prListTitle").textContent = "Exams — " + monthLabel(month) + (who ? " · " + who : "") + " (" + doneTxt + ")";
     $("prListBody").innerHTML = '<table class="pr-tbl"><thead>' + head + "</thead><tbody>" + body + "</tbody></table>";
-    $("prListNote").textContent = roll
-      ? "POs in the same district list the same exams, sometimes with different test cycles or dates. Each program counts the most exams any one PO lists for it this month."
-      : "From Admin \u2192 Academic Plan.";
+    var dn = (list.districts || []).join(", ");
+    $("prListNote").textContent = !list.doneOk
+      ? "Completed ticks are not available yet (the academic_exam_done table is missing — run sql/2026-11-25-academic-exam-done.sql)."
+      : "These are the district's exams. A tick counts for the whole district" + (dn ? " (" + dn + ")" : "")
+        + ": every PO, PM and DM there sees it. Re-uploading the Academic Plan never changes a tick."
+        + (anyCan ? "" : " Only POs of the district can tick.");
+    $("prListBody").querySelectorAll("input[data-akey]").forEach(function (cb) {
+      cb.addEventListener("change", function () { acadToggle(cb.dataset.akey, cb.checked, cb); });
+    });
     $("prListModal").hidden = false;
   }
   function closeAcadList() { $("prListModal").hidden = true; }
+
+  var ACAD_BUSY = false;
+  async function acadToggle(key, on, cb) {
+    var list = (MVIEW && MVIEW.academic) || [];
+    if (ACAD_BUSY) { cb.checked = !on; return; }
+    var it = list.filter(function (x) { return x.key === key; })[0] || null;
+    var rec = it ? it.done : (list.extraDone || []).filter(function (d) { return d.exam_key === key; })[0];
+    var district = it ? it.district : rec && rec.district;
+    if (!acadCanTick(district)) { cb.checked = !on; toast("Only POs of " + district + " can change this."); return; }
+    var ask = function (title, message) {
+      return window.showAppConfirm ? window.showAppConfirm({ title: title, message: message, type: "warning", confirmText: "Yes", cancelText: "Cancel" })
+                                   : Promise.resolve(window.confirm(title + "\n\n" + message));
+    };
+    var name = it ? it.program + (it.test ? " · " + it.test : "") : rec ? rec.program_name + (rec.test_cycle ? " · " + rec.test_cycle : "") : "";
+    if (on && it && it.date && it.date > acadToday()
+        && !(await ask("Mark as completed?", name + " is planned for " + fmtDay(it.date) + ", which is still ahead. Mark it completed anyway?"))) { cb.checked = false; return; }
+    if (!on && !(await ask("Untick this exam?", name + " will show as not done for every PO, PM and DM of " + district + "."))) { cb.checked = true; return; }
+    ACAD_BUSY = true;
+    $("prListBody").querySelectorAll("input[data-akey]").forEach(function (x) { x.disabled = true; });
+    try {
+      if (on) {
+        var me = acadViewer();
+        var row = { exam_key: key, district: it.district, program_name: it.program, test_cycle: it.test || "",
+                    counts_in: it.month || String(MVIEW.month), exam_date: it.date || null,
+                    marked_by_id: me ? me.emp_id : "", marked_by_name: me ? me.name : (prIsAdmin() ? "IT Admin" : ""), marked_by_email: currentEmail() };
+        var ins = await db().from("academic_exam_done").insert(row);
+        if (ins.error && ins.error.code !== "23505") throw ins.error;          // 23505: another PO ticked it first
+      } else {
+        var del = await db().from("academic_exam_done").delete().eq("exam_key", key);
+        if (del.error) throw del.error;
+      }
+      toast(on ? "Marked completed for " + district + "." : "Unticked.");
+    } catch (e) {
+      console.error("Exam tick failed:", e);
+      toast("Couldn’t save the tick — please try again.");
+    } finally {
+      ACAD_BUSY = false;
+    }
+    await acadReload();
+  }
+  // Re-read the list after a tick and refresh G1 in place (unsaved edits elsewhere on the page stay).
+  async function acadReload() {
+    var a = MVIEW && MVIEW.academic && MVIEW.academic.args;
+    if (!a) { loadMonthlyView(); return; }
+    try { MVIEW.academic = await sbGetAcademic(a[0], a[1], a[2]); }
+    catch (e) { toast("Couldn’t reload the exams."); return; }
+    MSUM.cache = {}; MSUM.data = null;
+    moRefreshG1();
+    if (!$("prListModal").hidden) openAcadList();
+  }
 
 
   /* ---------- G2 / G3 / G5 targets (g1_g2_g3_target_sheet) ----------
@@ -2245,7 +2607,11 @@
      district is counted unless the district is already fully covered.
      Posts per teacher is a ratio: fixed at 1 for PM / DM / District.
      District recognition event: once per district (highest PO value).
-     A target of 0 means "not set". */
+     A target of 0 means "not set".
+     Nov 2026: a district with its own row in district_targets for the month (Admin > Targets,
+     Level: District) uses that row instead of its PO rows. Per column: a blank cell in the district
+     row falls back to that district's PO rows (ops plans carry no Kathawli / visits / case study). A district without one falls back
+     to the PO rows as above, so months uploaded before keep their numbers. */
   var TGT_LABEL = {
     story_telling: "Story Telling", poetry_recitation: "Poetry Recitation", creative_writing: "Creative Writing",
     spoken_english: "Spoken English", spelling_bee: "Spelling Bee", morning_assembly: "Morning Assembly",
@@ -2259,6 +2625,30 @@
   };
   var TGT_KEYS = Object.keys(TGT_LABEL);
 
+  // The PO's districts when the PO's blocks cover every block of each of them (null otherwise)
+  function poWholeDistricts(empId) {
+    var p = person(empId); if (!p) return null;
+    var ds = p.assigned_districts || [], mine = {};
+    (p.assigned_blocks || []).forEach(function (b) { mine[normBlock(b)] = 1; });
+    if (!ds.length) return null;
+    var ok = ds.every(function (d) {
+      var dist = ORG.distByKey[normDist(d)], bl = dist ? dist.blocks : [];
+      return bl.length && bl.every(function (b) { return mine[normBlock(b)]; });
+    });
+    return ok ? ds : null;
+  }
+  // One target column from the district rows (summed; posts per teacher is a ratio: highest); null when all blank
+  function poDistrictValue(drs, k, tnum) {
+    if (!drs || !drs.length) return null;
+    var any = false, total = 0, parts = [];
+    drs.forEach(function (x) {
+      var v = tnum(x[k]);
+      parts.push({ district: x.district, po: "District target", value: v, status: v > 0 ? "counted" : "zero",
+                   note: "This PO covers the whole district, so the district target is used" });
+      if (v != null) { any = true; total = k === "posts_per_teacher" ? Math.max(total, v) : total + v; }
+    });
+    return any ? { value: total > 0 ? total : null, parts: parts } : null;
+  }
   async function sbGetTargets(unit, value, month) {
     await loadOrg();
     var y = Number(month.substring(0, 4)), m = Number(month.substring(4, 6));
@@ -2268,8 +2658,19 @@
 
     if (unit === "PO") {
       var r = rows.filter(function (x) { return normId(x.po_id) === normId(value); })[0] || null;
-      out.unitRows = r ? 1 : 0;
+      // A PO who covers every block of their district(s) gets the district's own targets (Level: District),
+      // column by column; a blank district cell (Kathawli, visits, case study...) keeps the PO row's value.
+      var whole = poWholeDistricts(value), drs = [];
+      if (whole) {
+        var dall = await fetchAll(function () { return db().from("district_targets").select("*").eq("year", y).eq("month", m); })
+          .catch(function (e) { console.warn("district_targets not loaded (PO row is used):", e); return []; });
+        drs = whole.map(function (d) { return dall.filter(function (x) { return normDist(x.district) === normDist(d); })[0]; });
+        if (drs.some(function (x) { return !x; })) drs = [];             // every district needs its own row
+      }
+      out.unitRows = (r || drs.length) ? 1 : 0;
       TGT_KEYS.forEach(function (k) {
+        var dv = poDistrictValue(drs, k, tnum);
+        if (dv) { out.cols[k] = dv; return; }
         var v = r ? tnum(r[k]) : null;
         out.cols[k] = { value: v > 0 ? v : null, parts: r ? [{ district: r.district, po: r.po_name || r.po_id, value: v, status: v > 0 ? "counted" : "zero" }] : [] };
       });
@@ -2277,10 +2678,16 @@
     }
 
     var districts = unit === "District" ? [value] : ((person(value) || {}).assigned_districts || []);
-    var contributors = [];
+    var groups = [];                    // per district: its own target row (if any) + its PO rows after the block check
+    var drows = await fetchAll(function () { return db().from("district_targets").select("*").eq("year", y).eq("month", m); })
+      .catch(function (e) { console.warn("district_targets not loaded (PO rows are used):", e); return []; });
+    out.rowsInMonth += drows.length;
     districts.forEach(function (dn) {
       var dk = normDist(dn), dist = ORG.distByKey[dk];
       var dBlocks = dist ? dist.blocks.map(normBlock) : [];
+      var drow = drows.filter(function (x) { return normDist(x.district) === dk; })[0];
+      var dc = drow ? { r: drow, name: "District target", blocks: dBlocks, district: dist ? dist.name : dn, dTotal: dBlocks.length,
+                        status: "counted", note: "District row (Admin \u2192 Targets, Level: District)" } : null;
       var cand = rows.filter(function (x) { return normDist(x.district) === dk; }).map(function (x) {
         var p = person(x.po_id);
         var bl = p ? (p.assigned_blocks || []).map(normBlock).filter(function (b) { return dBlocks.indexOf(b) >= 0; }) : [];
@@ -2302,13 +2709,22 @@
             c.blocks.forEach(function (b) { if (!covered[b]) covered[b] = c.name; });
           }
         }
-        contributors.push(c);
       });
+      groups.push({ dc: dc, pos: cand });
     });
 
-    out.unitRows = contributors.length;
+    out.unitRows = groups.reduce(function (a, g) { return a + (g.dc ? 1 : 0) + g.pos.length; }, 0);
     TGT_KEYS.forEach(function (k) {
       if (k === "posts_per_teacher") { out.cols[k] = { value: 1, fixed: true, parts: [] }; return; }
+      // A district row's value wins for this column; a blank cell in it (e.g. Kathawli, visits, case
+      // study - not in the ops plan) falls back to that district's PO rows, as if it had no district row.
+      var contributors = [];
+      groups.forEach(function (g) {
+        if (g.dc && tnum(g.dc.r[k]) != null) contributors.push(g.dc);
+        else g.pos.forEach(function (c) {
+          contributors.push(g.dc ? Object.assign({}, c, { note: (c.note ? c.note + " \u00B7 " : "") + "district row blank here, PO rows used" }) : c);
+        });
+      });
       var perDistrict = k === "district_recognition_event", parts = [], total = 0, best = {};
       contributors.forEach(function (c) {
         var v = tnum(c.r[k]);
@@ -2430,10 +2846,10 @@
   function moGoalScore(g, rp) {
     if (g.key === "G4") { var e4 = moG4Eval(); return { score: e4.score, scored: e4.scored, total: e4.items.length }; }
     if (g.key === "G1") {
-      var ac = MVIEW.academic;
-      if (ac && !acadTotal(ac)) return { score: g.weight, scored: 1, total: 1 };   // no exams planned = full score
-      var gs = (ac && acadTotal(ac)) ? moPctScore(moG1Done(), acadTotal(ac), g.weight) : null;
-      return { score: gs ? gs.score : null, scored: gs ? 1 : 0, total: 1 };
+      var P = moG1P();
+      if (!P) return { score: null, scored: 0, total: 1 };
+      if (P.na) return { score: null, scored: 0, total: 0, na: true };   // no core exam: G1 left out of the total
+      return { score: P.score, scored: P.n, total: P.n };
     }
     var comps = g.rows.filter(function (r) { return r.lvl === 0 && r.w > 0; }), got = 0, n = 0;
     comps.forEach(function (r) {
@@ -2477,7 +2893,8 @@
                 + '</td><td class="pr-num">' + (p.value == null ? "" : fmtNum(p.value)) + '</td><td><span class="' + s[1] + '">' + s[0] + "</span>"
                 + (p.note ? '<div class="pr-list-warn">' + esc(p.note) + "</div>" : "") + "</td></tr>"; }).join("")
           + '<tr class="pr-row pr-tgt-total"><td colspan="3">Total</td><td class="pr-num">' + fmtNum(c.value) + "</td><td></td></tr></tbody></table>";
-        note = c.perDistrict ? "Counted once per district (the highest PO value)." : "PO rows of the districts, added up. A PO whose blocks are all covered by another PO is not counted.";
+        note = (c.perDistrict ? "Counted once per district (the highest PO value)." : "PO rows of the districts, added up. A PO whose blocks are all covered by another PO is not counted.")
+          + " A district with its own row (Admin \u2192 Targets, Level: District) uses that row instead of its POs.";
         if (!c.parts.length) note = "No PO rows for these districts in this month's targets.";
       }
     }
@@ -2997,7 +3414,7 @@
          A1  mood
          B1-B5  a status for every action carried from last month's G
          G2-G6  at least one action for next month
-         M_G1_DONE  exams completed (only when exams are planned)
+         (G1 exams completed is not a write point any more: POs tick the district's exams, Nov 2026)
          every typed goal entry in MO_GOALS (POM clusters, the 8 G5 Yes/No, Case Study)
          G4  at least one activity, each with name / weight / target / done, weights = 10
          (A2 "anything on your mind" and G1 "blocker" are optional text)
@@ -3054,7 +3471,7 @@
 
     if (!["G2", "G3", "G4", "G5", "G6"].some(function (k) { return msumHas(G[k]); })) miss.push("At least one action for next month", "mG", "G2");
 
-    if (examsPlanned > 0 && !msumHas(M.M_G1_DONE)) miss.push("G1 Exams completed", "mG1", "M_G1_DONE");
+    // G1 exams completed is no longer typed: it comes from the district's ticks, so it is not a write point.
 
     msumGoalFields().forEach(function (f) { if (!msumHas(M[f.fid])) miss.push(f.label, f.grp, f.fid); });
 
@@ -3257,6 +3674,873 @@
     }).catch(function (e) { toast(e.message || String(e)); });
   }
 
+  /* ======================================================================
+     QUARTERLY · YEARLY · WHOLE YEAR TABS  (Nov 2026)
+     Academic year = June to May ("2026-27" = Jun 2026 to May 2027).
+       Q1 Jun-Aug · Q2 Sep-Nov · Q3 Dec-Feb · Q4 Mar-May
+     G1-G5 are shown (weights 40 / 20 / 20 / 10 / 10 = 100). G5 only for a PO / PM / DM (compiled from
+     the Monthly G5, see qyG5Agg). Without G5 (District) or G1 (no core exam) the total is scaled to 100.
+
+     Where each number comes from
+       G1     Per exam program, added up over the period's months: target = the districts' exams in the
+              Academic Plan, done = exams ticked Completed (a month with no ticks uses the number typed
+              in the old box, spread over its programs). Core programs share the 40 equally; non-core
+              are listed only; no core exam in the period = G1 not scored and the rest scaled to 100.
+       G2/G3  Quarterly tab, Month 1-3 columns = that month's Monthly figures (as on the Monthly tab).
+              Quarter total / Yearly (Q1-Q4) / Whole Year = their own uploads:
+                achieved -> Admin > Data > "Quarter & Whole-Year data" (Vinoba + Staff Connect files)
+                targets  -> Admin > G2 · G3 · G5 Targets > "Quarter & Whole-Year targets"
+                            (PO view = PO rows, District view = district rows, PM / DM = their districts' rows)
+              Kathavli stories and POM transformed clusters are not used for a quarter / year: G3 there is
+              the Online + Offline community score (the other 9 metrics) scaled to G3's full weight of 20.
+       G4     Quarterly tab, Month 1-3 = Monthly G4. Quarter total and Whole Year = activities typed by
+              the reviewer (the person who fills H) on that review. Yearly shows each quarter's entry.
+
+     Review sections A / B / G / H are the Monthly ones with "quarter" / "year" wording, saved in
+     review_responses under their own period codes:
+       quarter  <AY>9<q>00   e.g. 20269100 = 2026-27 Q1
+       year     <AY>9900     e.g. 20269900 = 2026-27 whole year
+     A month code never has 9 as its 5th digit, so these never clash with weeks or months.
+     Status rules are the Monthly ones: Partially done = the person's own points saved,
+     Done = the reviewer's points (H, and G4 here) saved too.
+     ====================================================================== */
+  // Nov 2026: G5 is shown too (PO / PM / DM only - a District has no G5). Weights add up to 100; a
+  // District view (no G5) and a period with no core exam (no G1) are scaled up to 100.
+  var QY_GOALS = MO_GOALS.slice();
+  var QY_MAX = QY_GOALS.reduce(function (a, g) { return a + g.weight; }, 0);          // 100 (G1-G5 weights)
+  var QY_OUTOF = 100;                                                                  // totals are shown out of 100
+  function qyScale(total, max) { return total * QY_OUTOF / (max || QY_MAX); }
+  // G3 lines not used for a quarter / year
+  var QY_SKIP = { "G3|Vinoba Kathavli Stories": 1, "G3|POM transformed clusters": 1 };
+  var QY_QM = { 1: [6, 7, 8], 2: [9, 10, 11], 3: [12, 1, 2], 4: [3, 4, 5] };
+  var QY_YM = [6, 7, 8, 9, 10, 11, 12, 1, 2, 3, 4, 5];
+  var QDIRTY = {};                 // { periodCode: { fieldId: value } } — Quarterly + Whole Year reviews
+  var QV = { quarterly: null, yearly: null, wholeyear: null };   // last loaded payload per tab
+
+  function qyAyOf(code) { var y = Number(String(code).substring(0, 4)), m = Number(String(code).substring(4, 6)); return m >= 6 ? y : y - 1; }
+  function qyAyLabel(ay) { return ay + "-" + String(ay + 1).slice(2); }
+  function qyMonthCode(ay, m) { return "" + (m >= 6 ? ay : ay + 1) + pad2(m); }
+  function qyQMonths(ay, q) { return QY_QM[q].map(function (m) { return qyMonthCode(ay, m); }); }
+  function qyYMonths(ay) { return QY_YM.map(function (m) { return qyMonthCode(ay, m); }); }
+  function qyCode(ay, p) { return p === "FY" ? ay + "9900" : ay + "9" + p + "00"; }
+  function qyIsCode(c) { return /^\d{4}9\d00$/.test(String(c)); }
+  function qyWeekOf(p) { return p === "FY" ? 9 : Number(p); }      // "week" column of the quarter / year uploads
+  function qyMonLabel(code) { return MON_SHORT[Number(code.substring(4, 6)) - 1] + " " + code.substring(0, 4); }
+  function qyQRange(q) { var m = QY_QM[q]; return MON_SHORT[m[0] - 1] + "–" + MON_SHORT[m[2] - 1]; }
+  function qyCurAy() { var d = new Date(); return d.getMonth() + 1 >= 6 ? d.getFullYear() : d.getFullYear() - 1; }
+  function qyCurQ() { var m = new Date().getMonth() + 1; for (var q = 1; q <= 4; q++) if (QY_QM[q].indexOf(m) >= 0) return q; return 1; }
+  // true while the academic year is still running (Whole Year shows "year to date")
+  function qyYearOpen(ay) { var d = new Date(), c = "" + d.getFullYear() + pad2(d.getMonth() + 1); return c <= (ay + 1) + "05"; }
+  function qyNowCode() { var d = new Date(); return "" + d.getFullYear() + pad2(d.getMonth() + 1); }
+  function qyTnum(v) { var n = Number(v); return (v === null || v === undefined || v === "" || isNaN(n)) ? null : n; }
+
+  /* ---------- who / what is under review (same rules as sbGetWeeklyView) ---------- */
+  function qyScope(unit, value) {
+    var self = null, districts, blockNames, team = [];
+    if (unit === "PO") {
+      self = person(value);
+      if (!self) throw new Error("No active assignment found for " + value + ".");
+      districts = self.assigned_districts || [];
+      blockNames = self.assigned_blocks || [];
+    } else if (unit === "PM" || unit === "DM") {
+      self = person(value);
+      if (!self) throw new Error("No active assignment found for " + value + ".");
+      districts = self.assigned_districts || [];
+      blockNames = blocksOfDistricts(districts);
+      team = peopleOver("PO", districts);
+    } else {
+      districts = [value];
+      blockNames = blocksOfDistricts(districts);
+      team = peopleOver("PO", districts);
+    }
+    return { unit: unit, value: value, self: self, districts: districts, blockNames: blockNames, team: team,
+             blockKeys: blockNames.map(normBlock), distKeys: districts.map(normDist),
+             empId: self ? self.emp_id : "", header: buildHeader(unit, value, self, districts, blockNames, team) };
+  }
+
+  /* ---------- one academic year of quarter / year data for a unit ----------
+     -> { periods: { 1, 2, 3, 4, FY: period payload }, missing, acadOk }
+     A period payload looks like a Monthly payload (so the Monthly scoring code can run on it):
+       { p, ay, code, months, g1: {target, done}, prevSections,
+         view: { header, month: code, academic: null, targets, weeks: [{ week 0, code, sections, readPoints, carryForward }] } } */
+  async function sbGetQyYear(unit, value, ay) {
+    await loadOrg();
+    var sc = qyScope(unit, value), flag = { missing: [] };
+    var months = qyYMonths(ay);
+    var qCodes = [1, 2, 3, 4].map(function (q) { return qyCode(ay, q); }).concat([qyCode(ay, "FY"), qyCode(ay - 1, 4), qyCode(ay - 1, "FY")]);
+    var mCodes = months.map(function (m) { return m + "00"; });
+    var NONE = Promise.resolve([]);
+    var safe = function (name, p) { return p.catch(function (e) { console.warn(name + " not loaded:", e); flag.missing.push(name); return []; }); };
+    var q = await Promise.all([
+      fetchAll(function () { return db().from("academic_targets").select("*").in("plan_month", months); })
+        .catch(function (e) { console.warn("Academic plan not loaded:", e); return null; }),
+      sc.empId ? fetchAll(function () { return db().from("review_responses").select("*").eq("emp_id", sc.empId).in("period_code", qCodes.concat(mCodes)); }) : NONE,
+      sc.blockKeys.length ? safe("vinoba_qy_v", fetchAll(function () { return db().from("vinoba_qy_v").select("*").eq("year", ay).in("block_key", sc.blockKeys); })) : NONE,
+      sc.distKeys.length ? safe("staffconnect_qy_v", fetchAll(function () { return db().from("staffconnect_qy_v").select("*").eq("year", ay).in("district_key", sc.distKeys); })) : NONE,
+      safe("qy_targets", fetchAll(function () { return db().from("qy_targets").select("*").eq("year", ay); })),
+      sbGetAcadDone()
+    ]);
+    var acadRows = q[0], own = sectionsByCode(q[1]), vin = q[2], scr = q[3], tgt = q[4], acadDone = q[5];
+
+    // G1 per month exactly as the Monthly tab: planned = district exams, done = the district's ticks
+    // counted in that month (or, for a month with no ticks, the number typed in the old box).
+    function g1For(mcodes) {
+      if (!acadRows) return null;                     // plan not loaded: G1 unavailable
+      var map = {};
+      mcodes.forEach(function (m) {
+        var list = acadFromRows(acadRows.filter(function (r) { return String(r.plan_month) === m; }), unit, value, acadDone, m);
+        var P = acadPrograms(list, ((own[m + "00"] || {}).M || {}).M_G1_DONE);
+        P.progs.forEach(function (p) {
+          var q = map[p.label] = map[p.label] || { label: p.label, core: p.core, rank: p.rank, t: 0, d: 0 };
+          q.t += p.t; q.d += p.d;
+        });
+      });
+      // the period's core programs share the 40 (per program); none = G1 not scored
+      return acadScore(Object.keys(map).map(function (k) { return map[k]; }));
+    }
+    function rpFor(p, mcodes) {
+      var wk = qyWeekOf(p), rp = {};
+      var vrows = vin.filter(function (r) { return Number(r.week) === wk; }).map(function (r) { return Object.assign({}, r, { week: wk }); });
+      // the Staff Connect file of a quarter holds several months: count them all
+      var srows = scr.filter(function (r) { return Number(r.week) === wk; }).map(function (r) { return Object.assign({}, r, { week: wk, event_month: null }); });
+      if (vrows.length || srows.length) {
+        var out = buildReadPoints(wk, false, sc.blockKeys, sc.distKeys, "", vrows, srows, [], [], [], []);
+        if (vrows.length) rp.vinoba = out.vinoba;
+        if (srows.length) { rp.staffConnect = out.staffConnect; rp.extra = out.extra; }
+      }
+      return rp;
+    }
+    function targetsFor(p) {
+      var pname = p === "FY" ? "FY" : "Q" + p;           // qy_targets.period: 'Q1'..'Q4' / 'FY'
+      var rows = tgt.filter(function (r) { return String(r.period) === pname; }), pick;
+      if (unit === "PO") {
+        pick = rows.filter(function (r) { return r.level === "PO" && normId(r.po_id) === normId(value); });
+        // a PO covering the whole district(s): the district rows win column by column (blank -> PO row)
+        var whole = poWholeDistricts(value), drs = [];
+        if (whole) {
+          drs = whole.map(function (d) { return rows.filter(function (r) { return r.level === "District" && normDist(r.district) === normDist(d); })[0]; });
+          if (drs.some(function (x) { return !x; })) drs = [];
+        }
+        if (drs.length) {
+          var o2 = { cols: {}, unit: unit, rowsInMonth: rows.length, unitRows: 1, qy: true };
+          TGT_KEYS.forEach(function (k) {
+            var dv = poDistrictValue(drs, k, qyTnum);
+            if (dv) { o2.cols[k] = dv; return; }
+            var tot = 0, an = false, pp = [];
+            pick.forEach(function (r) { var v = qyTnum(r[k]); pp.push({ district: r.district || "", po: r.po_name || r.po_id || "", value: v, status: v > 0 ? "counted" : "zero" });
+              if (v > 0) { an = true; tot = k === "posts_per_teacher" ? Math.max(tot, v) : tot + v; } });
+            o2.cols[k] = { value: an ? tot : null, parts: pp };
+          });
+          return o2;
+        }
+      } else {
+        var dk = {}; sc.districts.forEach(function (d) { dk[normDist(d)] = 1; });
+        pick = rows.filter(function (r) { return r.level === "District" && dk[normDist(r.district)]; });
+      }
+      var out = { cols: {}, unit: unit, rowsInMonth: rows.length, unitRows: pick.length, qy: true };
+      TGT_KEYS.forEach(function (k) {
+        var total = 0, any = false, parts = [];
+        pick.forEach(function (r) {
+          var v = qyTnum(r[k]);
+          parts.push({ district: r.district || "", po: r.po_name || r.po_id || r.district || "", value: v, status: v > 0 ? "counted" : "zero" });
+          if (v > 0) { any = true; total = k === "posts_per_teacher" ? Math.max(total, v) : total + v; }   // a ratio is not added up
+        });
+        out.cols[k] = { value: any ? total : null, parts: parts };
+      });
+      return out;
+    }
+    function payload(p) {
+      var code = qyCode(ay, p), mcodes = p === "FY" ? months : qyQMonths(ay, p);
+      var prevCode = p === "FY" ? qyCode(ay - 1, "FY") : (p === 1 ? qyCode(ay - 1, 4) : qyCode(ay, p - 1));
+      var carry = { B1: "", B2: "", B3: "", B4: "", B5: "" };
+      applyCarry(carry, (own[prevCode] || {}).G);
+      return { p: p, ay: ay, code: code, months: mcodes, g1: g1For(mcodes), prevSections: own[prevCode] || {}, qy: true,
+               future: mcodes[0] > qyNowCode(),                 // not started yet: shown as "—", never scored
+               view: { header: sc.header, unitEmpId: sc.empId, month: code, academic: null, targets: targetsFor(p),
+                       weeks: [{ week: 0, code: code, sections: own[code] || {}, readPoints: rpFor(p, mcodes), prefill: {}, carryForward: carry }] } };
+    }
+    return { unit: unit, value: value, ay: ay, scope: sc, missing: flag.missing, acadOk: !!acadRows,
+             periods: { 1: payload(1), 2: payload(2), 3: payload(3), 4: payload(4), FY: payload("FY") } };
+  }
+
+  // One month exactly as the Monthly tab sees it
+  async function qyMonthPayload(unit, value, month) {
+    var r = await Promise.all([
+      sbGetWeeklyView(unit, value, month),
+      sbGetAcademic(unit, value, month).catch(function (e) { console.warn("Academic plan not loaded:", e); return null; }),
+      sbGetTargets(unit, value, month).catch(function (e) { console.warn("Targets not loaded:", e); return null; })
+    ]);
+    var v = r[0]; v.academic = r[1]; v.targets = r[2];
+    return { month: month, view: v, future: month > qyNowCode() };
+  }
+  // Month payloads are reused for 3 minutes (Yearly / Whole Year read up to 12 of them for G5)
+  var QY_MCACHE = {};
+  function qyMonthCached(unit, value, month) {
+    var k = unit + "|" + value + "|" + month, c = QY_MCACHE[k];
+    if (c && Date.now() - c.at < 180000) return c.p;
+    var p = qyMonthPayload(unit, value, month);
+    QY_MCACHE[k] = { at: Date.now(), p: p };
+    p.catch(function () { delete QY_MCACHE[k]; });
+    return p;
+  }
+
+  /* ---------- G5 (Self-Development) for a quarter / year ----------
+     G5 is about one person, so it is shown for PO / PM / DM only (not for a District). There is no
+     quarter / year upload for it: it is compiled from that person's Monthly G5, months that have started:
+       each Yes / No point  target = months counted, done = months it was Yes
+       Compliance (4)       all Yes / No points together: Yes count / (12 points x months) x 4
+       Visits (4), School / Cluster / Block-District, Case Study (2)
+                            target = monthly targets added up, done = monthly figures added up,
+                            score = weight x done / target (capped); no target in any month = full score
+     The Monthly tab is where the points are filled in; a point not answered there counts as not Yes. */
+  var QY_G5 = MO_GOALS.filter(function (g) { return g.key === "G5"; })[0];
+  function qyG5Month(view) {
+    return qyWith(view, {}, function () {
+      var rp = moW0().readPoints || {}, out = { yn: {}, num: {} };
+      QY_G5.rows.forEach(function (r) {
+        if (r.head || r.compliance) return;
+        if (r.yn) {
+          var st = moRowState(r, rp);
+          out.yn[r.label] = st.kind === "yn" ? !!st.yes : st.kind === "ynentry" ? (st.value === "Y" ? true : st.value === "N" ? false : null) : null;
+        } else {
+          var ev = moEval(QY_G5, r, rp);
+          out.num[r.label] = { t: ev.tg && ev.tg.state === "ok" ? ev.tg.value : null, d: ev.st && ev.st.kind === "num" ? ev.st.value : null, full: !!ev.full };
+        }
+      });
+      return out;
+    });
+  }
+  function qyG5Agg(months) {
+    if (!months || !months.length) return null;
+    var n = months.length, rows = {}, yes = 0, ynN = 0, score = 0;
+    QY_G5.rows.forEach(function (r) {
+      if (r.head || r.compliance) return;
+      if (r.yn) {
+        ynN++;
+        var d = months.filter(function (m) { return m.yn[r.label] === true; }).length;
+        yes += d;
+        rows[r.label] = { t: n, d: d, p: d / n, s: null };
+      } else {
+        var t = null, dd = null, full = false;
+        months.forEach(function (m) {
+          var x = m.num[r.label] || {};
+          if (x.t != null) t = (t || 0) + x.t;
+          if (x.d != null) dd = (dd || 0) + x.d;
+          if (x.full) full = true;
+        });
+        var p = t > 0 ? Math.min((dd || 0) / t, 1) : (full ? 1 : null);
+        var s = (r.lvl === 0 && r.w > 0) ? (p != null ? r.w * p : null) : null;
+        rows[r.label] = { t: t, d: dd, p: p, s: s };
+        if (s != null) score += s;
+      }
+    });
+    var comp = QY_G5.rows.filter(function (r) { return r.compliance; })[0];
+    var cp = ynN ? yes / (ynN * n) : null;
+    rows[comp.label] = { t: ynN * n, d: yes, p: cp, s: cp != null ? comp.w * cp : null };
+    if (cp != null) score += comp.w * cp;
+    return { rows: rows, score: score, months: n };
+  }
+  // A period's G5 from the started months' payloads: { "YYYYMM": payload }
+  function qyG5ForMonths(mcodes, byMonth) {
+    var list = mcodes.filter(function (m) { return m <= qyNowCode() && byMonth[m]; }).map(function (m) { return qyG5Month(byMonth[m].view); });
+    return qyG5Agg(list);
+  }
+  function qyIsDistrict(per) { return ((per && per.view && per.view.header) || {}).unit === "District"; }
+
+  /* ---------- scoring: run the Monthly rules on any payload ---------- */
+  function qyWith(view, dirty, fn) {
+    var sv = MVIEW, sd = MDIRTY;
+    MVIEW = view; MDIRTY = dirty || {};
+    try { return fn(); } finally { MVIEW = sv; MDIRTY = sd; }
+  }
+  // -> { goals: { G1: score|null, ... }, rows: { "G2|Storytelling": { t, d, p, s } }, total, n }
+  function qyEval(per, dirty) {
+    if (per.future) {
+      var none = { goals: {}, rows: {}, total: 0, n: 0, future: true, g5na: qyIsDistrict(per) };
+      QY_GOALS.forEach(function (g) { none.goals[g.key] = null; });
+      return none;
+    }
+    return qyWith(per.view, dirty, function () {
+      var rp = moW0().readPoints || {}, out = { goals: {}, rows: {}, total: 0, n: 0 };
+      QY_GOALS.forEach(function (g) {
+        var score = null;
+        if (g.key === "G1") {
+          // quarter / year: programs added up over the period's months (sbGetQyYear); a month column: that month
+          var P = per.g1 !== undefined ? per.g1 : (per.view.academic ? acadPrograms(per.view.academic, moG1Legacy()) : null);
+          out.g1 = P;
+          if (P) {
+            out.rows["G1|Core exams"] = { t: P.coreT, d: P.coreD, p: P.na ? null : P.score / g.weight, s: P.score, na: P.na };
+            P.progs.forEach(function (p) { out.rows["G1|" + (p.core ? "c:" : "n:") + p.label] = { t: p.t, d: p.d, p: p.pct, s: p.s }; });
+            if (P.noncore.length) out.rows["G1|Non-core exams"] = { t: P.ncT, d: P.ncD, p: P.ncT > 0 ? Math.min(P.ncD / P.ncT, 1) : null, s: null };
+            if (P.na) out.g1na = true;
+          }
+          score = P && !P.na ? P.score : null;
+        } else if (g.key === "G5") {
+          if (qyIsDistrict(per)) out.g5na = true;          // no G5 for a District
+          else {
+            // a month column: that month; a quarter / year: compiled from its months (sbGetQyYear + qyLoad)
+            var G5r = per.qy ? per.g5 : qyG5Agg([qyG5Month(per.view)]);
+            if (G5r) Object.keys(G5r.rows).forEach(function (k) { out.rows["G5|" + k] = G5r.rows[k]; });
+            score = G5r ? G5r.score : null;
+          }
+        } else if (g.key === "G4") {
+          var e4 = moG4Eval();
+          out.rows["G4|Other activities"] = { t: null, d: null, p: null, s: e4.score, g4: e4 };
+          score = e4.score;
+        } else if (g.key === "G3" && per.qy) {
+          // Quarter / year: no Kathavli, no POM clusters. Community = average of the other 9 metrics, x 20.
+          var mets = g.rows.filter(function (x) { return x.lvl === 2 && x.t && !QY_SKIP["G3|" + x.label]; }), ach = [];
+          g.rows.forEach(function (r) {
+            if (r.head) return;
+            var k = "G3|" + r.label;
+            if (QY_SKIP[k]) { out.rows[k] = { skip: true }; return; }
+            if (r.community) return;
+            var ev = moEval(g, r, rp);
+            out.rows[k] = { t: ev.tg.state === "ok" ? ev.tg.value : (ev.full ? 0 : null), d: ev.st.kind === "num" ? ev.st.value : null, p: ev.pct, s: null };
+          });
+          mets.forEach(function (x) {
+            var t = moTarget(x), st = moRowState(x, rp);
+            if (t.state === "ok" && st.kind === "num") ach.push(Math.min(st.value / t.value, 1));
+            else if (t.state === "notset" && moNoTargetFull()) ach.push(1);
+          });
+          var cp = ach.length ? ach.reduce(function (a, b) { return a + b; }, 0) / ach.length : null;
+          var crow = g.rows.filter(function (x) { return x.community; })[0];
+          out.rows["G3|" + crow.label] = { t: null, d: null, p: cp, s: cp == null ? null : g.weight * cp };
+          score = cp == null ? null : g.weight * cp;
+        } else {
+          g.rows.forEach(function (r) {
+            if (r.head) return;
+            var ev = moEval(g, r, rp), weighted = (r.lvl === 0 && r.w > 0) || r.community;
+            var t2 = ev.tg.state === "ok" ? ev.tg.value : (ev.full ? 0 : null);
+            out.rows[g.key + "|" + r.label] = {
+              t: r.info ? null : t2, d: ev.st.kind === "num" ? ev.st.value : null,
+              p: r.info ? null : ev.pct, s: weighted ? ev.score : null };
+          });
+          score = moGoalScore(g, rp).score;
+        }
+        out.goals[g.key] = score;
+        if (score != null) { out.total += score; out.n++; }
+      });
+      // no core exam in the period: G1 is left out, the other goals (50) are scaled to 100
+      out.max = QY_MAX - (out.g1na ? QY_GOALS[0].weight : 0) - (out.g5na ? QY_G5.weight : 0);
+      out.of = QY_GOALS.length - (out.g1na ? 1 : 0) - (out.g5na ? 1 : 0);
+      return out;
+    });
+  }
+
+  /* ---------- the goal matrix (rows G1-G5, one column group per period; G4 has its own table) ----------
+     cols: [{ label, sub, ev, tot }] · opts: { id, open: {i: true}, fixed: true (always open, no toggle) } */
+  function qyFmt(v, pct) {
+    if (v === null || v === undefined || v === "") return '<span class="pr-mut">—</span>';
+    return pct ? fmtNum(Math.round(v * 1000) / 10) + "%" : fmtNum(r2(v));
+  }
+  // Column groups take turns between two tints; the total column has its own colour.
+  function qyGrpCls(c, i) { return c.tot ? " qy-tot" : (i % 2 ? " qy-alt" : " qy-base"); }
+  function qyMatrix(cols, opts) {
+    var open = opts.open || {}, cls = "pr-tbl pr-mo-tbl qy-tbl";
+    cols.forEach(function (c, i) { if (open[i] || opts.fixed) cls += " qy-o" + i; });
+    var h1 = '<tr><th class="pr-item" rowspan="2">Item</th><th class="pr-num" rowspan="2">Weight</th>', h2 = "<tr>";
+    cols.forEach(function (c, i) {
+      var o = !!(open[i] || opts.fixed);
+      var gc = qyGrpCls(c, i);
+      h1 += '<th class="qy-ph' + gc + '" data-p="' + i + '" colspan="' + (o ? 4 : 1) + '"' + (c.tip ? ' title="' + esc(c.tip) + '"' : "") + '><div class="qy-phin">'
+        + (opts.fixed ? "" : '<button type="button" class="qy-tog" data-p="' + i + '" aria-expanded="' + o + '" title="Show / hide target, done and % done">' + (o ? "−" : "+") + "</button>")
+        + '<span class="qy-plbl">' + esc(c.label) + "</span>" + (c.future ? '<span class="qy-future">Not yet</span>' : "") + "</div></th>";
+      h2 += '<th class="pr-num qy-det' + gc + '" data-p="' + i + '">Target</th><th class="pr-num qy-det' + gc + '" data-p="' + i + '">Done</th>'
+        + '<th class="pr-num qy-det' + gc + '" data-p="' + i + '">% done</th><th class="pr-num qy-sc' + gc + '" data-p="' + i + '">Score</th>';
+    });
+    h1 += "</tr>"; h2 += "</tr>";
+    var cellsFor = function (get, scoreOnly) {
+      return cols.map(function (c, i) {
+        var x = get(c) || {};
+        var tc = qyGrpCls(c, i);
+        return '<td class="pr-num qy-det' + tc + '" data-p="' + i + '">' + (scoreOnly ? "" : qyFmt(x.t)) + "</td>"
+          + '<td class="pr-num qy-det' + tc + '" data-p="' + i + '">' + (scoreOnly ? "" : qyFmt(x.d)) + "</td>"
+          + '<td class="pr-num qy-det' + tc + '" data-p="' + i + '">' + (scoreOnly ? "" : qyFmt(x.p, true)) + "</td>"
+          + '<td class="pr-num qy-sc' + tc + '" data-p="' + i + '">' + (x.sHtml != null ? x.sHtml : (x.hideS ? "" : qyFmt(x.s))) + "</td>";
+      }).join("");
+    };
+    var body = '<tr class="qy-totrow"><td class="pr-item" title="G1\u2013G5 out of 100. A District has no G5, and a period with no core exam has no G1; then the other goals are scaled to 100.">Total score</td><td class="pr-num">' + QY_OUTOF + "</td>"
+      + cellsFor(function (c) { return { sHtml: c.ev.n ? fmtNum(r2(qyScale(c.ev.total, c.ev.max))) : '<span class="pr-mut">\u2014</span>' }; }, true) + "</tr>";
+    QY_GOALS.forEach(function (g) {
+      if (g.key === "G4") return;       // G4 is filled in and shown in its own table below (it still counts in the total)
+      if (g.key === "G5" && cols.every(function (c) { return c.ev.g5na; })) return;   // District: no G5
+      var gid = opts.id + g.key;
+      body += '<tr class="pr-grp qy-goal" data-grp="' + gid + '" data-goal="' + g.key + '"><td class="pr-item"><span class="pr-caret">▸</span><span class="pr-grp-k">' + g.key + "</span>" + esc(g.title) + "</td>"
+        + '<td class="pr-num">' + g.weight + "</td>"
+        + cellsFor(function (c) { return { sHtml: c.ev.goals[g.key] != null ? "<b>" + fmtNum(r2(c.ev.goals[g.key])) + "</b>"
+            : (g.key === "G1" && c.ev.g1na) ? '<span class="pr-mut" title="No core exam in this period">Not scored</span>' : '<span class="pr-mut">—</span>' }; }, true) + "</tr>";
+      if (g.key === "G1") { body += qyG1Rows(cols, gid, cellsFor); return; }
+      g.rows.forEach(function (r) {
+        if (r.head) return;
+        var key = g.key + "|" + (g.key === "G4" ? "Other activities" : r.label);
+        var weighted = (r.lvl === 0 && r.w > 0) || r.community;
+        var skipNote = QY_SKIP[key] && opts.qy ? "Not used for a quarter / year (month columns only)." : "";
+        var sub = skipNote ? skipNote
+                : (g.key === "G5" && r.yn && opts.qy) ? "Months with Yes out of the months counted (from the Monthly tab)."
+                : (g.key === "G5" && r.compliance && opts.qy) ? "All 12 Yes / No points over the months counted: Yes count \u00F7 (12 \u00D7 months), \u00D7 4."
+                : (g.key === "G5" && opts.qy && r.lvl === 0) ? "Monthly targets and figures added up over the months counted."
+                : (r.community && opts.qy) ? "Quarter / year: the 9 metrics below (no POM clusters), scored out of 20 \u2014 G3's full weight, since Kathavli is not used."
+                : g.key === "G4" ? "Month columns: the Monthly G4. Quarter / year: activities entered by the reviewer."
+                : r.academic ? "Target: the district's exams in the Academic Plan for the period. Done: exams ticked Completed for the district on the Monthly tab."
+                : (r.note || "");
+        var lbl = r.academic ? "Exams planned vs completed" : r.label;
+        // Total streaks: folded by default (achieved only, no target) - click the line to show its clubs
+        var fcls = r.fold ? " pr-foldhead" : r.foldOf ? " pr-folded" : "";
+        var fattr = r.fold ? ' data-fold="' + r.fold + '"' : r.foldOf ? ' data-foldof="' + r.foldOf + '"' : "";
+        body += '<tr class="pr-row pr-hidden pr-mo-l' + r.lvl + fcls + '" data-secrow="' + gid + '"' + fattr + '><td class="pr-item"' + (sub ? ' title="' + esc(sub) + '"' : "") + ">"
+          + (r.fold ? '<span class="pr-fold-caret">\u25B8</span>' : "") + esc(lbl) + "</td>"
+          + '<td class="pr-num">' + (r.w != null ? r.w : "") + "</td>"
+          + cellsFor(function (c) { var x = c.ev.rows[key] || {};
+              if (x.skip) return { t: null, d: null, p: null, sHtml: weighted ? '<span class="pr-mut" title="Not used for a quarter / year">n/a</span>' : "" };
+              return { t: x.t, d: x.d, p: x.p, s: x.s, hideS: !weighted }; }, false) + "</tr>";
+      });
+    });
+    return '<div class="qy-wrap"><table class="' + cls + '" data-qy="' + opts.id + '"><thead>' + h1 + h2 + "</thead><tbody>" + body + "</tbody></table></div>";
+  }
+  // G1 rows of the matrix: Core exams + every core program any column has, then the non-core ones.
+  // A program's weight differs per column (40 split by that period's core programs), so only the
+  // Core exams row shows a weight.
+  function qyG1Rows(cols, gid, cellsFor) {
+    var seen = {}, core = [], nc = [], out = "";
+    cols.forEach(function (c) {
+      ((c.ev.g1 && c.ev.g1.progs) || []).forEach(function (p) { if (!seen[p.label]) { seen[p.label] = 1; (p.core ? core : nc).push(p); } });
+    });
+    var byRank = function (a, b) { return a.rank - b.rank || a.label.localeCompare(b.label); };
+    core.sort(byRank); nc.sort(byRank);
+    var row = function (key, lbl, lvl, wtxt, tip, weighted) {
+      out += '<tr class="pr-row pr-hidden pr-mo-l' + lvl + '" data-secrow="' + gid + '"><td class="pr-item"' + (tip ? ' title="' + esc(tip) + '"' : "") + ">" + esc(lbl) + "</td>"
+        + '<td class="pr-num">' + wtxt + "</td>"
+        + cellsFor(function (c) {
+            var x = c.ev.rows[key] || {};
+            if (key === "G1|Core exams" && x.na) return { t: x.t, d: null, p: null, sHtml: '<span class="pr-mut" title="No core exam in this period">Not scored</span>' };
+            return { t: x.t, d: x.d, p: x.p, s: x.s, hideS: !weighted };
+          }, false) + "</tr>";
+    };
+    row("G1|Core exams", "Core exams", 0, "40", "40 points shared equally by the period's core exam programs. No core exam = G1 not scored; the total then comes from the other goals.", true);
+    core.forEach(function (p) { row("G1|c:" + p.label, p.label, 1, "", "", true); });
+    if (nc.length) {
+      row("G1|Non-core exams", "Non-core exams", 0, "", "Listed for follow-up; not part of the G1 score.", false);
+      nc.forEach(function (p) { row("G1|n:" + p.label, p.label, 1, "", "", false); });
+    }
+    return out;
+  }
+  function qyBindMatrix(root) {
+    var tbl = document.querySelector(root + " table.qy-tbl"); if (!tbl) return;
+    tbl.querySelectorAll(".qy-tog").forEach(function (b) {
+      b.addEventListener("click", function (e) {
+        e.stopPropagation();
+        var i = b.dataset.p, on = !tbl.classList.contains("qy-o" + i);
+        tbl.classList.toggle("qy-o" + i, on);
+        var th = tbl.querySelector('th.qy-ph[data-p="' + i + '"]'); if (th) th.colSpan = on ? 4 : 1;
+        b.textContent = on ? "−" : "+"; b.setAttribute("aria-expanded", on ? "true" : "false");
+        var st = QY_OPEN[tbl.dataset.qy] = QY_OPEN[tbl.dataset.qy] || {}; st[i] = on;
+      });
+    });
+    tbl.querySelectorAll("tr.qy-goal").forEach(function (g) {
+      g.addEventListener("click", function () {
+        var opened = g.classList.toggle("is-open");
+        tbl.querySelectorAll('tr.pr-row[data-secrow="' + g.dataset.grp + '"]').forEach(function (tr) { tr.classList.toggle("pr-hidden", !opened); });
+        var st = QY_GOPEN[tbl.dataset.qy] = QY_GOPEN[tbl.dataset.qy] || {}; st[g.dataset.grp] = opened;
+      });
+    });
+    // folded lines (Total streaks): click to show / hide the clubs; remembered across refreshes
+    var fo = QY_FOLD[tbl.dataset.qy] = QY_FOLD[tbl.dataset.qy] || {};
+    tbl.querySelectorAll("tr.pr-foldhead").forEach(function (h) {
+      var set = function (open) {
+        h.classList.toggle("is-unfolded", open);
+        h.querySelector(".pr-fold-caret").textContent = open ? "\u25BE" : "\u25B8";
+        tbl.querySelectorAll('tr[data-foldof="' + h.dataset.fold + '"]').forEach(function (tr) { tr.classList.toggle("pr-folded", !open); });
+      };
+      if (fo[h.dataset.fold]) set(true);
+      h.addEventListener("click", function () { var open = !h.classList.contains("is-unfolded"); fo[h.dataset.fold] = open; set(open); });
+    });
+    // keep open goals open after a refresh
+    var go = QY_GOPEN[tbl.dataset.qy] || {};
+    Object.keys(go).forEach(function (k) { if (!go[k]) return; var g = tbl.querySelector('tr.qy-goal[data-grp="' + k + '"]'); if (g) g.click(); });
+  }
+  var QY_OPEN = {}, QY_GOPEN = {}, QY_FOLD = {};
+
+  function qyCards(items) {
+    return '<div class="pr-cards pr-mo-cards qy-cards">' + items.map(function (it) {
+      return '<div class="pr-card" data-goal="' + (it.goal || "") + '"><div class="pr-card-k">' + esc(it.label) + '</div><div class="pr-card-v">'
+        + (it.v != null ? fmtNum(r2(it.v)) : "—") + "<small>/ " + it.max + '</small></div><div class="pr-wkcard-foot"><span>' + esc(it.foot || "") + "</span></div></div>";
+    }).join("") + "</div>";
+  }
+  function qyGoalCards(ev, totalLabel, foot) {
+    var of = ev.of || QY_GOALS.length;
+    var items = [{ goal: "TOTAL", label: totalLabel, v: ev.n ? qyScale(ev.total, ev.max) : null, max: QY_OUTOF,
+                   foot: foot || ((ev.n === of ? "All goals scored" : ev.n ? "Partial — " + ev.n + " of " + of + " goals scored" : "Shown once targets and data are in")
+                                  + (ev.g1na ? " · no core exams, G1 left out" : "")) }];
+    QY_GOALS.forEach(function (g) {
+      if (g.key === "G5" && ev.g5na) return;
+      items.push({ goal: g.key, label: g.key + " · " + g.title, v: ev.goals[g.key], max: g.weight });
+    });
+    return qyCards(items);
+  }
+  // What the quarter / year column is missing, said plainly
+  function qyDataNotes(per, label, missing) {
+    var notes = [], rp = per.view.weeks[0].readPoints || {}, T = per.view.targets;
+    if (missing && missing.length) notes.push("The quarter / year tables are not set up yet (" + missing.join(", ") + "). Run sql/2026-11-25-field-review-quarterly-yearly.sql in Supabase.");
+    else {
+      if (!rp.vinoba) notes.push("No Vinoba file uploaded for " + label + " (Admin → Data → Quarter & Whole-Year data).");
+      if (!rp.staffConnect) notes.push("No Staff Connect file uploaded for " + label + ".");
+      if (!T || !T.rowsInMonth) notes.push("No G2 · G3 targets uploaded for " + label + " (Admin → Targets → Quarter & Whole-Year targets).");
+      else if (!T.unitRows) notes.push("The " + label + " targets file has no row for this " + (per.view.header.unit === "PO" ? "PO" : "district") + ".");
+    }
+    if (!notes.length) return "";
+    return '<div class="pr-panel qy-notes"><b>For the ' + esc(label) + " column:</b><ul>" + notes.map(function (n) { return "<li>" + esc(n) + "</li>"; }).join("") + "</ul></div>";
+  }
+
+  /* ---------- review sections for a quarter / year (A, B, G3 entry, G4, G, H) ---------- */
+  function qySec(word) {
+    return {
+      A: { k: "A", title: "Check-in", who: "PO", write: true, rows: [
+        { id: "A1", label: "How are you feeling this " + word + "?", type: "mood" },
+        { id: "A2", label: "Anything on your mind?", type: "text" } ] },
+      B: { k: "B", title: "Last " + word + "'s actions", who: "PO", write: true, rows: [1, 2, 3, 4, 5].map(function (n) {
+        return { id: "B" + n, label: "Action " + n + " from last " + word, type: "prog" }; }) },
+      G: { k: "G", title: "Next " + word, who: "PO", write: true, rows: [{ id: "G1", label: "Blocker or escalation", type: "text" }]
+        .concat([1, 2, 3, 4, 5].map(function (n) { return { id: "G" + (n + 1), label: "Action " + n + " for next " + word, type: "text" }; })) },
+      H: { k: "H", title: "Review record", who: "PM", write: true, rows: [
+        { id: "H1", label: "Review held", type: "yn" },
+        { id: "H2", label: "Manager status", type: "status" },
+        { id: "H3", label: "Manager's remark", type: "text" } ] }
+    };
+  }
+  function qyRevName(word) { return word === "year" ? "whole-year" : "quarterly"; }
+  function qyGroupHead(id, key, title, who, extra) {
+    return '<tr class="pr-grp" data-grp="' + id + key + '"><td colspan="6"><span class="pr-caret">▸</span><span class="pr-grp-k">' + esc(key) + "</span>"
+      + esc(title) + ' <span class="pr-who-tag pr-who-' + whoClassOf(who) + '">' + esc(who) + "</span>" + (extra || "") + "</td></tr>";
+  }
+  function qyWriteSection(id, S, per, editable) {
+    var h = per.view.header, who = sectionWho(S, h.unit, h), w0 = per.view.weeks[0];
+    var out = qyGroupHead(id, S.k, S.title, who);
+    S.rows.forEach(function (r) {
+      out += '<tr class="pr-row pr-hidden" data-secrow="' + id + S.k + '"><td class="pr-item">' + esc(r.label) + '</td><td colspan="5">'
+        + renderCell(S, r, w0, editable) + "</td></tr>";
+    });
+    return out;
+  }
+  function qyVal(per, fid) { return qyWith(per.view, QDIRTY, function () { return moValue(fid); }); }
+  function qyG4Section(id, per, editable, word) {
+    var h = per.view.header, code = per.code;
+    var who = sectionWho({ k: "H", write: true }, h.unit, h);
+    return qyWith(per.view, QDIRTY, function () {
+      var e = moG4Eval(), all = moG4Items();
+      var out = qyGroupHead(id, "G4", "Other Goals — this " + word, who, '<span class="pr-grpcount">Weight 10</span>');
+      out += '<tr class="pr-row pr-hidden pr-mo-l0" data-secrow="' + id + 'G4" data-qyg4sum="1"><td class="pr-item">Other activities'
+        + '<div class="pr-mo-sub">Up to 3 activities, filled in by the reviewer. Their weights must add up to 10.</div></td>'
+        + moCell(moG4WsumHtml(e)) + moCell("Target") + moCell("Done") + moCell("% done") + moCell(e.score != null ? fmtNum(r2(e.score)) : moDash()) + "</tr>";
+      if (!editable) {
+        if (!e.items.length) return out + '<tr class="pr-row pr-hidden pr-mo-l1" data-secrow="' + id + 'G4"><td class="pr-item">'
+          + moPill("No activities added", "pr-mo-na", "Added by the reviewer") + '</td><td colspan="5"></td></tr>';
+        e.items.forEach(function (x) {
+          out += '<tr class="pr-row pr-hidden pr-mo-l1" data-secrow="' + id + 'G4"><td class="pr-item">' + esc(x.name || "(unnamed)") + "</td>"
+            + moCell(x.w === "" ? "" : fmtNum(x.w)) + moCell(x.t === "" ? "" : fmtNum(x.t)) + moCell(x.d === "" ? "" : fmtNum(x.d))
+            + moCell(x.sc ? fmtNum(x.sc.pct) + "%" : moDash()) + moCell(x.sc ? fmtNum(x.sc.score) : moDash()) + "</tr>";
+        });
+        return out;
+      }
+      var shown = all.filter(function (x) { return x.used; }).map(function (x) { return x.i; });
+      if (!shown.length) shown = [1];
+      all.forEach(function (x) {
+        var off = shown.indexOf(x.i) < 0, sc = x.used ? moPctScore(x.d, x.t, x.w === "" ? 0 : x.w) : null;
+        var numIn = function (k, v, ph) {
+          return '<input type="number" min="0" step="any" inputmode="decimal" class="pr-mo-g4n qy-g4n" data-wc="' + code + '" data-fid="M_G4_' + x.i + "_" + k
+            + '" placeholder="' + ph + '" value="' + (v === "" ? "" : v) + '">';
+        };
+        out += '<tr class="pr-row pr-hidden pr-mo-l1' + (off ? " pr-mo-g4off" : "") + '" data-secrow="' + id + 'G4" data-g4="' + x.i + '">'
+          + '<td class="pr-item"><div class="pr-mo-g4name"><input type="text" class="pr-mo-txt qy-g4t" maxlength="80" data-wc="' + code + '" data-fid="M_G4_' + x.i
+          + '_NAME" placeholder="Activity ' + x.i + ' — name" value="' + esc(x.name) + '">'
+          + '<button type="button" class="pr-mo-x qy-g4x" title="Remove this activity">✕</button></div></td>'
+          + moCell(numIn("W", x.w, "Weight")) + moCell(numIn("T", x.t, "Target")) + moCell(numIn("D", x.d, "Done"))
+          + moCell(sc ? fmtNum(sc.pct) + "%" : moDash()) + moCell(sc ? fmtNum(sc.score) : moDash()) + "</tr>";
+      });
+      out += '<tr class="pr-row pr-hidden" data-secrow="' + id + 'G4" data-g4add="1"' + (shown.length >= 3 ? ' style="display:none"' : "")
+        + '><td colspan="6"><button type="button" class="pr-btn pr-mo-add qy-g4add">+ Add activity</button>'
+        + ' <span class="pr-mo-sub" style="display:inline">Up to 3 · weights must add up to 10</span></td></tr>';
+      return out;
+    });
+  }
+
+  /* ---------- review status (same rule as Monthly; built from what is SAVED) ---------- */
+  function qyReviewStatus(per, word) {
+    var sec = per.view.weeks[0].sections || {}, PG = (per.prevSections || {}).G || {};
+    var A = sec.A || {}, B = sec.B || {}, G = sec.G || {}, H = sec.H || {}, M = sec.M || {};
+    var self = [], mgr = [];
+    if (!msumHas(A.A1)) self.push("A1 Mood");
+    [1, 2, 3, 4, 5].forEach(function (n) {
+      var b = msumObj(B["B" + n]), carried = msumTxt(PG["G" + (n + 1)]) || msumTxt(b.text);
+      if (carried && !msumHas(b.status)) self.push("B" + n + " status");
+    });
+    if (!["G2", "G3", "G4", "G5", "G6"].some(function (k) { return msumHas(G[k]); })) self.push("At least one action for next " + word);
+    var acts = G4_SLOTS.map(function (i) {
+      var x = { name: msumTxt(M["M_G4_" + i + "_NAME"]), w: M["M_G4_" + i + "_W"], t: M["M_G4_" + i + "_T"], d: M["M_G4_" + i + "_D"] };
+      x.used = !!x.name || msumHas(x.w) || msumHas(x.t) || msumHas(x.d);
+      return x;
+    }).filter(function (x) { return x.used; });
+    if (!acts.length) mgr.push("G4 activities (add at least one)");
+    else {
+      var wsum = Math.round(acts.reduce(function (a, x) { return a + (msumHas(x.w) ? num(x.w) : 0); }, 0) * 1000) / 1000;
+      if (wsum !== 10) mgr.push("G4 weights add up to " + wsum + " (must be 10)");
+      if (acts.some(function (x) { return !x.name || !msumHas(x.w) || !msumHas(x.t) || !msumHas(x.d); })) mgr.push("G4 activity name / weight / target / done");
+    }
+    if (!msumHas(H.H1)) mgr.push("H1 Review held");
+    if (!msumHas(H.H2)) mgr.push("H2 Manager status");
+    var started = ["A", "B", "G", "M", "H"].some(function (k) { return hasContent(sec[k]); });
+    return { st: !self.length ? (!mgr.length ? "done" : "partial") : "none", started: started, self: self, mgr: mgr };
+  }
+  function qyStatusBanner(per, word, label) {
+    var h = per.view.header || {};
+    if (!h.selfEmpId) return "";
+    var ev = qyReviewStatus(per, word);
+    var selfName = h.unit === "PO" ? ((h.po && h.po.name) || "the PO") : (h.manager || "the " + h.unit);
+    var rv = msumReviewerOf(person(h.selfEmpId)), rvName = rv ? rv.name + " (" + rv.designation + ")" : "the reviewer";
+    var cls, pill, text, list = [];
+    if (!ev.started) { cls = "is-new"; pill = "Not started"; text = "Nothing saved for " + label + " yet."; list = ev.self.concat(ev.mgr); }
+    else if (ev.st === "none") { cls = "is-none"; pill = "Not done"; text = ev.self.length + " item" + (ev.self.length === 1 ? "" : "s") + " still pending for " + selfName + "."; list = ev.self.concat(ev.mgr); }
+    else if (ev.st === "partial") { cls = "is-partial"; pill = "Partially done"; text = selfName + "'s points are complete — waiting for " + rvName + " (G4 and H)."; list = ev.mgr; }
+    else { cls = "is-done"; pill = "Review done"; text = selfName + "'s points and " + rvName + "'s points are saved."; }
+    return '<div class="pr-panel pr-mstat ' + cls + '"><div class="pr-mstat-line"><span class="pr-mstat-pill">' + pill + "</span>"
+      + '<span class="pr-mstat-text">' + esc(text) + "</span></div>"
+      + (list.length ? '<div class="qy-pending">Pending: ' + list.map(esc).join(" · ") + "</div>" : "") + "</div>";
+  }
+
+  function qyReviewTable(id, per, word) {
+    var h = per.view.header || {};
+    if (!h.selfEmpId) return '<div class="pr-panel"><div class="pr-empty">Reviews are written per PO, PM or DM — a district has no review of its own. Open a PO, PM or DM to write the ' + qyRevName(word) + " review.</div></div>";
+    var S = qySec(word), selfOk = canEditSelf(per.view), mgrOk = canEditManager(per.view);
+    var body = qyWriteSection(id, S.A, per, selfOk) + qyWriteSection(id, S.B, per, selfOk)
+      + qyG4Section(id, per, mgrOk, word)
+      + qyWriteSection(id, S.G, per, selfOk) + qyWriteSection(id, S.H, per, mgrOk);
+    var head = '<tr><th class="pr-item">Review — this ' + word + '</th><th class="pr-num">Weight</th><th class="pr-num">Target</th><th class="pr-num">Done</th><th class="pr-num">% done</th><th class="pr-num">Score</th></tr>';
+    var html = '<div class="pr-tablewrap qy-revwrap"><table class="pr-tbl pr-mo-tbl qy-rev"><thead>' + head + "</thead><tbody>" + body + "</tbody></table></div>";
+    if (selfOk || mgrOk) html += '<div class="pr-savebar"><span class="pr-savehint">You can edit the sections your role owns.</span>'
+      + '<button class="pr-btn pr-btn-primary qy-save">Save ' + qyRevName(word) + " review</button></div>";
+    return html;
+  }
+  // Bind the editable review table under root; onChange re-scores the page
+  function qyBindReview(root, per, onChange) {
+    bindTable(root + " .qy-revwrap");
+    var sel = function (s) { return document.querySelectorAll(root + " " + s); };
+    sel(".qy-ent").forEach(function (inp) {
+      inp.addEventListener("input", function () {
+        var raw = inp.value.trim(), val = raw === "" ? "" : Number(raw), bad = val !== "" && (isNaN(val) || val < 0);
+        inp.classList.toggle("is-bad", bad); if (bad) return;
+        markDirty(inp.dataset.wc, inp.dataset.fid, val); onChange();
+      });
+    });
+    var g4Row = function (tr) {
+      var i = Number(tr.dataset.g4);
+      qyWith(per.view, QDIRTY, function () {
+        var get = function (k) { return moNumVal("M_G4_" + i + "_" + k); }, w = get("W"), sc = moPctScore(get("D"), get("T"), w === "" ? 0 : w);
+        tr.cells[4].innerHTML = sc ? fmtNum(sc.pct) + "%" : moDash(); tr.cells[5].innerHTML = sc ? fmtNum(sc.score) : moDash();
+      });
+    };
+    var g4Sum = function () {
+      var tr = document.querySelector(root + ' tr[data-qyg4sum="1"]'); if (!tr) return;
+      qyWith(per.view, QDIRTY, function () { var e = moG4Eval(); tr.cells[1].innerHTML = moG4WsumHtml(e); tr.cells[5].innerHTML = e.score != null ? fmtNum(r2(e.score)) : moDash(); });
+    };
+    sel(".qy-g4n").forEach(function (inp) {
+      inp.addEventListener("input", function () {
+        var raw = inp.value.trim(), val = raw === "" ? "" : Number(raw), bad = val !== "" && (isNaN(val) || val < 0);
+        inp.classList.toggle("is-bad", bad); if (bad) return;
+        markDirty(inp.dataset.wc, inp.dataset.fid, val); g4Row(inp.closest("tr")); g4Sum(); onChange();
+      });
+    });
+    sel(".qy-g4t").forEach(function (inp) { inp.addEventListener("input", function () { markDirty(inp.dataset.wc, inp.dataset.fid, inp.value); g4Sum(); onChange(); }); });
+    sel(".qy-g4x").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var tr = b.closest("tr");
+        tr.querySelectorAll("input[data-fid]").forEach(function (inp) { inp.value = ""; inp.classList.remove("is-bad"); markDirty(inp.dataset.wc, inp.dataset.fid, ""); });
+        if (document.querySelectorAll(root + " tr[data-g4]:not(.pr-mo-g4off)").length > 1) tr.classList.add("pr-mo-g4off");
+        g4Row(tr); g4Sum(); onChange();
+        var add = document.querySelector(root + ' tr[data-g4add="1"]'); if (add) add.style.display = "";
+      });
+    });
+    sel(".qy-g4add").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var next = document.querySelector(root + " tr[data-g4].pr-mo-g4off");
+        if (next) { next.classList.remove("pr-mo-g4off"); var n = next.querySelector(".pr-mo-txt"); if (n) n.focus(); }
+        if (!document.querySelector(root + " tr[data-g4].pr-mo-g4off")) b.closest("tr").style.display = "none";
+      });
+    });
+  }
+  function qySave(root, per, word, reload) {
+    if (document.querySelector(root + " .qy-revwrap .is-bad")) { toast("Fix the highlighted number first — it must be 0 or more."); return; }
+    var e4 = qyWith(per.view, QDIRTY, function () { return moG4Eval(); });
+    if (e4.items.length && e4.items.some(function (x) { return !x.name.trim(); })) { toast("G4: give every activity a name (or remove it)."); return; }
+    if (e4.items.length && !e4.valid) { toast("G4: the activity weights add up to " + fmtNum(e4.wsum) + " — they must total exactly 10."); return; }
+    var fields = QDIRTY[per.code] || {};
+    if (!Object.keys(fields).length) { toast("Nothing to save yet."); return; }
+    var btn = document.querySelector(root + " .qy-save"); if (btn) { btn.disabled = true; btn.innerHTML = '<span class="pr-spin"></span>Saving…'; }
+    sbSaveWeekly(per.view.header.selfEmpId, per.code, fields, currentEmail()).then(function () {
+      delete QDIRTY[per.code]; toast("Saved."); reload();
+    }).catch(function (e) {
+      console.error("Save failed", e);
+      if (btn) { btn.disabled = false; btn.textContent = "Save " + qyRevName(word) + " review"; }
+      var hint = document.querySelector(root + " .pr-savehint");
+      if (hint) { hint.textContent = "Save failed — click Save again to retry. Your changes are NOT lost."; hint.classList.add("is-fail"); }
+      toast("Save failed — please click Save again to retry.");
+    });
+  }
+
+  /* ---------- filters (one set per tab) ---------- */
+  var QY_TABS = {
+    quarterly: { unit: "prQUnit", value: "prQValue", vlabel: "prQValueLabel", year: "prQYear", q: "prQQuarter", load: "prQLoad", body: "prQBody" },
+    yearly:    { unit: "prYUnit", value: "prYValue", vlabel: "prYValueLabel", year: "prYYear", load: "prYLoad", body: "prYBody" },
+    wholeyear: { unit: "prFUnit", value: "prFValue", vlabel: "prFValueLabel", year: "prFYear", load: "prFLoad", body: "prFBody" }
+  };
+  function qyAyList() {
+    var s = {}; s[qyCurAy()] = 1;
+    ((state.base && state.base.months) || []).forEach(function (m) { s[qyAyOf(m.code)] = 1; });
+    return Object.keys(s).map(Number).sort(function (a, b) { return b - a; });
+  }
+  function qyFillFromBase() {
+    if (!state.base) return;
+    Object.keys(QY_TABS).forEach(function (k) {
+      var t = QY_TABS[k], ys = $(t.year); if (!ys) return;
+      var keep = ys.value; ys.innerHTML = "";
+      qyAyList().forEach(function (ay) { ys.appendChild(opt(String(ay), qyAyLabel(ay))); });
+      ys.value = keep && ys.querySelector('option[value="' + keep + '"]') ? keep : String(qyCurAy());
+      ys.disabled = false;
+      if (t.q && $(t.q) && !$(t.q).dataset.init) { $(t.q).value = String(qyCurQ()); $(t.q).dataset.init = "1"; }
+      qyPopulateValue(k);
+    });
+  }
+  function qyPopulateValue(k) {
+    var t = QY_TABS[k], unit = $(t.unit).value, sel = $(t.value);
+    $(t.vlabel).textContent = UNIT_LABEL[unit] || "PO";
+    if (!state.base) { sel.innerHTML = ""; sel.disabled = true; sel.appendChild(opt("", "—")); return; }
+    fillUnitSelect(sel, unit);
+  }
+  function qyReady(k) { var t = QY_TABS[k]; return !!($(t.unit).value && $(t.value).value && $(t.year).value && (!t.q || $(t.q).value)); }
+  function qyRefreshBtn(k) { $(QY_TABS[k].load).disabled = !qyReady(k); }
+  function qyHasDirty() { return Object.keys(QDIRTY).some(function (c) { return Object.keys(QDIRTY[c]).length; }); }
+  function qyWire() {
+    Object.keys(QY_TABS).forEach(function (k) {
+      var t = QY_TABS[k]; if (!$(t.unit)) return;
+      var auto = function () { qyRefreshBtn(k); if (qyReady(k) && !qyHasDirty()) qyLoad(k); };
+      $(t.unit).addEventListener("change", function () { qyPopulateValue(k); qyRefreshBtn(k); });
+      $(t.value).addEventListener("change", auto);
+      $(t.year).addEventListener("change", auto);
+      if (t.q) $(t.q).addEventListener("change", auto);
+      $(t.load).addEventListener("click", function () { qyLoad(k); });
+    });
+  }
+  // Opening a tab for the first time carries over the Monthly (or Weekly) selection.
+  function qySyncFrom(k) {
+    var t = QY_TABS[k]; if (!$(t.value) || $(t.value).value) return;
+    var su = $("prMoValue") && $("prMoValue").value ? "prMo" : ($("prValue") && $("prValue").value ? "pr" : "");
+    if (!su) return;
+    $(t.unit).value = $(su + "Unit").value; qyPopulateValue(k);
+    $(t.value).value = $(su + "Value").value;
+    var mo = $(su === "prMo" ? "prMoMonth" : "prMonth").value;
+    if (mo) {
+      var ay = qyAyOf(mo); if ($(t.year).querySelector('option[value="' + ay + '"]')) $(t.year).value = String(ay);
+      if (t.q) { var mm = Number(mo.substring(4, 6)); for (var q = 1; q <= 4; q++) if (QY_QM[q].indexOf(mm) >= 0) $(t.q).value = String(q); }
+    }
+    qyRefreshBtn(k);
+  }
+
+  /* ---------- load + render ---------- */
+  var QY_SEQ = { quarterly: 0, yearly: 0, wholeyear: 0 };
+  function qyLoad(k) {
+    var t = QY_TABS[k]; if (!qyReady(k)) return;
+    var unit = $(t.unit).value, value = $(t.value).value, ay = Number($(t.year).value), q = t.q ? Number($(t.q).value) : null;
+    var ticket = ++QY_SEQ[k], body = $(t.body);
+    var what = k === "quarterly" ? "quarterly review" : (k === "yearly" ? "yearly view" : "whole-year review");
+    body.innerHTML = '<div class="pr-empty pr-loading">Loading ' + what + "…</div>";
+    prSetStatus(t.load, ""); prSetMember(t.load, "");
+    var jobs = [sbGetQyYear(unit, value, ay)];
+    if (k === "quarterly") qyQMonths(ay, q).forEach(function (m) { jobs.push(qyMonthCached(unit, value, m)); });
+    // G5 is compiled from the Monthly G5 (PO / PM / DM): Yearly and Whole Year need every started month
+    var g5Months = unit === "District" ? [] : qyYMonths(ay).filter(function (m) { return m <= qyNowCode(); });
+    if (k === "quarterly") g5Months = g5Months.filter(function (m) { return qyQMonths(ay, q).indexOf(m) >= 0; });
+    var g5Jobs = k === "quarterly" ? [] : g5Months.map(function (m) { return qyMonthCached(unit, value, m).catch(function () { return null; }); });
+    Promise.all([Promise.all(jobs), Promise.all(g5Jobs)]).then(function (both) {
+      var res = both[0];
+      if (ticket !== QY_SEQ[k]) return;
+      var data = { unit: unit, value: value, ay: ay, q: q, year: res[0], months: res.slice(1) };
+      var byMonth = {};
+      data.months.concat(both[1]).forEach(function (mp) { if (mp) byMonth[mp.month] = mp; });
+      if (unit !== "District") [1, 2, 3, 4, "FY"].forEach(function (p) {
+        var per = data.year.periods[p];
+        per.g5 = qyG5ForMonths(per.months, byMonth);
+      });
+      var code = k === "quarterly" ? qyCode(ay, q) : qyCode(ay, "FY");     // Yearly shows the year's review too
+      if (code) delete QDIRTY[code];
+      QV[k] = data;
+      qyRender(k);
+    }).catch(function (e) {
+      if (ticket !== QY_SEQ[k]) return;
+      body.innerHTML = '<div class="pr-empty pr-error">Couldn\'t load: ' + esc(e.message || String(e)) + "</div>";
+    });
+  }
+  function qyRender(k) {
+    var d = QV[k]; if (!d) return;
+    var body = $(QY_TABS[k].body), y = d.year, h = y.scope.header;
+    prSetMember(QY_TABS[k].load, renderHeader(h) + renderBlocks(h, { roster: null }));
+    var html = "";
+    if (k === "quarterly") {
+      var per = y.periods[d.q], qLabel = "Q" + d.q + " " + qyAyLabel(d.ay);
+      html += '<div id="prQCards"></div>' + qyDataNotes(per, qLabel, y.missing) + '<div id="prQMatrix"></div>';
+      html += qyReviewTable("q", per, "quarter");
+      body.innerHTML = html;
+      prSetStatus(QY_TABS[k].load, qyStatusBanner(per, "quarter", qLabel));
+      var paint = function () {
+        var cols = d.months.map(function (mp, i) { return { label: qyMonLabel(mp.month), tip: "Month " + (i + 1) + " \u00B7 the Monthly figures", future: mp.future, ev: qyEval({ view: mp.view, future: mp.future }, {}) }; });
+        var qev = qyEval(per, QDIRTY);
+        cols.push({ label: "Q" + d.q + " total", tip: qLabel + " \u00B7 this quarter's own uploads and entries", ev: qev, tot: true });
+        $("prQCards").innerHTML = qyGoalCards(qev, "Quarter score · " + qLabel);
+        $("prQMatrix").innerHTML = qyMatrix(cols, { id: "q", qy: true, open: (QY_OPEN.q = QY_OPEN.q || { 3: true }) });
+        qyBindMatrix("#prQMatrix");
+      };
+      paint();
+      qyBindAfter("#prQBody", per, "quarter", paint, function () { qyLoad(k); });
+    } else if (k === "yearly") {
+      var cols = [1, 2, 3, 4].map(function (q) { return { label: "Q" + q + " \u00B7 " + qyQRange(q), future: y.periods[q].future, ev: qyEval(y.periods[q], {}) }; });
+      var cards = cols.map(function (c, i) { return { goal: "G" + (i + 1), label: "Q" + (i + 1) + " · " + qyQRange(i + 1), v: c.ev.n ? qyScale(c.ev.total, c.ev.max) : null, max: QY_OUTOF,
+        foot: c.ev.future ? "Not started yet" : c.ev.n ? c.ev.n + " of " + (c.ev.of || QY_GOALS.length) + " goals scored" + (c.ev.g1na ? " · G1 left out" : "") : "No data yet" }; });
+      html += qyCards(cards);
+      if (y.missing.length) html += qyDataNotes(y.periods[1], "quarter", y.missing);
+      html += '<div id="prYMatrix">' + qyMatrix(cols, { id: "y", qy: true, open: (QY_OPEN.y = QY_OPEN.y || {}) }) + "</div>";
+      // the year's review (same record as the Whole Year tab: A, B, G4 for the year, G, H)
+      var fyY = y.periods.FY, yOpen = qyYearOpen(d.ay), fyLbl = "Whole year " + qyAyLabel(d.ay) + (yOpen ? " (year to date)" : "");
+      html += qyReviewTable("yr", fyY, "year");
+      body.innerHTML = html;
+      prSetStatus(QY_TABS[k].load, qyStatusBanner(fyY, "year", fyLbl));
+      qyBindMatrix("#prYMatrix");
+      qyBindAfter("#prYBody", fyY, "year", function () {}, function () { qyLoad(k); });
+    } else {
+      var fy = y.periods.FY, open = qyYearOpen(d.ay), yLabel = qyAyLabel(d.ay);
+      var fyLabel = "Whole year " + yLabel + (open ? " (year to date)" : "");
+      html += '<div id="prFCards"></div>';
+      if (open) html += '<div class="pr-panel qy-notes"><b>Year to date.</b> ' + esc(yLabel) + " runs until May " + (d.ay + 1) + ". Achieved numbers so far are compared with the full-year target, so the score will rise as the year goes on.</div>";
+      html += qyDataNotes(fy, "whole-year", y.missing) + '<div id="prFMatrix"></div>';
+      html += qyReviewTable("f", fy, "year");
+      body.innerHTML = html;
+      prSetStatus(QY_TABS[k].load, qyStatusBanner(fy, "year", fyLabel));
+      var paintF = function () {
+        var ev = qyEval(fy, QDIRTY);
+        $("prFCards").innerHTML = qyGoalCards(ev, open ? "Year to date · " + yLabel : "Year score · " + yLabel);
+        $("prFMatrix").innerHTML = qyMatrix([{ label: (open ? "Year to date" : "Whole year") + " \u00B7 " + yLabel, ev: ev, tot: true }], { id: "f", qy: true, fixed: true });
+        qyBindMatrix("#prFMatrix");
+      };
+      paintF();
+      qyBindAfter("#prFBody", fy, "year", paintF, function () { qyLoad(k); });
+    }
+  }
+  function qyBindAfter(root, per, word, paint, reload) {
+    var timer = null;
+    var onChange = function () { if (timer) clearTimeout(timer); timer = setTimeout(paint, 250); };
+    qyBindReview(root, per, onChange);
+    var sb = document.querySelector(root + " .qy-save");
+    if (sb) sb.addEventListener("click", function () { qySave(root, per, word, reload); });
+  }
+
+
   /* ---------- Goal Numbers Fetcher for Progress Tab ---------- */
   var _goalFetchChain = Promise.resolve();
   function getMonthlyGoalNumbers(empId, month) {
@@ -3312,15 +4596,8 @@
       var w0 = (v.weeks || []).filter(function (w) { return w.week === 0; })[0] || { week: 0, code: month + "00", sections: {}, readPoints: {} };
       var rp = w0.readPoints || {};
 
-      var totalScore = 0, totalGoalsScored = 0;
-      MO_GOALS.forEach(function (g) {
-        var gs = moGoalScore(g, rp);
-        if (gs && gs.score != null) {
-          totalScore += gs.score;
-          totalGoalsScored++;
-        }
-      });
-      totalScore = Math.round(totalScore * 100) / 100;
+      var TT = moTotals(rp);                          // G1 with no core exam is left out and the rest scaled to 100
+      var totalScore = TT.total != null ? Math.round(TT.total * 100) / 100 : 0, totalGoalsScored = TT.n;
 
       var goalsData = [];
       MO_GOALS.forEach(function (g) {
@@ -3329,7 +4606,7 @@
         var scoreVal = (gs && gs.score != null) ? Math.round(gs.score * 100) / 100 : null;
 
         var foot = g.key === "G1"
-          ? ((v.academic ? acadTotal(v.academic) : 0) + " exam" + (acadTotal(v.academic) === 1 ? "" : "s") + " planned")
+          ? moG1Foot()
           : (gs && gs.scored ? gs.scored + " of " + gs.total + " parts scored" : "Needs data or targets");
 
         var goalItem = {
@@ -3357,10 +4634,13 @@
           var doneVal = null;
 
           if (r.academic) {
-            var ac = v.academic;
-            targetVal = ac ? acadTotal(ac) : 0;
-            var dv = moG1Done();
-            doneVal = dv === "" ? 0 : dv;
+            // G1: Core exams total, then each program (core first, then non-core)
+            var P = moG1P();
+            goalItem.rows.push({ label: "Core exams", lvl: 0, target: P ? P.coreT : 0, done: P ? P.coreD : 0, note: P && P.na ? "No core exams — not scored" : "" });
+            (P ? P.progs : []).forEach(function (p) {
+              goalItem.rows.push({ label: p.label + (p.core ? "" : " (non-core)"), lvl: 1, target: p.t, done: p.d, note: "" });
+            });
+            return;
           } else {
             var ev = moEval(g, r, rp);
             if (ev.tg && ev.tg.state === "ok" && ev.tg.value != null) {
@@ -3402,5 +4682,91 @@
     }
   }
 
-  window.FTRDashboard = { mount: mount, orgChanged: orgChanged, getMonthlyGoalNumbers: getMonthlyGoalNumbers };
-})();
+  /* =====================================================================
+     HOME "REVIEW PULSE" (app.js)
+     This month's review counts for every active PO, PM and DM, using the very
+     same rules as Analytics: Weekly Summary (reviewStatusOf) and Monthly
+     Summary (msumEvaluate). Reads only the fields those rules look at, so it
+     stays light.
+       weeks:   one entry per week of the month that has started and is not
+                removed -> { week, done, partial, expected }
+       monthly: the month's own review (period YYYYMM00) -> { done, partial, total }
+     ===================================================================== */
+  var PULSE_WEEK_FIELDS = ["A1", "B1", "B2", "B3", "G1", "G2", "G3", "G4", "H1"];
+  function pulseMonthFields() {
+    var f = ["A1", "B1", "B2", "B3", "B4", "B5", "G2", "G3", "G4", "G5", "G6", "H1", "H2"];
+    msumGoalFields().forEach(function (g) { f.push(g.fid); });
+    G4_SLOTS.forEach(function (i) { ["NAME", "W", "T", "D"].forEach(function (k) { f.push("M_G4_" + i + "_" + k); }); });
+    return f;
+  }
+  async function homePulse(y, m) {
+    await loadOrg();
+    var seen = {};
+    var people = ORG.people.filter(function (p) {
+      var k = normId(p.emp_id);
+      if (MSUM_UNITS.indexOf(p.designation) < 0 || !k || seen[k]) return false;
+      seen[k] = 1; return true;
+    });
+    var ym = "" + y + pad2(m), now = new Date();
+    var todayIso = now.getFullYear() + "-" + pad2(now.getMonth() + 1) + "-" + pad2(now.getDate());
+    var isCur = now.getFullYear() === y && now.getMonth() + 1 === m;
+    var wk = await Promise.all([sbGetRemovedWeeks(y, m), sbGetWeekDates(y, m)]);
+    var removed = wk[0], dates = wk[1], weeks = [];
+    for (var w = 1; w <= 5; w++) {
+      if (removed[w]) continue;
+      // Started = its From date has come (itadmin's dates), else day 1 / 8 / 15 / 22 / 29 of the month.
+      var started = dates[w] ? String(dates[w].from) <= todayIso : (!isCur || (w - 1) * 7 + 1 <= now.getDate());
+      if (started) weeks.push(w);
+    }
+    var codes = weeks.map(function (x) { return ym + pad2(x); });
+    var mCode = ym + "00", pCode = prevMonthCode(ym) + "00";
+    var cols = "emp_id,period_code,section,field,value,updated_at";
+    var got = await Promise.all([
+      codes.length ? fetchAll(function () {
+        return db().from("review_responses").select(cols).in("period_code", codes).in("field", PULSE_WEEK_FIELDS)
+          .order("emp_id").order("period_code").order("field");
+      }) : [],
+      fetchAll(function () {
+        return db().from("review_responses").select(cols).in("period_code", [mCode, pCode]).in("field", pulseMonthFields())
+          .order("emp_id").order("period_code").order("field");
+      })
+    ]);
+    var group = function (rows) {
+      var out = {};
+      rows.forEach(function (r) { var k = normId(r.emp_id); (out[k] = out[k] || []).push(r); });
+      return out;
+    };
+    var wBy = group(got[0]), mBy = group(got[1]);
+    var wOut = weeks.map(function (x) { return { week: x, done: 0, partial: 0, expected: people.length }; });
+    var mOut = { done: 0, partial: 0, total: people.length };
+    // Per-person groups for the Home cards (names are listed for Admin only).
+    //   weekly:  none = no week's review Done · some = some weeks · all = every week so far
+    //   monthly: none = not filled / incomplete · partial = waiting for manager · done
+    var wGroups = { none: [], some: [], all: [] }, mGroups = { none: [], partial: [], done: [] };
+    people.forEach(function (p) {
+      var k = normId(p.emp_id);
+      var who = { name: p.name || p.emp_id, role: p.designation, where: (p.assigned_districts || []).join(", ") };
+      var ws = sectionsByCode(wBy[k] || []), doneWeeks = [];
+      wOut.forEach(function (o, i) {
+        var st = reviewStatusOf(ws[codes[i]]);
+        if (st === "done") { o.done++; doneWeeks.push(o.week); } else if (st === "partial") o.partial++;
+      });
+      if (weeks.length) {
+        var wg = !doneWeeks.length ? "none" : (doneWeeks.length === weeks.length ? "all" : "some");
+        var missing = weeks.filter(function (x) { return doneWeeks.indexOf(x) < 0; });
+        wGroups[wg].push(Object.assign({ note: doneWeeks.length + " of " + weeks.length + " weeks done"
+          + (missing.length ? " \u00B7 pending W" + missing.join(", W") : "") }, who));
+      }
+      var ms = sectionsByCode(mBy[k] || []);
+      var ev = msumEvaluate(ms[mCode], ms[pCode], 0);
+      if (ev.st === "done") mOut.done++; else if (ev.st === "partial") mOut.partial++;
+      mGroups[ev.st].push(Object.assign({ note: ev.st === "done" ? "Review done"
+        : ev.st === "partial" ? "Waiting for manager (H)" : (ev.started ? "Started, " + ev.missing.length + " point(s) missing" : "Not started") }, who));
+    });
+    var byName = function (a, b) { return String(a.name).localeCompare(String(b.name)); };
+    [wGroups, mGroups].forEach(function (g) { Object.keys(g).forEach(function (k) { g[k].sort(byName); }); });
+    return { ym: ym, people: people.length, weeks: wOut, monthly: mOut, weekGroups: wGroups, monthGroups: mGroups };
+  }
+
+  window.FTRDashboard = { mount: mount, orgChanged: orgChanged, getMonthlyGoalNumbers: getMonthlyGoalNumbers, homePulse: homePulse };
+})();

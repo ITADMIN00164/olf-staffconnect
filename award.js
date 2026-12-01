@@ -130,7 +130,7 @@ window.AWARD_CONFIG = {
     filterDistrict: document.getElementById("filter-district"),
     filterType: document.getElementById("filter-type"),
     filterManager: document.getElementById("filter-manager"),
-    filterSearch: document.getElementById("filter-search"),
+    filterRequester: document.getElementById("filter-requester"),
 
     tbody: document.getElementById("requisitions-body"),
     tfoot: document.getElementById("requisitions-foot"),
@@ -221,7 +221,7 @@ window.AWARD_CONFIG = {
       case "on_hold":      return "Head Office, who are waiting on stock";
       case "dispatched":
         var name = String(row.requester_name || "").trim();
-        return (name || "the requester") + ", to confirm it arrived";
+        return (name || "the requester") + " or their manager, to confirm it arrived";
 
       // Settled. Nobody is waiting on anything.
       default: return "";
@@ -514,16 +514,31 @@ window.AWARD_CONFIG = {
     return !!myName && myName === theirName;
   }
 
-  // Whoever raised it, and nobody else: they are the only one who can see
-  // it arrive.
+  /* Whoever raised it, or anyone above them in the reporting line (their manager,
+     that manager's manager, and so on), may say it arrived or that it did not.
+     The chain is read from the Reporting manager column in Employees. */
+  function isAboveRequester(row) {
+    var me = myEmail();
+    var cur = String((row && row.requester_email) || "").trim().toLowerCase();
+    if (!me || !cur) return false;
+    var seen = {};
+    for (var i = 0; i < 15 && cur && !seen[cur]; i++) {
+      seen[cur] = true;
+      cur = managerByEmail[cur] || "";
+      if (cur === me) return true;
+    }
+    return false;
+  }
+  function canActOnArrival(row) { return isMine(row) || isAboveRequester(row); }
+
   function canConfirmReceipt(row) {
-    return stageOf(row) === "dispatched" && isMine(row);
+    return stageOf(row) === "dispatched" && canActOnArrival(row);
   }
 
   // Dispatched and nothing came; otherwise a lost parcel leaves the row
   // open for ever.
   function canReportIssue(row) {
-    return stageOf(row) === "dispatched" && isMine(row);
+    return stageOf(row) === "dispatched" && canActOnArrival(row);
   }
 
   /* Who may verify a requisition: the requester's Reporting Manager, as written
@@ -2137,7 +2152,7 @@ window.AWARD_CONFIG = {
     el.filterType.addEventListener("change", renderTableFresh);
     el.filterManager.addEventListener("change", renderTableFresh);
     enhanceFilterDropdowns();
-    el.filterSearch.addEventListener("input", renderTableFresh);
+    el.filterRequester.addEventListener("change", renderTableFresh);
     if (el.reqClear) el.reqClear.addEventListener("click", clearReqFilters);
 
     // A row that is waiting is pressed like a button.
@@ -2975,6 +2990,15 @@ window.AWARD_CONFIG = {
         return mgrLabel(a).toLowerCase() < mgrLabel(b).toLowerCase() ? -1 : 1;
       }), "All managers",
       function (m) { return m; }, mgrLabel);
+    // Whoever raised a requisition, by name (the same name written two ways counts once).
+    var requesters = {};
+    allRequisitions.forEach(function (row) {
+      var n = String(row.requester_name || "").trim();
+      if (n && !requesters[n.toLowerCase()]) requesters[n.toLowerCase()] = n;
+    });
+    fillSelect(el.filterRequester,
+      Object.keys(requesters).sort(), "All requesters",
+      function (k) { return k; }, function (k) { return requesters[k]; });
     syncFilterDropdowns();
   }
 
@@ -2990,6 +3014,7 @@ window.AWARD_CONFIG = {
       { select: el.filterDivision, noun: "divisions" },
       { select: el.filterDistrict, noun: "districts" },
       { select: el.filterManager,  noun: "managers" },
+      { select: el.filterRequester, noun: "requesters", alwaysSearch: true },
       { select: el.filterStatus,   noun: "statuses", dots: true },
       { select: el.filterType,     noun: "gifts" }
     ].forEach(function (cfg) { if (cfg.select) buildFilterDrop(cfg); });
@@ -3041,7 +3066,7 @@ window.AWARD_CONFIG = {
     d.btn.setAttribute("aria-expanded", "true");
     d.wrap.classList.add("is-open");
     d.search.value = "";
-    d.search.hidden = d.select.options.length <= 10;     // only a long list needs searching
+    d.search.hidden = !d.cfg.alwaysSearch && d.select.options.length <= 10;     // only a long list needs searching
     paintFilterDrop(d);
     if (!d.search.hidden) d.search.focus();
   }
@@ -3269,13 +3294,26 @@ window.AWARD_CONFIG = {
     });
   }
 
-  function kpiHtml(icon, tone, count, label, hint) {
+  function kpiHtml(icon, tone, count, label, hint, sub) {
     return '<div class="kpi kpi-' + tone + '">' +
              '<span class="kpi-ico"><i class="aw-icon" data-aw-icon="' + icon + '" aria-hidden="true"></i></span>' +
              '<div class="kpi-text"><b data-count="' + count + '">' + count.toLocaleString() + "</b>" +
              "<small>" + escapeHtml(label) + "</small>" +
              (hint ? "<em>" + escapeHtml(hint) + "</em>" : "") + "</div>" +
+             (sub ? '<div class="kpi-sub"><span class="kpi-chip">' + escapeHtml(sub[0]) + "</span>" + subDistrictsHtml(sub) + "</div>" : "") +
            "</div>";
+  }
+
+  // The districts line: a button that opens the list when there is something to list.
+  function subDistrictsHtml(sub) {
+    if (!sub[2]) return '<span class="kpi-chip">' + escapeHtml(sub[1]) + "</span>";
+    return '<button type="button" class="kpi-dl" data-kpi-dist="' + escapeHtml(sub[2]) + '">' + escapeHtml(sub[1]) + '<i aria-hidden="true">›</i></button>';
+  }
+
+  // "120 gifts, 5 districts" for one card, from the figures gathered for it.
+  function subText(g, name) {
+    var d = Object.keys(g.d).length;
+    return [g.g.toLocaleString() + (g.g === 1 ? " gift" : " gifts"), d + (d === 1 ? " district" : " districts"), d ? name : ""];
   }
 
   var PIPE = [
@@ -3286,6 +3324,29 @@ window.AWARD_CONFIG = {
     { key: "stopped",  label: "Declined",   cls: "pipe-stopped",  stages: ["declined", "rejected"] }
   ];
 
+  var kpiGroups = {};
+  function closeKpiPop() { var o = document.getElementById("kpi-pop"); if (o) o.remove(); }
+  function openKpiPop(name) {
+    var g = kpiGroups[name]; if (!g) return;
+    closeKpiPop();
+    var list = Object.keys(g.d).map(function (k) { return g.d[k]; }).sort(function (a, b) { return (b.g - a.g) || a.district.localeCompare(b.district); });
+    var host = document.querySelector(".award-page") || document.body;
+    var o = document.createElement("div");
+    o.id = "kpi-pop"; o.className = "kpi-pop";
+    o.innerHTML = '<div class="kpi-pop-card" role="dialog" aria-modal="true"><div class="kpi-pop-h"><div><b>' + escapeHtml(name) +
+      ' – districts</b><small>' + list.length + (list.length === 1 ? " district" : " districts") + " · " + g.g.toLocaleString() + (g.g === 1 ? " gift" : " gifts") +
+      '</small></div><button type="button" class="kpi-pop-x" aria-label="Close">×</button></div><div class="kpi-pop-b"><table><thead><tr><th>District</th><th>State</th><th class="n">Requisitions</th><th class="n">Gifts</th></tr></thead><tbody>' +
+      list.map(function (d) { return "<tr><td>" + escapeHtml(d.district) + "</td><td>" + escapeHtml(d.state) + '</td><td class="n">' + d.reqs + '</td><td class="n"><b>' + d.g.toLocaleString() + "</b></td></tr>"; }).join("") +
+      "</tbody></table></div></div>";
+    o.addEventListener("click", function (e) { if (e.target === o || e.target.closest(".kpi-pop-x")) closeKpiPop(); });
+    host.appendChild(o);
+  }
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape") closeKpiPop(); });
+  document.addEventListener("click", function (e) {
+    var b = e.target.closest ? e.target.closest("[data-kpi-dist]") : null;
+    if (b) openKpiPop(b.getAttribute("data-kpi-dist"));
+  });
+
   function renderReqSummary(rows) {
     var box = document.getElementById("req-summary");
     if (!box) return;
@@ -3293,9 +3354,22 @@ window.AWARD_CONFIG = {
 
     var count = {};
     PIPE.forEach(function (p) { count[p.key] = 0; });
-    var asked = 0, got = 0;
+    var asked = 0, got = 0, sent = 0;
+    var G = { all: { g: 0, d: {} }, wait: { g: 0, d: {} }, move: { g: 0, d: {} }, sent: { g: 0, d: {} }, done: { g: 0, d: {} } };
+    function tally(k, n, dist, row) {
+      G[k].g += n;
+      var e = G[k].d[dist] || (G[k].d[dist] = { district: placeOf(row).district || "(no district)", state: placeOf(row).state || "", g: 0, reqs: 0 });
+      e.g += n; e.reqs += 1;
+    }
     rows.forEach(function (row) {
       var st = stageOf(row);
+      var gd = (placeOf(row).state || "") + "|" + (placeOf(row).district || "(no district)");
+      tally("all", askedOf(row), gd, row);
+      if (st === "submitted" || st === "on_hold") tally("wait", askedOf(row), gd, row);
+      if (st === "approved" || st === "acknowledged" || st === "ho_approved" || st === "dispatched") tally("move", askedOf(row), gd, row);
+      if (st === "dispatched") tally("sent", askedOf(row), gd, row);
+      if (st === "received") tally("done", deliveredOf(row), gd, row);
+      if (st === "dispatched") sent += 1;
       PIPE.forEach(function (p) { if (p.stages.indexOf(st) !== -1) count[p.key] += 1; });
       asked += askedOf(row);
       got += deliveredOf(row);
@@ -3315,10 +3389,11 @@ window.AWARD_CONFIG = {
 
     box.innerHTML =
       '<div class="kpis">' +
-        kpiHtml("doc", "total", total, total === 1 ? "Requisition" : "Requisitions", "") +
-        kpiHtml("clock", "wait", count.pending + count.held, "Waiting", "pending or on hold") +
-        kpiHtml("truck", "move", count.moving, "In progress", "verified to dispatched") +
-        kpiHtml("done", "good", count.done, "Received", "") +
+        kpiHtml("doc", "total", total, total === 1 ? "Requisition" : "Requisitions", "", subText(G.all, "Requisitions")) +
+        kpiHtml("clock", "wait", count.pending + count.held, "Waiting", "pending or on hold", subText(G.wait, "Waiting")) +
+        kpiHtml("truck", "move", count.moving, "In progress", "verified to dispatched", subText(G.move, "In progress")) +
+        kpiHtml("truck", "sent", sent, "Dispatched", "sent, not yet received", subText(G.sent, "Dispatched")) +
+        kpiHtml("done", "good", count.done, "Received", "", subText(G.done, "Received")) +
         '<div class="kpi kpi-ring">' +
           '<svg class="ring" viewBox="0 0 64 64" aria-hidden="true">' +
             '<circle class="ring-bg" cx="32" cy="32" r="26"/>' +
@@ -3327,11 +3402,13 @@ window.AWARD_CONFIG = {
           "</svg>" +
           '<div class="kpi-text"><b><span data-count="' + pct + '">' + pct + '</span>%</b>' +
             "<small>Delivered</small><em>" + got.toLocaleString() + " of " + asked.toLocaleString() + "</em></div>" +
+            '<div class="kpi-sub"><span class="kpi-chip">' + escapeHtml(subText(G.done, "Delivered")[0]) + "</span>" + subDistrictsHtml(subText(G.done, "Delivered")) + "</div>" +
         "</div>" +
       "</div>" +
       (total ? '<div class="pipe"><div class="pipe-bar">' + segments + '</div><div class="pipe-legend">' +
                legend + "</div></div>" : "");
     box.hidden = false;
+    kpiGroups = { Requisitions: G.all, Waiting: G.wait, "In progress": G.move, Dispatched: G.sent, Received: G.done, Delivered: G.done };
     paintIcons();
     runCounters(box);
   }
@@ -3345,6 +3422,7 @@ window.AWARD_CONFIG = {
       case "division": return [placeOf(row).division];
       case "district": return [placeOf(row).district];
       case "manager":  return [reportingManagerOf(row)];
+      case "requester": return [String(row.requester_name || "").trim().toLowerCase()];
       case "type":     return awardsOf(row).map(function (a) { return a.name; });
       case "status":
         p = stageOf(row);
@@ -3356,7 +3434,7 @@ window.AWARD_CONFIG = {
   function filterChoices() {
     return {
       state: el.filterState.value, division: el.filterDivision.value,
-      district: el.filterDistrict.value, manager: el.filterManager.value,
+      district: el.filterDistrict.value, manager: el.filterManager.value, requester: el.filterRequester.value,
       type: el.filterType.value, status: el.filterStatus ? el.filterStatus.value : ""
     };
   }
@@ -3365,14 +3443,11 @@ window.AWARD_CONFIG = {
   // leaves one filter out, which is how each dropdown counts its own choices.
   function filteredRequisitions(except) {
     var want = filterChoices();
-    var search = el.filterSearch.value.trim().toLowerCase();
 
     return allRequisitions.filter(function (row) {
       for (var key in want) {
         if (want[key] && key !== except && filterValuesOf(row, key).indexOf(want[key]) === -1) return false;
       }
-      if (search && String(row.requester_name || "").toLowerCase()
-                      .indexOf(search) === -1) return false;
       return true;
     });
   }
@@ -3383,15 +3458,13 @@ window.AWARD_CONFIG = {
 
   function anyReqFilter() {
     return !!(el.filterState.value || el.filterDivision.value || el.filterDistrict.value ||
-              el.filterManager.value || el.filterType.value || (el.filterStatus && el.filterStatus.value) ||
-              el.filterSearch.value.trim());
+              el.filterManager.value || el.filterRequester.value || el.filterType.value || (el.filterStatus && el.filterStatus.value));
   }
 
   function clearReqFilters() {
-    [el.filterState, el.filterDivision, el.filterDistrict, el.filterType, el.filterManager, el.filterStatus].forEach(function (s) {
+    [el.filterState, el.filterDivision, el.filterDistrict, el.filterType, el.filterManager, el.filterRequester, el.filterStatus].forEach(function (s) {
       if (s) s.value = "";
     });
-    el.filterSearch.value = "";
     buildFilterOptions();
     renderTableFresh();
   }
