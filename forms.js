@@ -86,6 +86,7 @@ var frmState = {
   detailFields: [],    // Employee Details columns a question can fill from (admins)
   detailRows: 0,
   prev: {},            // 'formId|email' -> { state, data } for last-quarter answers
+  details: null,       // Employee Details values sent with the open form
   empFull: null        // Promise of { email -> full Employees record }, loaded on demand
 };
 
@@ -812,6 +813,7 @@ function frmOpenForm(formId) {
     frmState.myEntries = d.myEntries || [];
     frmState.taken = d.takenKeys || [];
     frmState.prev = {};
+    frmState.details = frmDetailsIndex(d.employeeDetails);
     frmState.editingId = null;
     frmState.entryKey = '';
     frmState.submitId = null;
@@ -942,8 +944,12 @@ function frmRenderFill() {
           '<span class="frm-prevbtn__t">Last quarter</span></button>' +
       '</div>';
     }
+    var autoState = (/^details:/.test(q.autofill || '') || q.autofill === 'tenure')
+      ? '<div class="frm-autostate" data-q="' + frmEsc(q.id) + '" role="status" hidden></div>'
+      : '';
     html += '<div class="frm-q">' + label +
       frmHelpHtml(q.help) +
+      autoState +
       frmFieldHtml(q) +
     '</div>';
   });
@@ -964,7 +970,7 @@ function frmRenderFill() {
   document.getElementById('frmRoot').innerHTML = html;
 
   if (editing) frmFillAnswers(f, editing.answers || {});
-  if (frmSheetOn(f)) frmLoadPrev(frmPrevKey());
+  if (withPrev) frmLoadPrev(frmPrevKey());
   frmAutoApply();
 }
 
@@ -1075,7 +1081,7 @@ function frmKeyField(f, editing) {
 function frmKeyChanged() {
   var el = document.getElementById('frmEntryKey');
   frmState.entryKey = el ? el.value : '';
-  if (frmState.openForm && frmSheetOn(frmState.openForm)) frmLoadPrev(frmPrevKey());
+  if (frmState.openForm && frmPrevOn(frmState.openForm)) frmLoadPrev(frmPrevKey());
   frmAutoApply();
 }
 
@@ -1686,11 +1692,60 @@ function frmAutoApply() {
   });
 }
 
+/** The Employee Details values sent with the form, indexed both ways. */
+function frmDetailsIndex(d) {
+  if (!d || !Array.isArray(d.rows)) return null;
+  var idx = { byEmail: {}, byId: {} };
+  d.rows.forEach(function (r) {
+    var email = String(r[0] || '').trim().toLowerCase();
+    var id = String(r[1] || '').replace(/\s+/g, '').toUpperCase();
+    if (email) idx.byEmail[email] = r[2] || {};       // a lower row wins
+    if (id) idx.byId[id] = r[2] || {};
+  });
+  return idx;
+}
+
 /**
- * Fills the questions set to an Employee Details column, from the same
- * getPrevious reply that carries last quarter's answers. Until that reply
- * lands for the employee now picked, they are cleared, so a value from the
- * previously picked employee never lingers.
+ * The line under a question filled from Employee Details: a loading bar
+ * while it is being looked up, a note when the employee is not in the tab,
+ * nothing once it is filled. The tenure band shows the bar too, since it
+ * waits on the joining date.
+ */
+function frmDetailsState(qs, state) {
+  var f = frmState.openForm;
+  var ids = qs.map(function (q) { return q.id; });
+  if (f && state === 'loading') {
+    f.questions.forEach(function (q) { if (q.autofill === 'tenure') ids.push(q.id); });
+  }
+  var all = document.querySelectorAll('#page-forms .frm-autostate');
+  for (var i = 0; i < all.length; i++) {
+    var el = all[i];
+    var on = ids.indexOf(el.getAttribute('data-q')) !== -1;
+    var isDet = qs.some(function (q) { return q.id === el.getAttribute('data-q'); });
+    if (on && state === 'loading') {
+      el.innerHTML = '<span class="frm-loadbar" aria-hidden="true"><span></span></span>' +
+        '<span class="frm-autostate__t">' + (isDet
+          ? 'Looking this up in Employee Details\u2026'
+          : 'Waiting for the joining date\u2026') + '</span>';
+      el.setAttribute('data-state', 'loading');
+      el.hidden = false;
+    } else if (on && isDet && state === 'none') {
+      el.innerHTML = '<span class="frm-autostate__t">Not in the Employee Details sheet ' +
+        '\u2014 type it in.</span>';
+      el.setAttribute('data-state', 'none');
+      el.hidden = false;
+    } else {
+      el.innerHTML = '';
+      el.removeAttribute('data-state');
+      el.hidden = true;
+    }
+  }
+}
+
+/**
+ * Fills the questions set to an Employee Details column. The values came
+ * with the form, so an employee found by email fills at once; one found
+ * only by Employee ID waits for the Employees list, with a loading bar.
  */
 function frmAutoDetails() {
   var f = frmState.openForm;
@@ -1698,13 +1753,27 @@ function frmAutoDetails() {
   var qs = f.questions.filter(function (q) { return /^details:/.test(q.autofill || ''); });
   if (!qs.length) return;
   var key = String(frmState.entryKey || '').trim().toLowerCase();
-  var entry = key ? frmState.prev[f.formId + '|' + key] : null;
-  var det = (entry && entry.data && entry.data.details) || {};
-  qs.forEach(function (q) {
-    var v = String(det[q.id] == null ? '' : det[q.id]);
-    frmAutoSet(q, q.type === 'date' ? frmIsoDate(v) : v);
+  var idx = frmState.details || { byEmail: {}, byId: {} };
+  var apply = function (vals, state) {
+    qs.forEach(function (q) {
+      var v = String((vals || {})[q.id] == null ? '' : vals[q.id]);
+      frmAutoSet(q, q.type === 'date' ? frmIsoDate(v) : v);
+    });
+    frmDetailsState(qs, state);
+    frmAutoTenure();
+  };
+  if (!key) { apply(null, ''); return; }
+  if (idx.byEmail[key]) { apply(idx.byEmail[key], ''); return; }
+
+  apply(null, 'loading');
+  frmEmpFull().then(function (map) {
+    // The person may have moved on to another employee while this loaded.
+    if (String(frmState.entryKey || '').trim().toLowerCase() !== key) return;
+    var rec = map[key];
+    var id = rec && rec.id ? String(rec.id).replace(/\s+/g, '').toUpperCase() : '';
+    var vals = id ? idx.byId[id] : null;
+    apply(vals, vals ? '' : 'none');
   });
-  frmAutoTenure();
 }
 
 /** Re-works the tenure band whenever a date on the form changes. Wired once. */
@@ -1759,16 +1828,6 @@ function frmPrevOn(f) {
   return (f.questions || []).some(function (q) { return !!q.prev; });
 }
 
-/**
- * True when picking an employee should fetch from the Drive sheets: last
- * quarter's answers, Employee Details values, or both, in one request.
- */
-function frmSheetOn(f) {
-  if (!f || !f.allowMultiple || f.multiMode !== 'employee') return false;
-  return (f.questions || []).some(function (q) {
-    return !!q.prev || /^details:/.test(q.autofill || '');
-  });
-}
 
 /** The employee the open entry is for: the one being edited, or the one picked. */
 function frmPrevKey() {
@@ -1785,32 +1844,24 @@ function frmPrevIcon() {
 /** Fetches one employee's previous answers once per opened form. */
 function frmLoadPrev(key) {
   var f = frmState.openForm;
-  if (!f || !frmSheetOn(f)) return;
+  if (!f || !frmPrevOn(f)) return;
   if (!key) { frmPaintPrev(); return; }
   var ck = f.formId + '|' + key;
   var have = frmState.prev[ck];
-  if (have && have.state !== 'error') { frmPaintPrev(); frmAutoDetails(); return; }
+  if (have && have.state !== 'error') { frmPaintPrev(); return; }
 
   frmState.prev[ck] = { state: 'loading' };
   frmPaintPrev();
-  // The Employee ID lets an Employee Details row without an email still
-  // match. It comes from the Employees list the page already holds.
-  frmEmpFull().then(function (map) {
-    var rec = map[key];
-    // A read, so one quiet retry on a dropped request is safe.
-    return frmApi('getPrevious', {
-      formId: f.formId, entryKey: key, employeeId: rec && rec.id ? String(rec.id) : ''
-    }, 1);
-  }).then(function (d) {
-    frmState.prev[ck] = { state: d.found ? 'ok' : 'none', data: d };
-  }).catch(function (err) {
-    frmState.prev[ck] = { state: 'error', error: err.message };
-  }).then(function () {
-    if (frmState.openForm && frmState.openForm.formId === f.formId) {
-      frmPaintPrev();
-      frmAutoDetails();
-    }
-  });
+  // A read, so one quiet retry on a dropped request is safe. Employee
+  // Details values already came with the form, so they are not asked for.
+  frmApi('getPrevious', { formId: f.formId, entryKey: key, withDetails: false }, 1)
+    .then(function (d) {
+      frmState.prev[ck] = { state: d.found ? 'ok' : 'none', data: d };
+    }).catch(function (err) {
+      frmState.prev[ck] = { state: 'error', error: err.message };
+    }).then(function () {
+      if (frmState.openForm && frmState.openForm.formId === f.formId) frmPaintPrev();
+    });
 }
 
 /** Updates the buttons in place, so nothing typed into the form is lost. */

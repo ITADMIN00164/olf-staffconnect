@@ -340,9 +340,19 @@ function hGetForm(actor, req) {
   logActivity(actor, 'form_open', 'form', formId, { title: form.title });
   console.log('getForm ok: ' + formId + ' by ' + actor.email +
               ' entries=' + mine.length);
+  // A broken Employee Details tab must never stop a form from opening.
+  var details = null;
+  try {
+    details = formDetails(form);
+  } catch (dErr) {
+    console.error('getForm: Employee Details unreadable - ' + dErr);
+  }
   return {
     ok: true,
     form: publicForm(form, admin),
+    // Employee Details values for every employee, sent once with the form so
+    // picking an employee fills them at once, with no request.
+    employeeDetails: details,
     alreadySubmitted: false,
     // Repeat entries the person has already recorded, so the UI can list
     // them, offer edits, and stop the same key being used twice.
@@ -668,7 +678,8 @@ function hGetPrevious(actor, req) {
     }
   }
 
-  if (wanted.length) {
+  // Pages that already got every value with the form send withDetails:false.
+  if (wanted.length && req.withDetails !== false) {
     var det = readDetails();
     var empId = String(req.employeeId || '').replace(/\s+/g, '').toUpperCase();
     var drow = det.byEmail[key] || (empId ? det.byId[empId] : null);
@@ -2054,6 +2065,34 @@ function detailKeys(data) {
   return { email: email, id: id };
 }
 
+/**
+ * The Employee Details values this form fills, for every row in the tab:
+ * { rows: [[email, employeeId, { questionId: value }]] }. Only the columns
+ * the form's questions use, and only rows with at least one of them filled,
+ * so the payload stays small. null when the form fills nothing from the tab.
+ */
+function formDetails(form) {
+  if (!(form.allowMultiple && form.multiMode === 'employee')) return null;
+  var wanted = form.questions.filter(function (q) {
+    return /^details:/.test(q.autofill || '');
+  });
+  if (!wanted.length) return null;
+  var det = readDetails();
+  var cols = wanted.map(function (q) {
+    return { id: q.id, field: matchPrevField(det.fields, q.autofill.slice(8)) };
+  });
+  var rows = [];
+  det.list.forEach(function (r) {
+    var vals = {}, any = false;
+    cols.forEach(function (c) {
+      var v = c.field ? (r.rec[c.field] || '') : '';
+      if (v) { vals[c.id] = v; any = true; }
+    });
+    if (any) rows.push([r.email, r.id, vals]);
+  });
+  return { rows: rows };
+}
+
 /** Header only, for the builder. */
 function detailsSummary() {
   var sh = getDataFile().getSheetByName(SHEETS.DETAILS);
@@ -2073,7 +2112,7 @@ function detailsSummary() {
  */
 function readDetails() {
   if (_detMemo) return _detMemo;
-  var out = { fields: [], byEmail: {}, byId: {}, rows: 0 };
+  var out = { fields: [], byEmail: {}, byId: {}, list: [], rows: 0 };
   var sh = getDataFile().getSheetByName(SHEETS.DETAILS);
   if (!sh || sh.getLastRow() < 2) { _detMemo = out; return out; }
 
@@ -2100,6 +2139,7 @@ function readDetails() {
     cols.forEach(function (c) { rec[c.name] = detailCell(row[c.i]); });
     if (email) out.byEmail[email] = rec;   // a lower row wins
     if (id) out.byId[id] = rec;
+    out.list.push({ email: email, id: id, rec: rec });
     out.rows++;
   }
   _detMemo = out;

@@ -43,7 +43,7 @@ On a one-entry-per-employee form, a question can show what was recorded for that
 - Each lookup is written to the Activity Log as `previous_view`.
 
 ## Filling questions from a sheet (Employee Details tab)
-A question can fill itself from a tab named exactly **Employee Details** in OLF Forms Data. Joining date and Tenure band on the QDD forms are filled this way. The value comes back in the same `getPrevious` request as last quarter's answers, so it adds no extra call.
+A question can fill itself from a tab named exactly **Employee Details** in OLF Forms Data. Joining date and Tenure band on the QDD forms are filled this way. The form's values for every employee come with the form when it opens (`getForm` → `employeeDetails`), so picking an employee fills them at once, with no request. An employee matched only by ID shows a short loading bar while the Employees list loads; one not in the tab gets a note to type the value in.
 
 **Data.** One row per employee, with any columns. A sheet imported straight from the HR master works as it is.
 - Rows are matched by the **email** column (any heading with "mail" in it), or failing that by the column whose values look like `OLF-25-119`.
