@@ -150,7 +150,15 @@
     } catch (e) { return s.length * size * 0.55; }
   };
   const slug = (s) => String(s || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-  const logoPath = (district) => "omr-logos/" + slug(district) + ".png";
+  // Logos are saved under the official district name; older spellings point to them.
+  // ("Aurangabad" is left out on purpose: Bihar has an Aurangabad district too.)
+  const LOGO_ALIASES = {
+    "ahmednagar": "ahilyanagar", "ahmadnagar": "ahilyanagar",
+    "osmanabad": "dharashiv", "sambhajinagar": "chhatrapati-sambhajinagar",
+    "mumbai-city": "mumbai", "mumbai-suburban": "mumbai",
+    "raigarh-mh": "raigad", "gondiya": "gondia"
+  };
+  const logoPath = (district) => { const k = slug(district); return "omr-logos/" + (LOGO_ALIASES[k] || k) + ".png"; };
   const optLabel = (i, style) => style === "numbers" ? String(i + 1) : String.fromCharCode(65 + i);
   const me = () => (window.__olfUser && window.__olfUser.email) || "";
   const isAdmin = () => !!(window.__olfUser && window.__olfUser.role === "Admin");
@@ -922,7 +930,12 @@
                 <span class="omr-note">Picking one replaces everything except the titles.</span></div>` : ""}
             </section>
             <section class="omr-sec"><h3>Header</h3>
-              <p class="omr-note" id="omrLogoNote">Logo: checking…</p>
+              <div class="omr-logo-row">
+                <span class="omr-logo-thumb" id="omrLogoThumb" aria-hidden="true"></span>
+                <p class="omr-note" id="omrLogoNote">Logo: checking…</p>
+                <span class="omr-logo-btns" id="omrLogoBtns"></span>
+                <input type="file" id="omrLogoFile" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden>
+              </div>
               <label class="omr-lbl">Title line 1 <input class="omr-in" data-k="header.title1" maxlength="${LIM.text}" value="${esc(sp.header.title1)}"></label>
               <label class="omr-lbl">Title line 2 <input class="omr-in" data-k="header.title2" maxlength="${LIM.text}" value="${esc(sp.header.title2)}"></label>
               ${sch ? `
@@ -975,7 +988,7 @@
   function drawPreview() {
     const c = S.cur, lay = layout(c.spec);
     const paper = S.host.querySelector("#omrPaper");
-    if (paper) paper.innerHTML = toSvg(lay, { watermark: true, logo: S.logoUrl });
+    if (paper) paper.innerHTML = toSvg(lay, { watermark: true, logo: logoSrc() });
     const probs = lay.problems.slice();
     if (!c.district.trim()) probs.push("Choose the district.");
     if (!c.sheet_name.trim()) probs.push("Give the sheet a name.");
@@ -992,16 +1005,58 @@
   }
 
   // The logo comes from the shared library: omr-logos/<district>.png
+  // A logo uploaded for this sheet wins over the library one; it travels in the spec.
+  const uploaded = () => (S.cur && S.cur.spec && S.cur.spec.logoUpload) || null;
+  const logoSrc = () => (uploaded() ? uploaded().data : S.logoUrl);
+  async function logoData() { return uploaded() ? uploaded().data : S.logoUrl ? await dataUrl(S.logoUrl) : null; }
+
   function checkLogo() {
-    const d = S.cur.district.trim(), note = S.host.querySelector("#omrLogoNote");
-    if (!d) { S.logoUrl = null; S.logoFor = null; if (note) note.textContent = "Logo: chosen automatically once the district is set."; return; }
-    if (S.logoFor === d) { if (note) note.textContent = S.logoUrl ? `Logo: ${d} (from the logo library).` : `Logo: none on file for ${d}. The OMR creator will be told.`; return; }
-    S.logoFor = d; S.logoUrl = null;
+    const d = S.cur.district.trim();
+    if (!d) { S.logoUrl = null; S.logoFor = null; return paintLogo(); }
+    if (S.logoFor === d) return paintLogo();
+    S.logoFor = d; S.logoUrl = null; S.logoChecking = true; paintLogo();
     const url = logoPath(d), img = new Image();
-    img.onload = () => { if (S.logoFor === d) { S.logoUrl = url; checkLogo(); drawPreview(); } };
-    img.onerror = () => { if (S.logoFor === d) { S.logoUrl = null; checkLogo(); } };
+    img.onload = () => { if (S.logoFor === d) { S.logoUrl = url; S.logoChecking = false; paintLogo(); drawPreview(); } };
+    img.onerror = () => { if (S.logoFor === d) { S.logoUrl = null; S.logoChecking = false; paintLogo(); } };
     img.src = url;
-    if (note) note.textContent = "Logo: checking…";
+  }
+
+  // The logo line in the Header section: what is used, and the buttons to change it.
+  function paintLogo() {
+    const note = S.host.querySelector("#omrLogoNote"), btns = S.host.querySelector("#omrLogoBtns"), thumb = S.host.querySelector("#omrLogoThumb");
+    if (!note) return;
+    const d = S.cur.district.trim(), up = uploaded();
+    let text, buttons;
+    if (up) {
+      text = `Logo: uploaded for this sheet (${up.name}).`;
+      buttons = `<button type="button" class="omr-chip" data-act="logo-upload">Replace</button>` +
+        `<button type="button" class="omr-chip" data-act="logo-remove">${S.logoUrl ? "Use the library logo" : "Remove"}</button>`;
+    } else if (S.logoChecking) {
+      text = "Logo: checking…"; buttons = "";
+    } else if (S.logoUrl) {
+      text = `Logo: ${d} (from the logo library).`;
+      buttons = `<button type="button" class="omr-chip" data-act="logo-upload">Use a different logo</button>`;
+    } else {
+      text = d ? `Logo: none on file for ${d}. Upload one, or the OMR creator will be told.` : "Logo: chosen automatically once the district is set, or upload one.";
+      buttons = `<button type="button" class="omr-chip omr-chip--accent" data-act="logo-upload">Upload logo</button>`;
+    }
+    note.textContent = text;
+    btns.innerHTML = buttons;
+    const src = logoSrc();
+    thumb.innerHTML = src ? `<img src="${esc(src)}" alt="">` : "";
+    thumb.hidden = !src;
+  }
+
+  // Uploaded logos become a PNG of at most 600 px, so the request (and the SVG) stay small.
+  async function readLogo(file) {
+    if (!/^image\/(png|jpeg|webp|svg\+xml)$/.test(file.type)) throw new Error("Use a PNG, JPG, WEBP or SVG image.");
+    if (file.size > 5 * 1024 * 1024) throw new Error("That image is over 5 MB. Use a smaller one.");
+    const src = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(new Error("Could not read the file.")); r.readAsDataURL(file); });
+    const img = new Image(); img.src = src; await img.decode().catch(() => { throw new Error("That file is not an image the browser can read."); });
+    const w0 = img.naturalWidth || 600, h0 = img.naturalHeight || 600, k = Math.min(1, 600 / Math.max(w0, h0));
+    const cv = document.createElement("canvas"); cv.width = Math.max(1, Math.round(w0 * k)); cv.height = Math.max(1, Math.round(h0 * k));
+    cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+    return { name: file.name.slice(0, 80), data: cv.toDataURL("image/png"), w: cv.width, h: cv.height };
   }
 
   // ── form edits ──
@@ -1027,7 +1082,15 @@
     drawPreview();
   }
 
-  function onChange(e) {
+  async function onChange(e) {
+    if (e.target.id === "omrLogoFile") {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = "";                               // picking the same file again still fires
+      if (!file || S.view !== "edit") return;
+      try { S.cur.spec.logoUpload = await readLogo(file); paintLogo(); drawPreview(); say("Logo added to this sheet.", "success"); }
+      catch (err) { say(err.message, "error"); }
+      return;
+    }
     const el = e.target.closest("[data-k][data-num]");
     if (!el || S.view !== "edit") return;
     const min = Number(el.min || 1), max = el.max ? Number(el.max) : 999;
@@ -1066,6 +1129,8 @@
       return render();
     }
     if (act === "download") return download();
+    if (act === "logo-upload") return S.host.querySelector("#omrLogoFile").click();
+    if (act === "logo-remove") { delete sp.logoUpload; paintLogo(); return drawPreview(); }
     if (act === "del-field") { sp.idFields.splice(i, 1); return render(); }
     if (act === "up" && i > 0) { const f = sp.idFields.splice(i, 1)[0]; sp.idFields.splice(i - 1, 0, f); return render(); }
     if (act === "add-col") { sp.answers.columns.push({ label: "New column", options: 4 }); return render(); }
@@ -1087,11 +1152,11 @@
     try {
       const body = { spec: c.spec, family: c.spec.family };
       if (approve) {
-        const logo = S.logoUrl ? await dataUrl(S.logoUrl) : null;
+        const logo = await logoData();
         body.status = "approved";
         body.approved_by = me();
         body.layout = lay.geo;
-        body.logo_file = S.logoUrl ? logoPath(c.district) : null;
+        body.logo_file = !uploaded() && S.logoUrl ? logoPath(c.district) : null;   // an uploaded logo travels in spec.logoUpload
         body.svg = toSvg(lay, { logo, corel: true });         // clean, for CorelDraw
         body.png = await toPng(toSvg(lay, { logo, px: 6, watermark: true }));
       }
@@ -1116,7 +1181,7 @@
   // database needed. The tool is IT Ops only for now, so the file is theirs to use.
   async function download() {
     try {
-      const c = S.cur, logo = S.logoUrl ? await dataUrl(S.logoUrl) : null;
+      const c = S.cur, logo = await logoData();
       const svg = toSvg(layout(c.spec), { logo, corel: true });
       const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
       const a = document.createElement("a");

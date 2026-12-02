@@ -65,6 +65,15 @@ function handle_(id, testTo) {
       logoNote = "Logo: " + row.logo_file;
     } catch (err) { logoNote = "Logo " + row.logo_file + " could not be copied: " + err; }
   }
+  var up = row.spec && row.spec.logoUpload;       // a logo uploaded in the builder for this sheet
+  if (up && up.data) {
+    try {
+      var slug = String(row.district || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+      folder.createFile(blobFromDataUrl_(up.data, slug + ".png"));
+      logoNote = "Logo: uploaded with this request (" + up.name + "), saved here as " + slug + ".png. " +
+        "Add it to omr-logos/" + slug + ".png in Staff Connect so it is used automatically next time.";
+    } catch (err) { logoNote = "The uploaded logo could not be saved: " + err; }
+  }
 
   var subject = (testTo ? "[TEST] " : "") + "OMR sheet approved: " + name;
   var text = "An OMR sheet was approved by the client and is ready to make in CorelDraw.\n\n" +
