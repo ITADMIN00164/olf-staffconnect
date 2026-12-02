@@ -412,11 +412,13 @@
         const inCol = Math.max(0, Math.min(per, Q - c * per));
         rect(cx0, top, colW, bottom - top, { sw: 0.35 });
         line(cx0 + qnW, top, cx0 + qnW, bottom, { sw: 0.25 });
+        // the number is centred in its narrow column, the bubbles as a group in the answer area
+        const first = cx0 + qnW + (colW - qnW - opts * optP) / 2 + optP / 2;
         for (let r = 0; r < inCol; r++) {
           const q = c * per + r + 1, cy = sy(A0 + r * st);
-          text(cx0 + 1.2, cy + 0.8, String(q), 2.3, { weight: 700 });
+          text(cx0 + qnW / 2, cy + 0.8, String(q), 2.3, { anchor: "middle", weight: 700 });
           const bubbles = [];
-          for (let o = 0; o < opts; o++) bubbles.push(bubble(cx0 + qnW + 2.6 + o * optP, cy, optLabel(o, a.style)));
+          for (let o = 0; o < opts; o++) bubbles.push(bubble(first + o * optP, cy, optLabel(o, a.style)));
           geo.answers.push({ label: "Q" + q, question: q, bubbles });
         }
         colBoxes.push({ x: cx0, w: colW, yFree: sy(A0 + inCol * st) - st * MP / 2, yEnd: bottom });
