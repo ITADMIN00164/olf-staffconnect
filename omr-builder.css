@@ -126,3 +126,12 @@ textarea.omr-in { display: block; width: 100%; margin-top: 4px; resize: vertical
 .omr-tag { flex: 0 0 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; font-size: 10.5px; font-weight: 800; }
 .omr-tag--digits { background: rgba(79,142,247,.12); color: #2457c5; }
 .omr-tag--choice { background: rgba(16,177,151,.13); color: #0b7d6b; font-size: 14px; }
+
+/* logo: thumbnail, note and change buttons in the Header section */
+.omr-logo-row { display: flex; align-items: center; gap: 8px 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.omr-logo-row .omr-note { margin: 0 !important; flex: 1 1 160px; }
+.omr-logo-thumb { flex: 0 0 40px; width: 40px; height: 40px; border-radius: 8px; overflow: hidden; background: #fff; border: 1px solid var(--hairline, #e3e8f0); display: grid; place-items: center; }
+.omr-logo-thumb[hidden] { display: none; }
+.omr-logo-thumb img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.omr-logo-btns { display: flex; gap: 6px; flex-wrap: wrap; }
+.omr-chip--accent { border-color: #4f8ef7; color: #2457c5; background: rgba(79,142,247,.08); }

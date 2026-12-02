@@ -32,7 +32,7 @@
   const RX = 1.35, RY = 1.12;                      // bubble radii
   const DPX = 3.94, DPY = 4.11, ROW = 4.09;        // digit column pitch, digit row pitch, answer row pitch
   const MARK = { w: 4.0, h: 1.4, left: 11.3, right: 199.8, first: 38.3, pitch: ROW, last: 284 };
-  const FONT = "'Noto Sans Devanagari','Nirmala UI','Mangal',Arial,sans-serif";
+  const FONT = "'Nirmala UI','Noto Sans Devanagari','Mangal',Arial,sans-serif";   // Nirmala UI first: the font the CorelDraw SVG uses
 
   // ── limits: what the scanner template can take ──
   const LIM = { digits: [1, 12], choiceOpts: [1, 10], ansOpts: [2, 6], flnRows: [1, 30], flnOpts: [1, 9], flnCols: 6, idFields: 10, text: 70, label: 30 };
@@ -150,14 +150,22 @@
     } catch (e) { return s.length * size * 0.55; }
   };
   const slug = (s) => String(s || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-  const logoPath = (district) => "omr-logos/" + slug(district) + ".png";
+  // Logos are saved under the official district name; older spellings point to them.
+  // ("Aurangabad" is left out on purpose: Bihar has an Aurangabad district too.)
+  const LOGO_ALIASES = {
+    "ahmednagar": "ahilyanagar", "ahmadnagar": "ahilyanagar",
+    "osmanabad": "dharashiv", "sambhajinagar": "chhatrapati-sambhajinagar",
+    "mumbai-city": "mumbai", "mumbai-suburban": "mumbai",
+    "raigarh-mh": "raigad", "gondiya": "gondia"
+  };
+  const logoPath = (district) => { const k = slug(district); return "omr-logos/" + (LOGO_ALIASES[k] || k) + ".png"; };
   const optLabel = (i, style) => style === "numbers" ? String(i + 1) : String.fromCharCode(65 + i);
   const me = () => (window.__olfUser && window.__olfUser.email) || "";
   const isAdmin = () => !!(window.__olfUser && window.__olfUser.role === "Admin");
   const say = (msg, type) => (typeof window.notify === "function" ? window.notify(msg, type || "info") : alert(msg));
-  function fitText(s, size, maxW) {
+  function fitText(s, size, maxW, bold) {             // bold text is wider: measure it as bold
     s = String(s || "");
-    while (s.length > 1 && textW(s, size) > maxW) s = s.slice(0, -1);
+    while (s.length > 1 && textW(s, size, bold) > maxW) s = s.slice(0, -1);
     return s;
   }
 
@@ -188,25 +196,38 @@
     els.push({ t: "group", name: "Header" });
     els.push({ t: "logo", x: SX0 + 2, y: 11, w: 24, h: 24 });
     geo.logo = { x: SX0 + 2, y: 11, w: 24, h: 24 };
+    // Titles sit where Jalgaon's do (baselines 24.1 / 32.8 / 40.8 mm). A title
+    // too wide for one line first gets smaller; line 2 may also wrap onto a
+    // second line, and everything below moves down only by what it needs.
     const tw = SW - 60;
-    if (h.title1) text(105, 21, fitText(h.title1, 5.6, tw), 5.6, { anchor: "middle", weight: 700 });
-    if (h.title2) text(105, 29, fitText(h.title2, 4, tw), 4, { anchor: "middle", weight: 600 });
-    if (h.title3) text(105, 37, fitText(h.title3, 4.2, tw), 4.2, { anchor: "middle", weight: 700 });
+    let ty = 24.1;
+    if (h.title1) { const z = shrinkToFit(h.title1, 5.6, 4.4, tw); text(105, ty, fitText(h.title1, z, tw, true), z, { anchor: "middle", weight: 700 }); }
+    if (h.title2) {
+      ty += 8.7;
+      let z = 4, rows = wrap(h.title2, z, tw, true);
+      if (rows.length > 1) { for (z = 3.8; z > 2.8 && wrap(h.title2, z, tw, true).length > 2; z -= 0.1); rows = wrap(h.title2, z, tw, true); }
+      if (rows.length > 2) rows = [rows[0], fitText(rows.slice(1).join(" "), z, tw, true)];
+      if (rows.length === 2) rows = balance(h.title2, z, tw) || rows;   // two lines of similar length look better centred
+      rows.forEach((r, k) => text(105, ty + k * z * 1.3, r, r2(z), { anchor: "middle", weight: 600 }));
+      ty += (rows.length - 1) * z * 1.3;
+    }
+    if (h.title3) { ty += 8; const z = shrinkToFit(h.title3, 4.2, 3.4, tw); text(105, ty, fitText(h.title3, z, tw, true), z, { anchor: "middle", weight: 700 }); }
+    const headerBottom = Math.max(ty + 3.8, 44.6);
     if (h.badge) {
       rect(SX1 - 18, 14, 15, 15, { fill: "#000", sw: 0, rx: 2 });
       text(SX1 - 10.5, 24.6, String(h.badge).slice(0, 3), 9, { anchor: "middle", weight: 800, color: "#fff" });
       geo.badge = { x: SX1 - 18, y: 14, w: 15, h: 15, text: h.badge };
     }
-    if (h.boxed) rect(SX0, 8, SW, 34, { sw: 0.35 });
-    let y = 44;
+    if (h.boxed) rect(SX0, 8, SW, headerBottom - 8.5, { sw: 0.35 });
+    let y = headerBottom - 2.4;                         // first write-in line lands at 51.6 mm, as Jalgaon
 
-    // write-in lines ("Name : ......"); "a | b" puts two on one line
+    // write-in lines ("Name : ......"), 9.4 mm apart as on Jalgaon; "a | b" puts two on one line
     const lines = (spec.lines || []).slice(0, 4);
     if (lines.length) {
       els.push({ t: "group", name: "Write-in lines" });
-      if (h.boxed) rect(SX0, y, SW, lines.length * 8 + 2.5, { sw: 0.35 });
+      if (h.boxed) rect(SX0, y + 2.4, SW, lines.length * 9.4 + 1.5, { sw: 0.35 });
       lines.forEach((ln) => {
-        y += 8;
+        y += 9.4;
         const parts = String(ln).split("|").map((t) => t.trim()).filter(Boolean).slice(0, 2);
         const spans = parts.length === 2 ? [[SX0 + 3, SX0 + 3 + SW * 0.6], [SX0 + 3 + SW * 0.6, SX1 - 3]] : [[SX0 + 3, SX1 - 3]];
         parts.forEach((t, i) => {
@@ -215,53 +236,79 @@
           line(x0 + textW(label, 4.6) + 0.8, y, x1 - 2, y, { sw: 0.45, dash: "0.3 1" });
         });
       });
-      y += 4;
     }
 
-    // ID fields: digit fields get a column each; short choice fields stack in a column
-    const yI = y + 1, LB = 4;
+    // Everything below sits on the timing-mark grid, as on the real sheets
+    // (Jalgaon and Thane PDFs): marks are 4 x 1.25 mm, 4.218 mm apart, and every
+    // bubble row lines up with a mark. Slot k = the k-th mark (slot 0 = the first).
+    //   ID fields: heading on slot -1, write box on slot 0, digits 0-9 on slots 1-10;
+    //   a field stacked below another leaves one empty slot, then heading and rows.
+    //   Answers start 4 slots after the ID block (slot 14 on both samples), one row
+    //   on every 2nd mark when they fit (Boxed), otherwise on every mark (Table).
+    //   Marks run from slot 0 to one past the last answer row, so they grow and
+    //   shrink with the questions; a 5 mm corner dot sits 10 mm beyond each end.
+    // The first mark sits at 74.54 mm, as on Jalgaon; the ID boxes start 11.29 mm
+    // above it (63.25 mm). Only a header that needs more room pushes it lower.
+    const MP = 4.218, LB = MP, MAX_SLOT = 10, WB = 3.8;
+    const TOP_TO_G0 = 11.29, HEAD_H = 4.67, BOX_TOP = 6.33, BOX_H = 5.34;   // Jalgaon: frame 63.25, heading to 67.92, write box 69.58-74.92
+    const G0 = Math.max(74.54, y + 2.25 + TOP_TO_G0 + (h.boxed && lines.length ? 2.65 : 0));   // a boxed line frame ends 3.9 mm below the last line
+    const yI = G0 - TOP_TO_G0;                          // top of the ID block (headings)
+    const sy = (k) => G0 + k * MP;
     const sized = (spec.idFields || []).map((f) => {
       if (f.kind === "digits") {
         const d = clamp(f.digits, LIM.digits[0], LIM.digits[1]);
-        return { f, d, w: Math.max(d * DX + 3, textW(f.label, 2.3) + 3), h: LB + 1 + 4.5 + 1 + 10 * DY + 1.5 };
+        return { f, d, w: Math.max(d * DX + 3, textW(f.label, 2.3, true) + 3), slots: 11 };
       }
       const opts = (f.options || []).slice(0, LIM.choiceOpts[1]);
       const optW = Math.min(26, Math.max(0, ...opts.map((o) => textW(o, 2.3))));
-      return { f, opts, w: Math.max(optW + 9, Math.min(34, textW(f.label, 2.3) + 3), 14), h: LB + (f.box ? 6 : 1) + Math.max(1, opts.length) * DY + 1.5 };
+      return { f, opts, w: Math.max(optW + 9, Math.min(34, textW(f.label, 2.3, true) + 3), 14), slots: (f.box ? 1 : 0) + Math.max(1, opts.length) };
     });
-    const colH = Math.max(45, ...sized.filter((z) => z.f.kind === "digits").map((z) => z.h));
     const cols = [];
     sized.forEach((z) => {
       const last = cols[cols.length - 1];
-      if (z.f.kind !== "digits" && last && last.kind === "choice" && last.h + 1.5 + z.h <= colH) { last.items.push(z); last.h += 1.5 + z.h; last.w = Math.max(last.w, z.w); }
-      else cols.push({ kind: z.f.kind === "digits" ? "digits" : "choice", items: [z], h: z.h, w: z.w });
+      if (z.f.kind !== "digits" && last && last.kind === "choice" && last.end + 2 + z.slots <= MAX_SLOT) {
+        z.head = last.end + 2; z.start = z.head + 1;
+        last.items.push(z); last.end = z.start + z.slots - 1; last.w = Math.max(last.w, z.w);
+      } else {
+        z.head = -1; z.start = 0;
+        cols.push({ kind: z.f.kind === "digits" ? "digits" : "choice", items: [z], end: z.slots - 1, w: z.w });
+      }
     });
+    const ins = spec.instructions || {}, insLines = String(ins.text || "").split("\n").map((t) => t.trim()).filter(Boolean);
+    const hasIns = !!(ins.title || insLines.length);
+    let idEnd = cols.length ? Math.max(...cols.map((c) => c.end)) : -1;
+    if (hasIns) idEnd = Math.max(idEnd, 9);
+    const idBottom = sy(Math.max(idEnd, 0)) + MP / 2 + 0.6;
     let x = SX0;
     cols.forEach((c) => {
-      let fy = yI;
       c.items.forEach((z) => {
-        const f = z.f, w = c.w, fx = x;
+        const f = z.f, w = c.w, fx = x, atTop = z.head === -1;
+        const top = atTop ? yI : sy(z.head) - MP / 2, headH = atTop ? HEAD_H : LB;
+        const hgt = sy(z.start + z.slots - 1) + MP / 2 + 0.6 - top;
+        // a write box on the first row of a column sits between heading and mark 1, as on Jalgaon
+        const box = (bx, bw) => atTop ? rect(bx, yI + BOX_TOP, bw, BOX_H, { sw: 0.25 }) : rect(bx, sy(z.start) - WB / 2, bw, WB, { sw: 0.25 });
+        const boxText = atTop ? yI + BOX_TOP + BOX_H / 2 + 1.05 : sy(z.start) + 1.05;
         els.push({ t: "group", name: "ID " + f.label });
-        rect(fx, fy, w, z.h, { sw: 0.3 });
-        rect(fx, fy, w, LB, { fill: GREY, sw: 0.3 });
-        text(fx + w / 2, fy + 2.9, fitText(f.label, 2.3, w - 1.5), 2.3, { anchor: "middle", weight: 700 });
-        const g = { label: f.label, kind: f.kind, box: { x: r2(fx), y: r2(fy), w: r2(w), h: r2(z.h) }, bubbles: [] };
+        rect(fx, top, w, hgt, { sw: 0.3 });
+        rect(fx, top, w, headH, { fill: GREY, sw: 0.3 });
+        text(fx + w / 2, top + headH / 2 + 0.85, fitText(f.label, 2.3, w - 1.5, true), 2.3, { anchor: "middle", weight: 700 });
+        const g = { label: f.label, kind: f.kind, box: { x: r2(fx), y: r2(top), w: r2(w), h: r2(hgt) }, bubbles: [] };
         if (f.kind === "digits") {
           const pre = String(f.prefill || "").replace(/\D/g, "").slice(0, z.d), bx = fx + (w - z.d * DX) / 2;
           for (let i = 0; i < z.d; i++) {
-            rect(bx + i * DX, fy + LB + 1, DX, 4.5, { sw: 0.25 });
-            if (pre[i]) text(bx + i * DX + DX / 2, fy + LB + 4.6, pre[i], 3, { anchor: "middle", weight: 600 });
+            box(bx + i * DX, DX);
+            if (pre[i]) text(bx + i * DX + DX / 2, boxText, pre[i], 3, { anchor: "middle", weight: 600 });
             for (let v = 0; v < 10; v++) {
-              const b = bubble(bx + i * DX + DX / 2, fy + LB + 6.5 + v * DY + DY / 2, String(v), pre[i] === String(v));
+              const b = bubble(bx + i * DX + DX / 2, sy(v + 1), String(v), pre[i] === String(v));
               b.col = i; g.bubbles.push(b);
             }
           }
           g.digits = z.d; if (pre) g.prefill = pre;
         } else {
-          let oy = fy + LB + 1;
-          if (f.box) { rect(fx + w / 2 - 5, fy + LB + 1, 10, 4.5, { sw: 0.25 }); oy += 5; }
+          let k0 = z.start;
+          if (f.box) { box(fx + w / 2 - 5, 10); k0++; }
           z.opts.forEach((o, k) => {
-            const cy = oy + k * DY + DY / 2;
+            const cy = sy(k0 + k);
             text(fx + 1.5, cy + 0.8, fitText(o, 2.3, w - 7), 2.3);
             const b = bubble(fx + w - 3.5, cy, "", f.prefill && f.prefill === o);
             b.value = o; g.bubbles.push(b);
@@ -269,114 +316,122 @@
           g.options = z.opts.slice(); if (f.prefill) g.prefill = f.prefill;
         }
         geo.fields.push(g);
-        fy += z.h + 1.5;
       });
       x += c.w + 2.5;
     });
     const idRight = cols.length ? x - 2.5 : SX0;
     if (idRight > SX1) problems.push("The ID fields are too wide for the page. Remove a field or use fewer digits.");
 
-    // instructions box to the right of the ID fields
-    const ins = spec.instructions || {}, insLines = String(ins.text || "").split("\n").map((t) => t.trim()).filter(Boolean);
-    if (ins.title || insLines.length) {
-      const ix = cols.length ? idRight + 3 : SX0, iw = SX1 - ix;
+    // instructions box to the right of the ID fields, as tall as the ID block
+    if (hasIns) {
+      const ix = cols.length ? idRight + 3 : SX0, iw = SX1 - ix, ih = idBottom - yI;
       if (iw < 45) problems.push("No room left for the instructions box. Remove an ID field or clear the instructions.");
       else {
         els.push({ t: "group", name: "Instructions" });
-        rect(ix, yI, iw, colH, { sw: 0.35 });
+        rect(ix, yI, iw, ih, { sw: 0.35 });
         rect(ix, yI, iw, 6, { fill: GREY, sw: 0.3 });
-        text(ix + iw / 2, yI + 4.4, fitText(ins.title || "", 3.4, iw - 2), 3.4, { anchor: "middle", weight: 700 });
+        text(ix + iw / 2, yI + 4.4, fitText(ins.title || "", 3.4, iw - 2, true), 3.4, { anchor: "middle", weight: 700 });
+        // each point wraps inside the box; its 2nd and later lines are indented,
+        // so they are measured against the narrower width they really get
+        const textArea = iw - 5;
         let size = 3.6, wrapped = [];
         for (; size >= 1.9; size -= 0.1) {
           wrapped = [];
-          insLines.forEach((ln) => wrap(ln, size, iw - 4).forEach((w2, k) => wrapped.push({ s: w2, indent: k ? textW("1. ", size) : 0 })));
-          if (wrapped.length * size * 1.45 <= colH - 9) break;
+          const ind = textW("1. ", size);
+          insLines.forEach((ln) => {
+            const first = wrap(ln, size, textArea)[0] || "";
+            wrapped.push({ s: first, indent: 0 });
+            const rest = ln.slice(first.length).trim();
+            if (rest) wrap(rest, size, textArea - ind).forEach((w2) => wrapped.push({ s: w2, indent: ind }));
+          });
+          if (wrapped.length * size * 1.45 <= ih - 9.5) break;
         }
         if (size < 1.9) problems.push("The instructions are too long for their box. Shorten them.");
-        wrapped.forEach((w2, k) => text(ix + 2 + w2.indent, yI + 10 + k * size * 1.45, w2.s, r2(size)));
+        wrapped.forEach((w2, k) => text(ix + 2.5 + w2.indent, yI + 10 + k * size * 1.45, w2.s, r2(size)));
       }
     }
-    y = yI + colH + 2;
 
-    // "right way / wrong way to fill" strip
+    // "right way / wrong way to fill" strip, on the 2nd slot after the ID block
     if (a.guide) {
       els.push({ t: "group", name: "Fill guide" });
-      const gx = SX0, gy = y;
-      const t1 = fitText(a.guideRight || "", 2.6, 60), t2 = fitText(a.guideWrong || "", 2.6, 50);
-      const w1 = textW(t1, 2.6) + 4 + 4 * 3.6, w2 = textW(t2, 2.6) + 4 + 4 * 3.6;
+      const gx = SX0, gy = sy(idEnd + 2) - 2.75;
+      const t1 = fitText(a.guideRight || "", 2.6, 60, true), t2 = fitText(a.guideWrong || "", 2.6, 50, true);
+      const w1 = textW(t1, 2.6, true) + 5 + 4 * 3.6, w2 = textW(t2, 2.6, true) + 5 + 4 * 3.6;
       rect(gx, gy, w1, 5.5, { sw: 0.3 }); rect(gx + w1 + 1, gy, w2, 5.5, { sw: 0.3 });
       text(gx + 1.5, gy + 3.9, t1, 2.6, { weight: 600 });
       text(gx + w1 + 2.5, gy + 3.9, t2, 2.6, { weight: 600 });
       for (let k = 0; k < 4; k++) els.push({ t: "bubble", cx: gx + w1 - 4 * 3.6 + k * 3.6 + 1.2, cy: gy + 2.75, r: 1.3, inner: "", filled: k === 1 });
       ["cross", "dot", "slash", "half"].forEach((m, k) => els.push({ t: "mark", m, cx: gx + w1 + 1 + w2 - 4 * 3.6 + k * 3.6 + 1.2, cy: gy + 2.75, r: 1.3 }));
-      y = gy + 7;
     }
 
-    // what must fit below the answers
+    // what must fit below the answers: signatures, the count row, and the bottom corner dot
     const sigs = (spec.signatures || []).filter(Boolean).slice(0, 3);
     const bottomH = (sigs.length === 1 ? 19 : sigs.length ? 15 : 0) + (spec.counts ? 10 : 0);
-    const yLimit = 287 - bottomH;
-    const yA = y;
+    const yLim = Math.min(287 - 3 - bottomH, 279);      // the last timing mark may not go below this
+    const A0 = idEnd + 4;                               // first answer row
+    const S = Math.floor((yLim - G0) / MP);            // last slot a timing mark may use
 
     // answers: the person gives the total; columns are chosen (or set) and rows follow
     els.push({ t: "group", name: "Answers" });
     const Q = Math.max(1, Math.round(Number(a.questions) || 1));
     const opts = clamp(a.options, LIM.ansOpts[0], LIM.ansOpts[1]);
     const table = a.grid === "table";
-    const HH = table ? 6 : 0;
     const qnW = table ? 10 : 7, minColW = table ? qnW + 3 + opts * 4.6 : qnW + opts * 5.2 + 2.5;
     const colsMax = Math.max(1, Math.min(8, Math.floor((SW + (table ? 0 : 2)) / (minColW + (table ? 0 : 2)))));
-    const maxRows = Math.max(1, Math.min(40, Math.floor((yLimit - yA - HH - 2) / DY)));
+    const maxRows = Math.max(1, Math.min(40, S - A0));             // rows on every mark
+    const maxRows2 = Math.max(0, Math.floor((S - A0 - 1) / 2) + 1); // rows on every 2nd mark
     const plan = planColumns(Q, a.cols, colsMax, maxRows, table ? 25 : 15, !!a.presence);
     const nCols = plan.cols, per = plan.rows;
-    geo.answerGrid = { style: table ? "table" : "boxed", columns: nCols, rowsPerColumn: per };
-    let gridBottom = yA;
+    const st = !table && per <= maxRows2 ? 2 : 1;      // marks per answer row
+    geo.answerGrid = { style: table ? "table" : "boxed", columns: nCols, rowsPerColumn: per, firstRowSlot: A0, marksPerRow: st };
+    let gridBottom = idBottom, lastRow = Math.max(idEnd, 0);
     const capacity = colsMax * maxRows;
     const colBoxes = [];
     if (per > maxRows) problems.push(`${Q} questions need ${per} rows in ${nCols} column${nCols > 1 ? "s" : ""}, but only ${maxRows} fit. Use more columns or fewer questions.`);
     else if (table) {
-      const P = DY, colW = SW / nCols, optP = Math.min(7.5, (colW - qnW - 3) / opts);
-      const hT = HH + per * P + 1.5;
-      rect(SX0, yA, SW, hT, { sw: 0.45 });
-      line(SX0, yA + HH, SX1, yA + HH, { sw: 0.35 });
+      const colW = SW / nCols, optP = Math.min(7.5, (colW - qnW - 3) / opts);
+      const top = sy(A0 - 1) - MP / 2, bottom = sy(A0 + per - 1) + MP / 2 + 0.8;
+      rect(SX0, top, SW, bottom - top, { sw: 0.45 });
+      line(SX0, top + MP, SX1, top + MP, { sw: 0.35 });
       for (let c = 0; c < nCols; c++) {
         const cx0 = SX0 + c * colW;
-        if (c) line(cx0, yA, cx0, yA + hT, { sw: 0.6 });
-        line(cx0 + qnW, yA, cx0 + qnW, yA + hT, { sw: 0.25 });
-        text(cx0 + qnW / 2, yA + 4.1, "Q.NO.", 2.2, { anchor: "middle", weight: 700 });
-        text(cx0 + qnW + (colW - qnW) / 2, yA + 4.1, "ANSWERS", 2.2, { anchor: "middle", weight: 700 });
+        if (c) line(cx0, top, cx0, bottom, { sw: 0.6 });
+        line(cx0 + qnW, top, cx0 + qnW, bottom, { sw: 0.25 });
+        text(cx0 + qnW / 2, sy(A0 - 1) + 0.8, "Q.NO.", 2.2, { anchor: "middle", weight: 700 });
+        text(cx0 + qnW + (colW - qnW) / 2, sy(A0 - 1) + 0.8, "ANSWERS", 2.2, { anchor: "middle", weight: 700 });
         const first = cx0 + qnW + (colW - qnW - opts * optP) / 2 + optP / 2;
         const inCol = Math.max(0, Math.min(per, Q - c * per));
         for (let r = 0; r < inCol; r++) {
-          const q = c * per + r + 1, cy = yA + HH + 0.8 + r * P + P / 2;
+          const q = c * per + r + 1, cy = sy(A0 + r);
           text(cx0 + qnW / 2, cy + 0.8, String(q), 2.3, { anchor: "middle" });
           const bubbles = [];
           for (let o = 0; o < opts; o++) bubbles.push(bubble(first + o * optP, cy, optLabel(o, a.style)));
           geo.answers.push({ label: "Q" + q, question: q, bubbles });
         }
-        colBoxes.push({ x: cx0, w: colW, yFree: yA + HH + 0.8 + inCol * P, yEnd: yA + hT });
+        colBoxes.push({ x: cx0, w: colW, yFree: sy(A0 + inCol) - MP / 2, yEnd: bottom });
       }
-      gridBottom = yA + hT;
+      gridBottom = bottom; lastRow = A0 + per - 1;
     } else {
       const optP = 5.2, colW = qnW + opts * optP + 2.5;
       const gap = nCols > 1 ? (SW - nCols * colW) / (nCols - 1) : 0;
-      const P = Math.min(8.44, (yLimit - yA - 2) / per);
-      const hC = per * P + 2;
+      const top = sy(A0) - st * MP / 2, bottom = sy(A0 + (per - 1) * st) + st * MP / 2;
       for (let c = 0; c < nCols; c++) {
         const cx0 = SX0 + c * (colW + gap);
         const inCol = Math.max(0, Math.min(per, Q - c * per));
-        rect(cx0, yA, colW, hC, { sw: 0.35 });
-        line(cx0 + qnW, yA, cx0 + qnW, yA + hC, { sw: 0.25 });
+        rect(cx0, top, colW, bottom - top, { sw: 0.35 });
+        line(cx0 + qnW, top, cx0 + qnW, bottom, { sw: 0.25 });
+        // the number is centred in its narrow column, the bubbles as a group in the answer area
+        const first = cx0 + qnW + (colW - qnW - opts * optP) / 2 + optP / 2;
         for (let r = 0; r < inCol; r++) {
-          const q = c * per + r + 1, cy = yA + 1 + r * P + P / 2;
-          text(cx0 + 1.2, cy + 0.8, String(q), 2.3, { weight: 700 });
+          const q = c * per + r + 1, cy = sy(A0 + r * st);
+          text(cx0 + qnW / 2, cy + 0.8, String(q), 2.3, { anchor: "middle", weight: 700 });
           const bubbles = [];
-          for (let o = 0; o < opts; o++) bubbles.push(bubble(cx0 + qnW + 2.6 + o * optP, cy, optLabel(o, a.style)));
+          for (let o = 0; o < opts; o++) bubbles.push(bubble(first + o * optP, cy, optLabel(o, a.style)));
           geo.answers.push({ label: "Q" + q, question: q, bubbles });
         }
-        colBoxes.push({ x: cx0, w: colW, yFree: yA + 1 + inCol * P, yEnd: yA + hC });
+        colBoxes.push({ x: cx0, w: colW, yFree: sy(A0 + inCol * st) - st * MP / 2, yEnd: bottom });
       }
-      gridBottom = yA + hC;
+      gridBottom = bottom; lastRow = A0 + (per - 1) * st;
     }
     if (Q > capacity) problems.push(`At most ${capacity} questions fit on this sheet with ${opts} options.`);
 
@@ -420,7 +475,7 @@
       labels.forEach((t, i) => {
         const cx0 = SX0 + i * cw;
         if (i) line(cx0, y, cx0, y + 7.5, { sw: 0.35 });
-        text(cx0 + 2, y + 4.7, t, 2.1, { weight: 700 });
+        text(cx0 + 2, y + 4.7, fitText(t, 2.1, cw - 16, true), 2.1, { weight: 700 });
         const bx = cx0 + cw - 13;
         if (i < 2) { rect(bx, y + 1.5, 4.5, 4.5, { sw: 0.3 }); rect(bx + 4.5, y + 1.5, 4.5, 4.5, { sw: 0.3 }); }
         else rect(bx - 1, y + 1.5, 10, 4.5, { sw: 0.3 });
@@ -429,18 +484,20 @@
     }
     if (y > 290) problems.push("The sheet runs off the page. Use fewer questions, or drop the count row or a signature box.");
 
-    // registration: a dot at each corner of the scanned area, timing marks along both edges
+    // registration: timing marks on both edges from slot 0 to one past the last
+    // answer row (they follow the question count), a corner dot 10 mm beyond each end
     els.push({ t: "group", name: "Timing marks" });
-    const tTop = yI - 4, tBot = Math.max(gridBottom, yI + colH) + 4, dBot = Math.min(tBot + 9, 288);
-    [[8.7, tTop], [201.3, tTop], [8.7, dBot], [201.3, dBot]].forEach(([cx, cy]) => { dot(cx, cy, 2.2, { fill: "#000" }); geo.corners.push({ cx, cy: r2(cy), r: 2.2 }); });
-    let n = 0;
-    for (let cy = tTop + 6; cy <= tBot - 5; cy += DY, n++) {
-      rect(8.7 - 2, cy - 0.7, 4, 1.4, { fill: "#000", sw: 0 });
-      rect(201.3 - 2, cy - 0.7, 4, 1.4, { fill: "#000", sw: 0 });
+    const ML = 9.27, MR = 200.44, MW = 4, MH = 1.25, DOT_R = 2.5, DOT_GAP = 10;
+    const lastMark = lastRow + 1;
+    for (let k = 0; k <= lastMark; k++) {
+      rect(ML - MW / 2, sy(k) - MH / 2, MW, MH, { fill: "#000", sw: 0 });
+      rect(MR - MW / 2, sy(k) - MH / 2, MW, MH, { fill: "#000", sw: 0 });
     }
-    geo.timing = { left_cx: 8.7, right_cx: 201.3, first_cy: r2(tTop + 6), pitch: DY, count: n, w: 4, h: 1.4 };
+    const dTop = G0 - DOT_GAP, dBot = sy(lastMark) + DOT_GAP;
+    [[ML, dTop], [MR, dTop], [ML, dBot], [MR, dBot]].forEach(([cx, cy]) => { dot(cx, cy, DOT_R, { fill: "#000" }); geo.corners.push({ cx, cy: r2(cy), r: DOT_R }); });
+    geo.timing = { left_cx: ML, right_cx: MR, first_cy: r2(G0), pitch: MP, count: lastMark + 1, w: MW, h: MH };
 
-    return { els, geo, problems, capacity: { questions: capacity, cols: nCols, rows: per, last: Q - (nCols - 1) * per, colsMax, auto: plan.auto } };
+    return { els, geo, problems, capacity: { questions: capacity, cols: nCols, rows: per, last: Q - (nCols - 1) * per, colsMax, auto: plan.auto, marksPerRow: st, marks: lastMark + 1 } };
   }
 
   // How many columns, and how many questions in each. The person gives the total
@@ -472,14 +529,33 @@
     return { cols, rows, auto: true };
   }
 
+  // The largest size (from `size` down to `min`) at which bold text fits on one line.
+  function shrinkToFit(s, size, min, maxW) {
+    let z = size;
+    while (z > min && textW(s, z, true) > maxW) z = Math.round((z - 0.1) * 10) / 10;
+    return z;
+  }
+
+  // Split bold text into two lines as evenly as possible (both must fit in maxW).
+  function balance(s, size, maxW) {
+    const words = String(s || "").split(/\s+/).filter(Boolean);
+    let best = null;
+    for (let i = 1; i < words.length; i++) {
+      const a = words.slice(0, i).join(" "), b = words.slice(i).join(" ");
+      const wa = textW(a, size, true), wb = textW(b, size, true);
+      if (wa <= maxW && wb <= maxW && (!best || Math.max(wa, wb) < best.w)) best = { w: Math.max(wa, wb), rows: [a, b] };
+    }
+    return best && best.rows;
+  }
+
   // Greedy word wrap by estimated width; long words are cut.
-  function wrap(s, size, maxW) {
+  function wrap(s, size, maxW, bold) {
     const out = [];
     let cur = "";
     String(s || "").split(/\s+/).forEach((w) => {
       const t = cur ? cur + " " + w : w;
-      if (textW(t, size) <= maxW) cur = t;
-      else { if (cur) out.push(cur); cur = fitText(w, size, maxW); }
+      if (textW(t, size, bold) <= maxW) cur = t;
+      else { if (cur) out.push(cur); cur = fitText(w, size, maxW, bold); }
     });
     if (cur) out.push(cur);
     return out;
@@ -854,7 +930,12 @@
                 <span class="omr-note">Picking one replaces everything except the titles.</span></div>` : ""}
             </section>
             <section class="omr-sec"><h3>Header</h3>
-              <p class="omr-note" id="omrLogoNote">Logo: checking…</p>
+              <div class="omr-logo-row">
+                <span class="omr-logo-thumb" id="omrLogoThumb" aria-hidden="true"></span>
+                <p class="omr-note" id="omrLogoNote">Logo: checking…</p>
+                <span class="omr-logo-btns" id="omrLogoBtns"></span>
+                <input type="file" id="omrLogoFile" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden>
+              </div>
               <label class="omr-lbl">Title line 1 <input class="omr-in" data-k="header.title1" maxlength="${LIM.text}" value="${esc(sp.header.title1)}"></label>
               <label class="omr-lbl">Title line 2 <input class="omr-in" data-k="header.title2" maxlength="${LIM.text}" value="${esc(sp.header.title2)}"></label>
               ${sch ? `
@@ -907,7 +988,7 @@
   function drawPreview() {
     const c = S.cur, lay = layout(c.spec);
     const paper = S.host.querySelector("#omrPaper");
-    if (paper) paper.innerHTML = toSvg(lay, { watermark: true, logo: S.logoUrl });
+    if (paper) paper.innerHTML = toSvg(lay, { watermark: true, logo: logoSrc() });
     const probs = lay.problems.slice();
     if (!c.district.trim()) probs.push("Choose the district.");
     if (!c.sheet_name.trim()) probs.push("Give the sheet a name.");
@@ -917,23 +998,65 @@
     const cap = S.host.querySelector("#omrCap");
     if (cap) cap.textContent = c.spec.family === "fln" ? `Up to ${lay.capacity.rows} student rows fit.` : `Up to ${lay.capacity.questions} questions fit with ${c.spec.answers.options} options.`;
     const plan = S.host.querySelector("#omrPlan"), k = lay.capacity;
-    if (plan && k.cols) plan.innerHTML = `${c.spec.answers.questions} questions → <b>${k.cols} column${k.cols > 1 ? "s" : ""} of ${k.rows}</b>${k.last > 0 && k.last !== k.rows && k.cols > 1 ? ` (last column ${k.last})` : ""}${k.auto ? " · chosen automatically" : ""}`;
+    if (plan && k.cols) plan.innerHTML = `${c.spec.answers.questions} questions → <b>${k.cols} column${k.cols > 1 ? "s" : ""} of ${k.rows}</b>${k.last > 0 && k.last !== k.rows && k.cols > 1 ? ` (last column ${k.last})` : ""}${k.auto ? " · chosen automatically" : ""}${k.marks ? `<br><small>A row on ${k.marksPerRow === 2 ? "every 2nd" : "every"} timing mark · ${k.marks} marks each side</small>` : ""}`;
     const ap = S.host.querySelector("#omrApprove");
     if (ap) ap.disabled = probs.length > 0;
     return { lay, probs };
   }
 
   // The logo comes from the shared library: omr-logos/<district>.png
+  // A logo uploaded for this sheet wins over the library one; it travels in the spec.
+  const uploaded = () => (S.cur && S.cur.spec && S.cur.spec.logoUpload) || null;
+  const logoSrc = () => (uploaded() ? uploaded().data : S.logoUrl);
+  async function logoData() { return uploaded() ? uploaded().data : S.logoUrl ? await dataUrl(S.logoUrl) : null; }
+
   function checkLogo() {
-    const d = S.cur.district.trim(), note = S.host.querySelector("#omrLogoNote");
-    if (!d) { S.logoUrl = null; S.logoFor = null; if (note) note.textContent = "Logo: chosen automatically once the district is set."; return; }
-    if (S.logoFor === d) { if (note) note.textContent = S.logoUrl ? `Logo: ${d} (from the logo library).` : `Logo: none on file for ${d}. The OMR creator will be told.`; return; }
-    S.logoFor = d; S.logoUrl = null;
+    const d = S.cur.district.trim();
+    if (!d) { S.logoUrl = null; S.logoFor = null; return paintLogo(); }
+    if (S.logoFor === d) return paintLogo();
+    S.logoFor = d; S.logoUrl = null; S.logoChecking = true; paintLogo();
     const url = logoPath(d), img = new Image();
-    img.onload = () => { if (S.logoFor === d) { S.logoUrl = url; checkLogo(); drawPreview(); } };
-    img.onerror = () => { if (S.logoFor === d) { S.logoUrl = null; checkLogo(); } };
+    img.onload = () => { if (S.logoFor === d) { S.logoUrl = url; S.logoChecking = false; paintLogo(); drawPreview(); } };
+    img.onerror = () => { if (S.logoFor === d) { S.logoUrl = null; S.logoChecking = false; paintLogo(); } };
     img.src = url;
-    if (note) note.textContent = "Logo: checking…";
+  }
+
+  // The logo line in the Header section: what is used, and the buttons to change it.
+  function paintLogo() {
+    const note = S.host.querySelector("#omrLogoNote"), btns = S.host.querySelector("#omrLogoBtns"), thumb = S.host.querySelector("#omrLogoThumb");
+    if (!note) return;
+    const d = S.cur.district.trim(), up = uploaded();
+    let text, buttons;
+    if (up) {
+      text = `Logo: uploaded for this sheet (${up.name}).`;
+      buttons = `<button type="button" class="omr-chip" data-act="logo-upload">Replace</button>` +
+        `<button type="button" class="omr-chip" data-act="logo-remove">${S.logoUrl ? "Use the library logo" : "Remove"}</button>`;
+    } else if (S.logoChecking) {
+      text = "Logo: checking…"; buttons = "";
+    } else if (S.logoUrl) {
+      text = `Logo: ${d} (from the logo library).`;
+      buttons = `<button type="button" class="omr-chip" data-act="logo-upload">Use a different logo</button>`;
+    } else {
+      text = d ? `Logo: none on file for ${d}. Upload one, or the OMR creator will be told.` : "Logo: chosen automatically once the district is set, or upload one.";
+      buttons = `<button type="button" class="omr-chip omr-chip--accent" data-act="logo-upload">Upload logo</button>`;
+    }
+    note.textContent = text;
+    btns.innerHTML = buttons;
+    const src = logoSrc();
+    thumb.innerHTML = src ? `<img src="${esc(src)}" alt="">` : "";
+    thumb.hidden = !src;
+  }
+
+  // Uploaded logos become a PNG of at most 600 px, so the request (and the SVG) stay small.
+  async function readLogo(file) {
+    if (!/^image\/(png|jpeg|webp|svg\+xml)$/.test(file.type)) throw new Error("Use a PNG, JPG, WEBP or SVG image.");
+    if (file.size > 5 * 1024 * 1024) throw new Error("That image is over 5 MB. Use a smaller one.");
+    const src = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = () => rej(new Error("Could not read the file.")); r.readAsDataURL(file); });
+    const img = new Image(); img.src = src; await img.decode().catch(() => { throw new Error("That file is not an image the browser can read."); });
+    const w0 = img.naturalWidth || 600, h0 = img.naturalHeight || 600, k = Math.min(1, 600 / Math.max(w0, h0));
+    const cv = document.createElement("canvas"); cv.width = Math.max(1, Math.round(w0 * k)); cv.height = Math.max(1, Math.round(h0 * k));
+    cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+    return { name: file.name.slice(0, 80), data: cv.toDataURL("image/png"), w: cv.width, h: cv.height };
   }
 
   // ── form edits ──
@@ -959,7 +1082,15 @@
     drawPreview();
   }
 
-  function onChange(e) {
+  async function onChange(e) {
+    if (e.target.id === "omrLogoFile") {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = "";                               // picking the same file again still fires
+      if (!file || S.view !== "edit") return;
+      try { S.cur.spec.logoUpload = await readLogo(file); paintLogo(); drawPreview(); say("Logo added to this sheet.", "success"); }
+      catch (err) { say(err.message, "error"); }
+      return;
+    }
     const el = e.target.closest("[data-k][data-num]");
     if (!el || S.view !== "edit") return;
     const min = Number(el.min || 1), max = el.max ? Number(el.max) : 999;
@@ -998,6 +1129,8 @@
       return render();
     }
     if (act === "download") return download();
+    if (act === "logo-upload") return S.host.querySelector("#omrLogoFile").click();
+    if (act === "logo-remove") { delete sp.logoUpload; paintLogo(); return drawPreview(); }
     if (act === "del-field") { sp.idFields.splice(i, 1); return render(); }
     if (act === "up" && i > 0) { const f = sp.idFields.splice(i, 1)[0]; sp.idFields.splice(i - 1, 0, f); return render(); }
     if (act === "add-col") { sp.answers.columns.push({ label: "New column", options: 4 }); return render(); }
@@ -1019,11 +1152,11 @@
     try {
       const body = { spec: c.spec, family: c.spec.family };
       if (approve) {
-        const logo = S.logoUrl ? await dataUrl(S.logoUrl) : null;
+        const logo = await logoData();
         body.status = "approved";
         body.approved_by = me();
         body.layout = lay.geo;
-        body.logo_file = S.logoUrl ? logoPath(c.district) : null;
+        body.logo_file = !uploaded() && S.logoUrl ? logoPath(c.district) : null;   // an uploaded logo travels in spec.logoUpload
         body.svg = toSvg(lay, { logo, corel: true });         // clean, for CorelDraw
         body.png = await toPng(toSvg(lay, { logo, px: 6, watermark: true }));
       }
@@ -1048,7 +1181,7 @@
   // database needed. The tool is IT Ops only for now, so the file is theirs to use.
   async function download() {
     try {
-      const c = S.cur, logo = S.logoUrl ? await dataUrl(S.logoUrl) : null;
+      const c = S.cur, logo = await logoData();
       const svg = toSvg(layout(c.spec), { logo, corel: true });
       const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
       const a = document.createElement("a");
