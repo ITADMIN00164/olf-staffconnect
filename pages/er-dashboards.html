@@ -211,7 +211,7 @@ html[data-theme="dark"] .erd-page .erd-go { color: color-mix(in srgb, var(--c) 5
     border: 1px solid var(--hairline, #e3e8f0); background: var(--glass-strong, #fff); color: var(--text, #0f172a);
 }
 .erd-back:hover { border-color: #4f8ef7; color: #2457c5; }
-#erdToolView[hidden], #erdHome[hidden] { display: none !important; }
+#erdToolView[hidden], #erdHome[hidden], .erd-group[hidden] { display: none !important; }
 @media (max-width: 640px) { .erd-tile--tool { grid-column: auto; } }
 </style>
 <div class="erd-page">
@@ -233,7 +233,7 @@ html[data-theme="dark"] .erd-page .erd-go { color: color-mix(in srgb, var(--c) 5
     </header>
 
     <div id="erdHome">
-        <section class="erd-group" aria-labelledby="erdHTools">
+        <section class="erd-group" data-erd-group="tools" aria-labelledby="erdHTools" hidden>
             <h2 class="erd-h" id="erdHTools">Tools <small>work right here</small></h2>
             <div class="erd-grid erd-grid--tools">
         <button type="button" class="erd-tile erd-tile--tool" style="--c:#7c3aed" data-erd-open="omr"

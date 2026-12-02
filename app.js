@@ -2627,8 +2627,16 @@ window.navigate = async function (page) {
         const home = pageContent.querySelector("#erdHome"), view = pageContent.querySelector("#erdToolView");
         const host = pageContent.querySelector("#erdToolHost");
         let mounted = false;
+        // For now the Tools group is for Back Office - IT Ops only (same rule as
+        // Ticket Flow: the signed-in person's Employees record) and the IT Admin
+        // account. Hidden until the profile has loaded. A UI gate, like the other pages.
+        const toolsGroup = pageContent.querySelector('[data-erd-group="tools"]');
+        const isItOps = () => isItAdmin() || String(window.__olfEmployee?.Dept || "").trim().toLowerCase() === "back office - it ops";
+        const applyToolAccess = () => { if (toolsGroup) toolsGroup.hidden = !isItOps(); };
+        applyToolAccess();
+        if (!isItOps() && !window.__olfEmployeeLoaded) document.addEventListener("olf:profile-ready", applyToolAccess, { once: true });
         pageContent.querySelectorAll("[data-erd-open]").forEach(b => b.addEventListener("click", () => {
-            if (!home || !view || !host) return;
+            if (!home || !view || !host || !isItOps()) return;
             home.hidden = true; view.hidden = false;
             if (!mounted && window.OMRBuilder) { window.OMRBuilder.mount(host); mounted = true; }
             window.scrollTo(0, 0);
