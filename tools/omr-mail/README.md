@@ -65,6 +65,7 @@ FLN geometry follows the scanner's template (`omr-ocr-engine`, Balaghat_V2): bub
 
 Scholarship geometry is measured from the Jalgaon and Thane sheets and sits on the timing-mark grid:
 - Marks are 4 × 1.25 mm, **4.218 mm apart**, at x 9.27 and 200.44 mm. A 5 mm corner dot sits 10 mm beyond the first and last mark.
+- The first mark is at **74.54 mm**, exactly as on Jalgaon, with the ID boxes starting at 63.25 mm. It moves lower only when the header needs more room, for example when title line 2 wraps onto a second line.
 - Every bubble row is on a mark. ID digits 0–9 use marks 1–10, and their write boxes are on mark 0. Answers start 4 marks after the ID block, one row on every 2nd mark when the column fits (Boxed), otherwise on every mark.
 - Marks run from mark 0 to one past the last answer row, so their count follows the questions (Jalgaon-style 75 questions: 44 marks; Thane-style 90 questions: 40 marks).
 - `layout.answerGrid` gives `firstRowSlot` and `marksPerRow`, and `layout.timing` gives the strip.

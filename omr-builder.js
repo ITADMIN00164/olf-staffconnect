@@ -188,25 +188,38 @@
     els.push({ t: "group", name: "Header" });
     els.push({ t: "logo", x: SX0 + 2, y: 11, w: 24, h: 24 });
     geo.logo = { x: SX0 + 2, y: 11, w: 24, h: 24 };
+    // Titles sit where Jalgaon's do (baselines 24.1 / 32.8 / 40.8 mm). A title
+    // too wide for one line first gets smaller; line 2 may also wrap onto a
+    // second line, and everything below moves down only by what it needs.
     const tw = SW - 60;
-    if (h.title1) text(105, 21, fitText(h.title1, 5.6, tw, true), 5.6, { anchor: "middle", weight: 700 });
-    if (h.title2) text(105, 29, fitText(h.title2, 4, tw, true), 4, { anchor: "middle", weight: 600 });
-    if (h.title3) text(105, 37, fitText(h.title3, 4.2, tw, true), 4.2, { anchor: "middle", weight: 700 });
+    let ty = 24.1;
+    if (h.title1) { const z = shrinkToFit(h.title1, 5.6, 4.4, tw); text(105, ty, fitText(h.title1, z, tw, true), z, { anchor: "middle", weight: 700 }); }
+    if (h.title2) {
+      ty += 8.7;
+      let z = 4, rows = wrap(h.title2, z, tw, true);
+      if (rows.length > 1) { for (z = 3.8; z > 2.8 && wrap(h.title2, z, tw, true).length > 2; z -= 0.1); rows = wrap(h.title2, z, tw, true); }
+      if (rows.length > 2) rows = [rows[0], fitText(rows.slice(1).join(" "), z, tw, true)];
+      if (rows.length === 2) rows = balance(h.title2, z, tw) || rows;   // two lines of similar length look better centred
+      rows.forEach((r, k) => text(105, ty + k * z * 1.3, r, r2(z), { anchor: "middle", weight: 600 }));
+      ty += (rows.length - 1) * z * 1.3;
+    }
+    if (h.title3) { ty += 8; const z = shrinkToFit(h.title3, 4.2, 3.4, tw); text(105, ty, fitText(h.title3, z, tw, true), z, { anchor: "middle", weight: 700 }); }
+    const headerBottom = Math.max(ty + 3.8, 44.6);
     if (h.badge) {
       rect(SX1 - 18, 14, 15, 15, { fill: "#000", sw: 0, rx: 2 });
       text(SX1 - 10.5, 24.6, String(h.badge).slice(0, 3), 9, { anchor: "middle", weight: 800, color: "#fff" });
       geo.badge = { x: SX1 - 18, y: 14, w: 15, h: 15, text: h.badge };
     }
-    if (h.boxed) rect(SX0, 8, SW, 34, { sw: 0.35 });
-    let y = 44;
+    if (h.boxed) rect(SX0, 8, SW, headerBottom - 8.5, { sw: 0.35 });
+    let y = headerBottom - 2.4;                         // first write-in line lands at 51.6 mm, as Jalgaon
 
-    // write-in lines ("Name : ......"); "a | b" puts two on one line
+    // write-in lines ("Name : ......"), 9.4 mm apart as on Jalgaon; "a | b" puts two on one line
     const lines = (spec.lines || []).slice(0, 4);
     if (lines.length) {
       els.push({ t: "group", name: "Write-in lines" });
-      if (h.boxed) rect(SX0, y, SW, lines.length * 8 + 2.5, { sw: 0.35 });
+      if (h.boxed) rect(SX0, y + 2.4, SW, lines.length * 9.4 + 1.5, { sw: 0.35 });
       lines.forEach((ln) => {
-        y += 8;
+        y += 9.4;
         const parts = String(ln).split("|").map((t) => t.trim()).filter(Boolean).slice(0, 2);
         const spans = parts.length === 2 ? [[SX0 + 3, SX0 + 3 + SW * 0.6], [SX0 + 3 + SW * 0.6, SX1 - 3]] : [[SX0 + 3, SX1 - 3]];
         parts.forEach((t, i) => {
@@ -215,7 +228,6 @@
           line(x0 + textW(label, 4.6) + 0.8, y, x1 - 2, y, { sw: 0.45, dash: "0.3 1" });
         });
       });
-      y += 4;
     }
 
     // Everything below sits on the timing-mark grid, as on the real sheets
@@ -227,9 +239,12 @@
     //   on every 2nd mark when they fit (Boxed), otherwise on every mark (Table).
     //   Marks run from slot 0 to one past the last answer row, so they grow and
     //   shrink with the questions; a 5 mm corner dot sits 10 mm beyond each end.
+    // The first mark sits at 74.54 mm, as on Jalgaon; the ID boxes start 11.29 mm
+    // above it (63.25 mm). Only a header that needs more room pushes it lower.
     const MP = 4.218, LB = MP, MAX_SLOT = 10, WB = 3.8;
-    const yI = y + 1;                                   // top of the ID block (headings)
-    const G0 = yI + 1.5 * MP;                           // slot 0 = the first timing mark
+    const TOP_TO_G0 = 11.29, HEAD_H = 4.67, BOX_TOP = 6.33, BOX_H = 5.34;   // Jalgaon: frame 63.25, heading to 67.92, write box 69.58-74.92
+    const G0 = Math.max(74.54, y + 2.25 + TOP_TO_G0 + (h.boxed && lines.length ? 2.65 : 0));   // a boxed line frame ends 3.9 mm below the last line
+    const yI = G0 - TOP_TO_G0;                          // top of the ID block (headings)
     const sy = (k) => G0 + k * MP;
     const sized = (spec.idFields || []).map((f) => {
       if (f.kind === "digits") {
@@ -259,17 +274,22 @@
     let x = SX0;
     cols.forEach((c) => {
       c.items.forEach((z) => {
-        const f = z.f, w = c.w, fx = x, top = sy(z.head) - MP / 2, hgt = sy(z.start + z.slots - 1) + MP / 2 + 0.6 - top;
+        const f = z.f, w = c.w, fx = x, atTop = z.head === -1;
+        const top = atTop ? yI : sy(z.head) - MP / 2, headH = atTop ? HEAD_H : LB;
+        const hgt = sy(z.start + z.slots - 1) + MP / 2 + 0.6 - top;
+        // a write box on the first row of a column sits between heading and mark 1, as on Jalgaon
+        const box = (bx, bw) => atTop ? rect(bx, yI + BOX_TOP, bw, BOX_H, { sw: 0.25 }) : rect(bx, sy(z.start) - WB / 2, bw, WB, { sw: 0.25 });
+        const boxText = atTop ? yI + BOX_TOP + BOX_H / 2 + 1.05 : sy(z.start) + 1.05;
         els.push({ t: "group", name: "ID " + f.label });
         rect(fx, top, w, hgt, { sw: 0.3 });
-        rect(fx, top, w, LB, { fill: GREY, sw: 0.3 });
-        text(fx + w / 2, top + 2.95, fitText(f.label, 2.3, w - 1.5, true), 2.3, { anchor: "middle", weight: 700 });
+        rect(fx, top, w, headH, { fill: GREY, sw: 0.3 });
+        text(fx + w / 2, top + headH / 2 + 0.85, fitText(f.label, 2.3, w - 1.5, true), 2.3, { anchor: "middle", weight: 700 });
         const g = { label: f.label, kind: f.kind, box: { x: r2(fx), y: r2(top), w: r2(w), h: r2(hgt) }, bubbles: [] };
         if (f.kind === "digits") {
           const pre = String(f.prefill || "").replace(/\D/g, "").slice(0, z.d), bx = fx + (w - z.d * DX) / 2;
           for (let i = 0; i < z.d; i++) {
-            rect(bx + i * DX, sy(0) - WB / 2, DX, WB, { sw: 0.25 });
-            if (pre[i]) text(bx + i * DX + DX / 2, sy(0) + 1.05, pre[i], 3, { anchor: "middle", weight: 600 });
+            box(bx + i * DX, DX);
+            if (pre[i]) text(bx + i * DX + DX / 2, boxText, pre[i], 3, { anchor: "middle", weight: 600 });
             for (let v = 0; v < 10; v++) {
               const b = bubble(bx + i * DX + DX / 2, sy(v + 1), String(v), pre[i] === String(v));
               b.col = i; g.bubbles.push(b);
@@ -278,7 +298,7 @@
           g.digits = z.d; if (pre) g.prefill = pre;
         } else {
           let k0 = z.start;
-          if (f.box) { rect(fx + w / 2 - 5, sy(k0) - WB / 2, 10, WB, { sw: 0.25 }); k0++; }
+          if (f.box) { box(fx + w / 2 - 5, 10); k0++; }
           z.opts.forEach((o, k) => {
             const cy = sy(k0 + k);
             text(fx + 1.5, cy + 0.8, fitText(o, 2.3, w - 7), 2.3);
@@ -499,14 +519,33 @@
     return { cols, rows, auto: true };
   }
 
+  // The largest size (from `size` down to `min`) at which bold text fits on one line.
+  function shrinkToFit(s, size, min, maxW) {
+    let z = size;
+    while (z > min && textW(s, z, true) > maxW) z = Math.round((z - 0.1) * 10) / 10;
+    return z;
+  }
+
+  // Split bold text into two lines as evenly as possible (both must fit in maxW).
+  function balance(s, size, maxW) {
+    const words = String(s || "").split(/\s+/).filter(Boolean);
+    let best = null;
+    for (let i = 1; i < words.length; i++) {
+      const a = words.slice(0, i).join(" "), b = words.slice(i).join(" ");
+      const wa = textW(a, size, true), wb = textW(b, size, true);
+      if (wa <= maxW && wb <= maxW && (!best || Math.max(wa, wb) < best.w)) best = { w: Math.max(wa, wb), rows: [a, b] };
+    }
+    return best && best.rows;
+  }
+
   // Greedy word wrap by estimated width; long words are cut.
-  function wrap(s, size, maxW) {
+  function wrap(s, size, maxW, bold) {
     const out = [];
     let cur = "";
     String(s || "").split(/\s+/).forEach((w) => {
       const t = cur ? cur + " " + w : w;
-      if (textW(t, size) <= maxW) cur = t;
-      else { if (cur) out.push(cur); cur = fitText(w, size, maxW); }
+      if (textW(t, size, bold) <= maxW) cur = t;
+      else { if (cur) out.push(cur); cur = fitText(w, size, maxW, bold); }
     });
     if (cur) out.push(cur);
     return out;
