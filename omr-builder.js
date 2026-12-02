@@ -444,12 +444,15 @@
   }
 
   // How many columns, and how many questions in each. The person gives the total
-  // (and may fix the columns); rows follow. Rows are rounded up to a multiple of 5
-  // when that still gives the same number of columns (90 in 4 columns -> 25, 25, 25, 15).
+  // (and may fix the columns); rows follow. Columns are filled evenly (50 in 4 ->
+  // 13, 13, 13, 11). Rows are rounded up to a multiple of 5 only when the last
+  // column still comes out at least three-quarters full (75 in 5 -> 15 each), so
+  // no column looks half empty. The Present / Absent box asks for room on purpose.
   function planColumns(Q, want, colsMax, maxRows, comfortRows, presence) {
     const nice = (cols) => {
       const r = Math.ceil(Q / cols), r5 = Math.ceil(r / 5) * 5;
-      return r5 <= maxRows && Math.ceil(Q / r5) === cols ? r5 : r;
+      const fits5 = r5 <= maxRows && Math.ceil(Q / r5) === cols && Q - (cols - 1) * r5 >= 0.75 * r5;
+      return fits5 ? r5 : r;
     };
     // the Present / Absent box needs 6 empty rows at the end of the last column:
     // add rows (in steps of 5) before adding a column
@@ -888,10 +891,10 @@
           <div class="omr-problems" id="omrProblems" role="status"></div>
           <div class="omr-actions">
             ${locked
-              ? `<button type="button" class="omr-btn omr-btn--primary" data-act="revise">Make changes (new version)</button>
-                 ${isAdmin() ? `<button type="button" class="omr-btn" data-act="download" title="For the OMR creator: opens in CorelDraw via File > Import">Download SVG for CorelDraw</button>` : ""}`
+              ? `<button type="button" class="omr-btn omr-btn--primary" data-act="revise">Make changes (new version)</button>`
               : `<button type="button" class="omr-btn" data-act="save">Save draft</button>
                  <button type="button" class="omr-btn omr-btn--ok" data-act="approve" id="omrApprove">Client approved…</button>`}
+            <button type="button" class="omr-btn" data-act="download" title="Opens in CorelDraw with File > Import">Download SVG for CorelDraw</button>
           </div>
           ${locked && c.mail_note ? `<p class="omr-note">${esc(c.mail_note)}</p>` : ""}
         </form>
@@ -1041,17 +1044,17 @@
     }
   }
 
-  // For the OMR creator (Admins): the approved CorelDraw SVG as a file. Field staff never see this.
+  // The CorelDraw SVG of what is on screen, built right here: no saving and no
+  // database needed. The tool is IT Ops only for now, so the file is theirs to use.
   async function download() {
-    if (!isAdmin() || S.cur.status !== "approved") return;
     try {
-      const rows = await sb("omr_requests?id=eq." + encodeURIComponent(S.cur.id) + "&select=svg");
-      const svg = rows[0] && rows[0].svg;
-      if (!svg) return say("This version has no SVG saved.", "error");
+      const c = S.cur, logo = S.logoUrl ? await dataUrl(S.logoUrl) : null;
+      const svg = toSvg(layout(c.spec), { logo, corel: true });
       const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
       const a = document.createElement("a");
+      const name = [c.district.trim(), c.sheet_name.trim()].filter(Boolean).join(" - ") || "OMR sheet";
       a.href = url;
-      a.download = `${S.cur.district} - ${S.cur.sheet_name} v${S.cur.version}.svg`.replace(/[\\/:*?"<>|]+/g, "-");
+      a.download = `${name}${c.version ? " v" + c.version : ""}.svg`.replace(/[\\/:*?"<>|]+/g, "-");
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 2000);
     } catch (e) { say("Could not download: " + e.message, "error"); }
