@@ -2622,18 +2622,20 @@ window.navigate = async function (page) {
             if (emailEl)  emailEl.textContent  = user.email;
             if (avatarEl) avatarEl.textContent = user.email.charAt(0).toUpperCase();
         }
-        // Tool tabs: each tool renders inside this page (omr-builder.js mounts into #erdToolHost)
-        const erdShow = (name) => {
-            pageContent.querySelectorAll("[data-erd-tab]").forEach(b => {
-                const on = b.dataset.erdTab === name;
-                b.classList.toggle("active", on);
-                b.setAttribute("aria-selected", on ? "true" : "false");
-            });
-            pageContent.querySelectorAll("[data-erd-panel]").forEach(p => { p.hidden = p.dataset.erdPanel !== name; });
-        };
-        pageContent.querySelectorAll("[data-erd-tab]").forEach(b => b.addEventListener("click", () => erdShow(b.dataset.erdTab)));
+        // Tools open on this page: the card hides the groups and mounts the tool
+        // (omr-builder.js) into #erdToolHost the first time; "back" shows the groups again.
+        const home = pageContent.querySelector("#erdHome"), view = pageContent.querySelector("#erdToolView");
         const host = pageContent.querySelector("#erdToolHost");
-        if (host && window.OMRBuilder) window.OMRBuilder.mount(host);
+        let mounted = false;
+        pageContent.querySelectorAll("[data-erd-open]").forEach(b => b.addEventListener("click", () => {
+            if (!home || !view || !host) return;
+            home.hidden = true; view.hidden = false;
+            if (!mounted && window.OMRBuilder) { window.OMRBuilder.mount(host); mounted = true; }
+            window.scrollTo(0, 0);
+        }));
+        pageContent.querySelector("[data-erd-back]")?.addEventListener("click", () => {
+            if (home && view) { view.hidden = true; home.hidden = false; }
+        });
     }
 };
 

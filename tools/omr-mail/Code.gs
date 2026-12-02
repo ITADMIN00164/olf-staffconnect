@@ -99,29 +99,42 @@ function blobFromDataUrl_(dataUrl, name) {
 
 // What the creator reads first: every choice in plain words.
 function summary_(row) {
-  var s = row.spec || {}, h = s.header || {}, a = s.answers || {};
+  var s = row.spec || {}, h = s.header || {}, a = s.answers || {}, sch = s.family !== "fln";
   var out = [
     "District:   " + row.district,
     "Sheet:      " + row.sheet_name + "  (version " + row.version + ")",
-    "Type:       " + (s.family === "fln" ? "FLN - one class per sheet" : "Scholarship - one student per sheet"),
+    "Type:       " + (sch ? "Scholarship - one student per sheet" : "FLN - one class per sheet"),
     "Approved:   " + row.approved_at + " by " + (row.approved_by || "?"),
     "",
     "Title 1:    " + (h.title1 || ""),
     "Title 2:    " + (h.title2 || ""),
-    "Subtitle:   " + (h.subtitle || ""),
-    "Footer:     " + (s.footer || ""),
-    "",
-    "ID fields:"
+    (sch ? "Title 3:    " + (h.title3 || "") : "Subtitle:   " + (h.subtitle || ""))
   ];
+  if (sch) {
+    out.push("Set badge:  " + (h.badge || "(none)") + (h.boxed ? "   (header boxed)" : ""));
+    out.push("Write-in lines: " + ((s.lines || []).join("  /  ") || "(none)"));
+  } else {
+    out.push("Footer:     " + (s.footer || ""));
+  }
+  out.push("", "ID fields:");
   (s.idFields || []).forEach(function (f, i) {
-    out.push("  " + (i + 1) + ". " + f.label + " - " + (f.kind === "digits" ? f.digits + " digits" : "choose one: " + (f.options || []).join(", ")));
+    out.push("  " + (i + 1) + ". " + f.label + " - " + (f.kind === "digits" ? f.digits + " digits" : "choose one: " + (f.options || []).join(", ")) +
+      (f.box ? " (write box)" : "") + (f.prefill ? "   pre-filled: " + f.prefill : ""));
   });
   out.push("");
-  if (s.family === "fln") {
-    out.push("Answers:    " + a.rows + " student rows; columns:");
+  if (!sch) {
+    out.push("Answers:    " + a.rows + " student rows; columns: Roll No." + (a.name ? ", " + (a.nameLabel || "Student name") + " (write-in, takes the spare width)" : ""));
     (a.columns || []).forEach(function (c) { out.push("  - " + c.label + ": " + c.options + (c.options > 1 ? " options" : " bubble")); });
   } else {
-    out.push("Answers:    " + a.questions + " questions x " + a.options + " options (" + (a.style === "numbers" ? "1 2 3 4" : "A B C D") + ")");
+    var g = (row.layout && row.layout.answerGrid) || {};
+    out.push("Answers:    " + a.questions + " questions x " + a.options + " options (" + (a.style === "letters" ? "A B C D" : "1 2 3 4") + "), " +
+      (a.grid === "table" ? "table (Q.NO. / ANSWERS)" : "boxed columns") +
+      (g.columns ? ", " + g.columns + " columns of " + g.rowsPerColumn : ""));
+    if (a.guide) out.push("            right / wrong way strip: \"" + a.guideRight + "\" / \"" + a.guideWrong + "\"");
+    if (a.presence) out.push("            Present / Absent box for the supervisor");
+    var ins = s.instructions || {};
+    if (ins.title || ins.text) out.push("", "Instructions: " + (ins.title || ""), String(ins.text || "").split("\n").map(function (l) { return "  " + l; }).join("\n"));
+    out.push("", "Signature boxes: " + ((s.signatures || []).join("  /  ") || "(none)") + (s.counts ? "   + solved / unsolved / total row" : ""));
   }
   return out.join("\n");
 }

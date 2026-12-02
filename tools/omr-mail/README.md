@@ -54,8 +54,9 @@ Retry one request: `select public.omr_mail_send('<request id>');`
 `format: "olf-omr-spec/1"`. All positions are in **mm on A4**, origin top-left, so the CorelDraw tool can draw from it directly:
 
 - `inputs`: the choices made in the builder (header text, ID fields, answers).
-- `layout.page`: `{ w: 210, h: 297, unit: "mm" }`. `layout.bubble`: ellipse radii `rx`, `ry`.
-- `layout.timing`: timing-mark strip, from the scanner template (`left_cx`, `right_cx`, `first_cy`, `pitch`, `count`, `w`, `h`).
+- `layout.page`: `{ w: 210, h: 297, unit: "mm" }`. `layout.bubble`: ellipse radii `rx`, `ry` (FLN) or circle radius `r` (Scholarship).
+- `layout.timing`: timing-mark strip (`left_cx`, `right_cx`, `first_cy`, `pitch`, `count`, `w`, `h`). Scholarship also has `layout.corners[]`, the four registration dots, and `layout.badge` when a set badge is printed.
+- Pre-filled values (e.g. a district's leading UDISE digits, or a class already shaded) appear as `prefill` on the field.
 - `layout.logo`: the logo box.
 - `layout.fields[]`: `label`, `kind` (`digits` / `choice`), `box {x,y,w,h}`, `bubbles[] {value, cx, cy, col?}`.
 - `layout.answers[]`: one per question (Scholarship: `question`) or per student row and column (FLN: `row`, `column`), each with `bubbles[] {value, cx, cy}`.

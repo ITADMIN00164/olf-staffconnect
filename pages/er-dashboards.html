@@ -1,6 +1,7 @@
 <!-- pages/er-dashboards.html
-     ER & Tools: tools that run right here (OMR Sheet Builder, in #erdToolHost,
-     mounted by app.js) plus, under "Links", the launch pad for OLF's external apps.
+     ER & Tools: three groups. Tools run right here (the OMR Sheet Builder opens
+     in #erdToolView, mounted by app.js); Organisation and Field Support are
+     links to OLF's other apps and dashboards.
      Replaces pages/expense-report.html and pages/data-dashboards.html
      (same links, one screen, no scrolling). Keep inline <svg> out of this
      file: Live Server breaks fragments that contain it (see the icon CSS). Every tile is a plain link
@@ -197,15 +198,21 @@ html[data-theme="dark"] .erd-page .erd-go { color: color-mix(in srgb, var(--c) 5
 @media (max-width: 640px) {
 }
 
-/* Tool tabs: same pill row as the GR page */
-.erd-tabs {
-    display: flex; flex-wrap: wrap; gap: 4px; padding: 5px; border: 1px solid var(--hairline, rgba(15,23,42,.09)); border-radius: 18px;
-    background: var(--glass-strong, #fff); box-shadow: 0 2px 10px rgba(15,23,42,.05); width: max-content; max-width: 100%;
+/* Groups: Tools / Organisation / Field Support, each with its own grid */
+#erdHome { display: flex; flex-direction: column; gap: 22px; }
+.erd-group .erd-grid { flex: none; max-height: none; grid-auto-rows: minmax(150px, auto); }
+.erd-h { display: flex; align-items: baseline; gap: 10px; margin: 0 0 10px; font-size: 13px; font-weight: 800;
+    letter-spacing: .08em; text-transform: uppercase; color: var(--text-soft, #5b6779); }
+.erd-h small { font-size: 11.5px; font-weight: 600; letter-spacing: 0; text-transform: none; opacity: .75; }
+.erd-tile--tool { font: inherit; text-align: left; cursor: pointer; grid-column: span 2; }
+.erd-i-omr { --i: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='4' y='2' width='16' height='20' rx='2'/%3E%3Ccircle cx='9' cy='8' r='1.6' fill='black'/%3E%3Ccircle cx='15' cy='8' r='1.6'/%3E%3Ccircle cx='9' cy='13' r='1.6'/%3E%3Ccircle cx='15' cy='13' r='1.6' fill='black'/%3E%3Cpath d='M8 18h8'/%3E%3C/svg%3E"); }
+.erd-back {
+    align-self: flex-start; font: inherit; font-size: 13px; font-weight: 700; padding: 8px 14px; border-radius: 12px; cursor: pointer;
+    border: 1px solid var(--hairline, #e3e8f0); background: var(--glass-strong, #fff); color: var(--text, #0f172a);
 }
-.erd-tab { margin: 0; padding: 9px 18px; border: 0; border-radius: 13px; background: transparent; color: var(--text-soft, #5b6779); font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; }
-.erd-tab:hover:not(.active) { background: rgba(79,142,247,.1); color: #2457C5; }
-.erd-tab.active { color: #fff; background: linear-gradient(135deg, #4F8EF7, #10B197); box-shadow: 0 6px 14px rgba(47,111,228,.32), inset 0 1px 0 rgba(255,255,255,.35); }
-.erd-panel[hidden] { display: none !important; }
+.erd-back:hover { border-color: #4f8ef7; color: #2457c5; }
+#erdToolView[hidden], #erdHome[hidden] { display: none !important; }
+@media (max-width: 640px) { .erd-tile--tool { grid-column: auto; } }
 </style>
 <div class="erd-page">
 
@@ -225,18 +232,26 @@ html[data-theme="dark"] .erd-page .erd-go { color: color-mix(in srgb, var(--c) 5
         </div>
     </header>
 
-    <div class="erd-tabs" role="tablist" aria-label="ER &amp; Tools sections">
-        <button type="button" class="erd-tab active" role="tab" data-erd-tab="omr" aria-selected="true">OMR Sheet Builder</button>
-        <button type="button" class="erd-tab" role="tab" data-erd-tab="links" aria-selected="false">Links</button>
-    </div>
+    <div id="erdHome">
+        <section class="erd-group" aria-labelledby="erdHTools">
+            <h2 class="erd-h" id="erdHTools">Tools <small>work right here</small></h2>
+            <div class="erd-grid erd-grid--tools">
+        <button type="button" class="erd-tile erd-tile--tool" style="--c:#7c3aed" data-erd-open="omr"
+           aria-label="Open the OMR Sheet Builder on this page">
+            <span class="erd-icon erd-i-omr" style="background:linear-gradient(135deg,#8b5cf6,#6d28d9)" aria-hidden="true"></span>
+            <span class="erd-body">
+                <span class="erd-tag">Exams &middot; OMR</span>
+                <span class="erd-name">OMR Sheet Builder</span>
+                <span class="erd-desc">Build a district's OMR sheet with the client, see it live, and send the approved version to the OMR creator.</span>
+            </span>
+            <span class="erd-foot"><span class="erd-host">Opens here</span><span class="erd-go">Open <i aria-hidden="true">&rarr;</i></span></span>
+        </button>
+            </div>
+        </section>
 
-    <section class="erd-panel" data-erd-panel="omr" id="erdToolHost" role="tabpanel" aria-label="OMR Sheet Builder"></section>
-
-    <section class="erd-panel" data-erd-panel="links" role="tabpanel" aria-label="Links" hidden>
-    <p class="pg-hero-sub" style="margin:0 0 12px">Each opens in a new tab &middot; sign in with your OLF Google account.</p>
-    <nav class="erd-grid" aria-label="External apps and dashboards">
-
-        <!-- Featured: Expense Report -->
+        <section class="erd-group" aria-labelledby="erdHOrg">
+            <h2 class="erd-h" id="erdHOrg">Organisation <small>opens in a new tab</small></h2>
+            <nav class="erd-grid" aria-label="Organisation apps">
         <a class="erd-tile erd-tile--feature" style="--c:#4f8ef7" href="https://olf-expense-report.web.app/" target="_blank" rel="noopener"
            aria-label="Open Expense Report (opens in a new tab)">
             <span class="erd-icon erd-i-doc" style="background:linear-gradient(135deg,#4f8ef7,#3a6fd8)" aria-hidden="true"></span>
@@ -250,62 +265,6 @@ html[data-theme="dark"] .erd-page .erd-go { color: color-mix(in srgb, var(--c) 5
             </span>
             <span class="erd-foot"><span class="erd-host">olf-expense-report.web.app</span><span class="erd-go">Open ER <i aria-hidden="true">↗</i></span></span>
         </a>
-
-        <a class="erd-tile" style="--c:#7b68ee" href="https://script.google.com/a/macros/openlinksfoundation.org/s/AKfycbxDVQy83GjdHCKPhKETItk91Obq_xXfulyrZGf0TqP2M-fvRDUrCHZPuCKKqfeO2Gd0/exec" target="_blank" rel="noopener"
-           aria-label="Open Vinoba User Registration 2026–27 dashboard (opens in a new tab)">
-            <span class="erd-icon erd-i-reg" style="background:linear-gradient(135deg,#7b68ee,#6a4fb8)" aria-hidden="true"></span>
-            <span class="erd-body">
-                <span class="erd-tag">Registration</span>
-                <span class="erd-name">Vinoba User Registration 2026–27</span>
-                <span class="erd-desc">Enrolments, batch data and registration trends across Vinoba centres.</span>
-            </span>
-            <span class="erd-foot"><span class="erd-host">script.google.com</span><span class="erd-go">Open <i aria-hidden="true">↗</i></span></span>
-        </a>
-
-        <a class="erd-tile" style="--c:#d97706" href="https://script.google.com/a/macros/openlinksfoundation.org/s/AKfycbyVEDBtZE1nK_Iwhjv7LCOelf62hETAqDye13rQ1o8rSiTw5tS3Ap0ZAjAx0EmKPm56/exec" target="_blank" rel="noopener"
-           aria-label="Open Vinoba Lifeskills Daily Dashboard (opens in a new tab)">
-            <span class="erd-icon erd-i-life" style="background:linear-gradient(135deg,#f59e0b,#d97706)" aria-hidden="true"></span>
-            <span class="erd-body">
-                <span class="erd-tag">Lifeskills</span>
-                <span class="erd-name">Vinoba Lifeskills Daily</span>
-                <span class="erd-desc">Daily sessions, attendance records and topics covered across cohorts.</span>
-            </span>
-            <span class="erd-foot"><span class="erd-host">script.google.com</span><span class="erd-go">Open <i aria-hidden="true">↗</i></span></span>
-        </a>
-
-        <a class="erd-tile" style="--c:#059669" href="https://script.google.com/a/macros/openlinksfoundation.org/s/AKfycbyVxAKA3vF1yUHnV5kRRc1t2upLAlq7B7-2gmc5oB5e0JICPbf9AmUmhOpLWHlvJs2v/exec" target="_blank" rel="noopener"
-           aria-label="Open Club Activity Dashboard (opens in a new tab)">
-            <span class="erd-icon erd-i-club" style="background:linear-gradient(135deg,#10b981,#059669)" aria-hidden="true"></span>
-            <span class="erd-body">
-                <span class="erd-tag">Club Activity</span>
-                <span class="erd-name">Club Activity Dashboard</span>
-                <span class="erd-desc">Participation for Sports, Arts, Tech and other clubs, with attendance.</span>
-            </span>
-            <span class="erd-foot"><span class="erd-host">script.google.com</span><span class="erd-go">Open <i aria-hidden="true">↗</i></span></span>
-        </a>
-
-        <a class="erd-tile" style="--c:#dc2626" href="https://script.google.com/a/macros/openlinksfoundation.org/s/AKfycbyR7JViMgO_rmBwx7RtmfkjxJPJgtzfeYAF_CPErabW_0pa4fRcIfqf7tvvuFun4Tlz/exec" target="_blank" rel="noopener"
-           aria-label="Open Active Users and Morning Assembly dashboard (opens in a new tab)">
-            <span class="erd-icon erd-i-attn" style="background:linear-gradient(135deg,#ef4444,#dc2626)" aria-hidden="true"></span>
-            <span class="erd-body">
-                <span class="erd-tag">Attendance</span>
-                <span class="erd-name">Active Users / Morning Assembly</span>
-                <span class="erd-desc">Daily active users and morning assembly attendance, with engagement.</span>
-            </span>
-            <span class="erd-foot"><span class="erd-host">script.google.com</span><span class="erd-go">Open <i aria-hidden="true">↗</i></span></span>
-        </a>
-
-        <a class="erd-tile" style="--c:#2563eb" href="https://docs.google.com/spreadsheets/d/e/2PACX-1vR-_NY9VmuVPZEwMxpdrL6xXFU__bsIVVs-iZuFfbV1VJ_24Mi4vY69tgbAvvpskSg8rkr1y6ONcsXU/pubhtml?gid=1423399678&amp;single=true" target="_blank" rel="noopener"
-           aria-label="Open PO Activity and Visits (opens in a new tab)">
-            <span class="erd-icon erd-i-field" style="background:linear-gradient(135deg,#3b82f6,#2563eb)" aria-hidden="true"></span>
-            <span class="erd-body">
-                <span class="erd-tag">Field Ops</span>
-                <span class="erd-name">PO Activity / Visits</span>
-                <span class="erd-desc">Programme Officer visit logs, outreach and activity summaries by area.</span>
-            </span>
-            <span class="erd-foot"><span class="erd-host">docs.google.com</span><span class="erd-go">Open <i aria-hidden="true">↗</i></span></span>
-        </a>
-
         <a class="erd-tile" style="--c:#0891b2" href="https://vinoba-help-faq.web.app/" target="_blank" rel="noopener"
            aria-label="Open Vinoba FAQ help centre (opens in a new tab)">
             <span class="erd-icon erd-i-help" style="background:linear-gradient(135deg,#06b6d4,#0891b2)" aria-hidden="true"></span>
@@ -316,8 +275,69 @@ html[data-theme="dark"] .erd-page .erd-go { color: color-mix(in srgb, var(--c) 5
             </span>
             <span class="erd-foot"><span class="erd-host">vinoba-help-faq.web.app</span><span class="erd-go">Open <i aria-hidden="true">↗</i></span></span>
         </a>
+        <a class="erd-tile" style="--c:#2563eb" href="https://docs.google.com/spreadsheets/d/e/2PACX-1vR-_NY9VmuVPZEwMxpdrL6xXFU__bsIVVs-iZuFfbV1VJ_24Mi4vY69tgbAvvpskSg8rkr1y6ONcsXU/pubhtml?gid=1423399678&amp;single=true" target="_blank" rel="noopener"
+           aria-label="Open PO Activity and Visits (opens in a new tab)">
+            <span class="erd-icon erd-i-field" style="background:linear-gradient(135deg,#3b82f6,#2563eb)" aria-hidden="true"></span>
+            <span class="erd-body">
+                <span class="erd-tag">Field Ops</span>
+                <span class="erd-name">PO Activity / Visits</span>
+                <span class="erd-desc">Programme Officer visit logs, outreach and activity summaries by area.</span>
+            </span>
+            <span class="erd-foot"><span class="erd-host">docs.google.com</span><span class="erd-go">Open <i aria-hidden="true">↗</i></span></span>
+        </a>
+            </nav>
+        </section>
 
-    </nav>
+        <section class="erd-group" aria-labelledby="erdHField">
+            <h2 class="erd-h" id="erdHField">Field Support <small>opens in a new tab</small></h2>
+            <nav class="erd-grid" aria-label="Field support dashboards">
+        <a class="erd-tile" style="--c:#7b68ee" href="https://script.google.com/a/macros/openlinksfoundation.org/s/AKfycbxDVQy83GjdHCKPhKETItk91Obq_xXfulyrZGf0TqP2M-fvRDUrCHZPuCKKqfeO2Gd0/exec" target="_blank" rel="noopener"
+           aria-label="Open Vinoba User Registration 2026–27 dashboard (opens in a new tab)">
+            <span class="erd-icon erd-i-reg" style="background:linear-gradient(135deg,#7b68ee,#6a4fb8)" aria-hidden="true"></span>
+            <span class="erd-body">
+                <span class="erd-tag">Registration</span>
+                <span class="erd-name">Registrations</span>
+                <span class="erd-desc">Enrolments, batch data and registration trends across Vinoba centres.</span>
+            </span>
+            <span class="erd-foot"><span class="erd-host">script.google.com</span><span class="erd-go">Open <i aria-hidden="true">↗</i></span></span>
+        </a>
+        <a class="erd-tile" style="--c:#d97706" href="https://script.google.com/a/macros/openlinksfoundation.org/s/AKfycbyVEDBtZE1nK_Iwhjv7LCOelf62hETAqDye13rQ1o8rSiTw5tS3Ap0ZAjAx0EmKPm56/exec" target="_blank" rel="noopener"
+           aria-label="Open Vinoba Lifeskills Daily Dashboard (opens in a new tab)">
+            <span class="erd-icon erd-i-life" style="background:linear-gradient(135deg,#f59e0b,#d97706)" aria-hidden="true"></span>
+            <span class="erd-body">
+                <span class="erd-tag">Lifeskills</span>
+                <span class="erd-name">Lifeskills</span>
+                <span class="erd-desc">Daily sessions, attendance records and topics covered across cohorts.</span>
+            </span>
+            <span class="erd-foot"><span class="erd-host">script.google.com</span><span class="erd-go">Open <i aria-hidden="true">↗</i></span></span>
+        </a>
+        <a class="erd-tile" style="--c:#059669" href="https://script.google.com/a/macros/openlinksfoundation.org/s/AKfycbyVxAKA3vF1yUHnV5kRRc1t2upLAlq7B7-2gmc5oB5e0JICPbf9AmUmhOpLWHlvJs2v/exec" target="_blank" rel="noopener"
+           aria-label="Open Club Activity Dashboard (opens in a new tab)">
+            <span class="erd-icon erd-i-club" style="background:linear-gradient(135deg,#10b981,#059669)" aria-hidden="true"></span>
+            <span class="erd-body">
+                <span class="erd-tag">Club Activity</span>
+                <span class="erd-name">Club Activity</span>
+                <span class="erd-desc">Participation for Sports, Arts, Tech and other clubs, with attendance.</span>
+            </span>
+            <span class="erd-foot"><span class="erd-host">script.google.com</span><span class="erd-go">Open <i aria-hidden="true">↗</i></span></span>
+        </a>
+        <a class="erd-tile" style="--c:#dc2626" href="https://script.google.com/a/macros/openlinksfoundation.org/s/AKfycbyR7JViMgO_rmBwx7RtmfkjxJPJgtzfeYAF_CPErabW_0pa4fRcIfqf7tvvuFun4Tlz/exec" target="_blank" rel="noopener"
+           aria-label="Open Active Users and Morning Assembly dashboard (opens in a new tab)">
+            <span class="erd-icon erd-i-attn" style="background:linear-gradient(135deg,#ef4444,#dc2626)" aria-hidden="true"></span>
+            <span class="erd-body">
+                <span class="erd-tag">Attendance</span>
+                <span class="erd-name">Morning Assembly</span>
+                <span class="erd-desc">Daily active users and morning assembly attendance, with engagement.</span>
+            </span>
+            <span class="erd-foot"><span class="erd-host">script.google.com</span><span class="erd-go">Open <i aria-hidden="true">↗</i></span></span>
+        </a>
+            </nav>
+        </section>
+    </div>
+
+    <section id="erdToolView" hidden>
+        <button type="button" class="erd-back" data-erd-back>&larr; ER &amp; Tools</button>
+        <div id="erdToolHost"></div>
     </section>
 </div>
 

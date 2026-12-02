@@ -59,28 +59,96 @@
   };
   const lib = (k) => JSON.parse(JSON.stringify(LIBRARY[k]));
 
-  function defaultSpec(family) {
-    const header = { title1: "", title2: "", subtitle: "" };
+  // Scholarship presets, measured from real sheets: "boxed" = Jalgaon ZP 75 Q, "table" = Thane ZP NMMS 90 Q
+  const SCH_PRESETS = {
+    boxed: {
+      header: { title1: "", title2: "", title3: "OMR ANSWER SHEET", badge: "", boxed: false },
+      lines: ["विद्यार्थ्याचे नाव", "शाळेचे नाव"],
+      idFields: [
+        { label: "School UDISE Code", kind: "digits", digits: 11, prefill: "" },
+        { label: "Medium", kind: "choice", options: ["मराठी", "उर्दू"], box: true, prefill: "" },
+        { label: "Paper", kind: "choice", options: ["Paper 1", "Paper 2"], prefill: "" },
+        { label: "Class", kind: "choice", options: ["04", "07"], prefill: "" },
+        { label: "Roll Number", kind: "digits", digits: 2, prefill: "" },
+        { label: "Division", kind: "choice", options: ["A", "B", "C", "D", "E"], box: true, prefill: "" }
+      ],
+      instructions: { title: "अत्यावश्यक सूचना", text: [
+        "1. UDISE ची माहिती शिक्षकांनी भरावी.",
+        "2. प्रत्येक प्रश्नाचे योग्य उत्तर काळ्या किंवा निळ्या बॉलपेनने वर्तुळ पूर्णपणे रंगवून नोंदवावे. पेन्सिलचा वापर करू नये. एका प्रश्नासाठी एकापेक्षा अधिक वर्तुळे रंगवू नयेत.",
+        "3. खाडाखोड केलेले किंवा अर्धवट रंगवलेले वर्तुळ ग्राह्य धरले जाणार नाही व त्यासाठी शून्य गुण दिले जातील.",
+        "4. उत्तरपत्रिका व्यवस्थित हाताळावी. उत्तरपत्रिकेस घडी घालू नये, स्टेपल करू नये किंवा फाडू नये. उत्तरपत्रिका खराब झाल्यामुळे उत्तरे स्पष्ट दिसत नसल्यास संबंधित प्रश्नांचे गुण दिले जाणार नाहीत."
+      ].join("\n") },
+      answers: { questions: 75, options: 4, style: "numbers", grid: "boxed", cols: "auto",
+        guide: true, guideRight: "उत्तर नोंदवण्याची योग्य पद्धती", guideWrong: "चुकीच्या पद्धती", presence: false },
+      signatures: ["पर्यवेक्षकाची सही"], counts: false
+    },
+    table: {
+      header: { title1: "", title2: "", title3: "", badge: "", boxed: true },
+      lines: ["विद्यार्थी / विद्यार्थिनीचे नाव", "शाळेचे नाव | केंद्राचे नाव"],
+      idFields: [
+        { label: "Unique ID", kind: "digits", digits: 5, prefill: "" },
+        { label: "Exam", kind: "choice", options: ["SAT", "MAT"], box: true, prefill: "" }
+      ],
+      instructions: { title: "सर्वसाधारण सूचना :", text: [
+        "१. उत्तरपत्रिकेवर फक्त काळ्या किंवा निळ्या बॉलपेनचा वापर करावा.",
+        "२. प्रत्येक प्रश्नासाठी योग्य पर्यायाचे वर्तुळ पूर्णपणे रंगवावे.",
+        "३. एकदा रंगविलेला पर्याय बदलता येणार नाही.",
+        "४. एकापेक्षा अधिक पर्याय रंगविल्यास, खाडाखोड केल्यास किंवा अर्धवट वर्तुळ रंगविल्यास तो प्रश्न ग्राह्य धरला जाणार नाही.",
+        "५. उत्तरपत्रिका घडी घालू नये किंवा खराब करू नये."
+      ].join("\n") },
+      answers: { questions: 90, options: 4, style: "numbers", grid: "table", cols: "auto",
+        guide: false, guideRight: "उत्तर नोंदवण्याची योग्य पद्धती", guideWrong: "चुकीच्या पद्धती", presence: true },
+      signatures: ["SIGNATURE OF CANDIDATE", "SIGNATURE OF SUPERVISOR WITH DATE"], counts: true
+    }
+  };
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+
+  function defaultSpec(family, preset) {
     if (family === "fln") {
       return {
-        family, header, footer: "",
+        family, header: { title1: "", title2: "", subtitle: "" }, footer: "",
         idFields: [lib("udise"), lib("total"), lib("class5")],
-        answers: { rows: 30, columns: [{ label: "Roll", options: 1 }, { label: "Absent", options: 1 }, { label: "Language level", options: 7 }, { label: "Maths level", options: 9 }] }
+        answers: { rows: 30, name: true, nameLabel: "Student name", columns: [{ label: "Absent", options: 1 }, { label: "Language level", options: 7 }, { label: "Maths level", options: 9 }] }
       };
     }
-    const cls = lib("class5"); cls.options = ["4", "7"];
-    return {
-      family: "scholarship", header, footer: "",
-      idFields: [lib("udise"), cls, lib("paper"), lib("roll")],
-      answers: { questions: 75, options: 4, style: "letters" }
-    };
+    return Object.assign({ family: "scholarship" }, clone(SCH_PRESETS[preset] || SCH_PRESETS.boxed));
+  }
+
+  // Older or partial scholarship specs get any missing parts from the boxed preset.
+  function normalize(spec) {
+    if (!spec) return spec;
+    if (spec.family === "fln") {
+      const an = spec.answers || (spec.answers = {});
+      if (an.name == null) { an.name = true; an.nameLabel = "Student name"; }
+      return spec;
+    }
+    const d = SCH_PRESETS.boxed;
+    spec.header = Object.assign(clone(d.header), spec.header || {});
+    if (spec.header.subtitle && !spec.header.title3) spec.header.title3 = spec.header.subtitle;
+    if (!Array.isArray(spec.lines)) spec.lines = clone(d.lines);
+    if (!spec.instructions) spec.instructions = clone(d.instructions);
+    spec.answers = Object.assign(clone(d.answers), spec.answers || {});
+    if (spec.answers.cols == null) spec.answers.cols = "auto";
+    delete spec.answers.perColumn;
+    if (!Array.isArray(spec.signatures)) spec.signatures = clone(d.signatures);
+    if (spec.counts == null) spec.counts = false;
+    return spec;
   }
 
   // ── small helpers ──
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, Math.round(Number(n) || lo)));
   const r2 = (n) => Math.round(n * 100) / 100;
-  const textW = (s, size) => String(s || "").length * size * 0.55;
+  // Text width in mm, measured with the real font when a canvas is available
+  let measureCtx = null;
+  const textW = (s, size, bold) => {
+    s = String(s || "");
+    try {
+      if (!measureCtx) measureCtx = document.createElement("canvas").getContext("2d");
+      measureCtx.font = (bold ? "700 " : "400 ") + "100px " + FONT;
+      return measureCtx.measureText(s).width / 100 * size;
+    } catch (e) { return s.length * size * 0.55; }
+  };
   const slug = (s) => String(s || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   const logoPath = (district) => "omr-logos/" + slug(district) + ".png";
   const optLabel = (i, style) => style === "numbers" ? String(i + 1) : String.fromCharCode(65 + i);
@@ -97,6 +165,325 @@
      LAYOUT: spec -> drawing elements + geometry (mm)
   ==================================== */
   function layout(spec) {
+    return spec.family === "fln" ? layoutFln(normalize(spec)) : layoutSch(normalize(spec));
+  }
+
+  // ── Scholarship: one student per sheet. Measured from the Jalgaon (boxed)
+  //    and Thane (table) sheets: digit pitch 4.07 x 4.2 mm, bubble r 1.55 mm,
+  //    boxed rows up to 8.44 mm apart with 5.2 mm options, table rows 4.2 mm
+  //    with up to 7.5 mm options, timing marks 4 x 1.4 mm every 4.2 mm at
+  //    x 8.7 / 201.3 mm with a registration dot at each corner.
+  function layoutSch(spec) {
+    const els = [], problems = [];
+    const SX0 = 15, SX1 = 195, SW = SX1 - SX0, BR = 1.55, DX = 4.07, DY = 4.2, GREY = "#d9d9d9";
+    const geo = { page: { w: PAGE.w, h: PAGE.h, unit: "mm" }, bubble: { r: BR }, timing: null, corners: [], fields: [], answers: [] };
+    const rect = (x, y, w, h, o) => els.push(Object.assign({ t: "rect", x, y, w, h }, o || {}));
+    const text = (x, y, s, size, o) => els.push(Object.assign({ t: "text", x, y, s, size }, o || {}));
+    const line = (x1, y1, x2, y2, o) => els.push(Object.assign({ t: "line", x1, y1, x2, y2 }, o || {}));
+    const dot = (cx, cy, r, o) => els.push(Object.assign({ t: "circle", cx, cy, r }, o || {}));
+    const bubble = (cx, cy, inner, filled) => { els.push({ t: "bubble", cx, cy, r: BR, inner, filled: !!filled }); return { value: inner, cx: r2(cx), cy: r2(cy) }; };
+    const h = spec.header, a = spec.answers;
+
+    // header: logo left, titles centred, optional set badge right, optional frame
+    els.push({ t: "group", name: "Header" });
+    els.push({ t: "logo", x: SX0 + 2, y: 11, w: 24, h: 24 });
+    geo.logo = { x: SX0 + 2, y: 11, w: 24, h: 24 };
+    const tw = SW - 60;
+    if (h.title1) text(105, 21, fitText(h.title1, 5.6, tw), 5.6, { anchor: "middle", weight: 700 });
+    if (h.title2) text(105, 29, fitText(h.title2, 4, tw), 4, { anchor: "middle", weight: 600 });
+    if (h.title3) text(105, 37, fitText(h.title3, 4.2, tw), 4.2, { anchor: "middle", weight: 700 });
+    if (h.badge) {
+      rect(SX1 - 18, 14, 15, 15, { fill: "#000", sw: 0, rx: 2 });
+      text(SX1 - 10.5, 24.6, String(h.badge).slice(0, 3), 9, { anchor: "middle", weight: 800, color: "#fff" });
+      geo.badge = { x: SX1 - 18, y: 14, w: 15, h: 15, text: h.badge };
+    }
+    if (h.boxed) rect(SX0, 8, SW, 34, { sw: 0.35 });
+    let y = 44;
+
+    // write-in lines ("Name : ......"); "a | b" puts two on one line
+    const lines = (spec.lines || []).slice(0, 4);
+    if (lines.length) {
+      els.push({ t: "group", name: "Write-in lines" });
+      if (h.boxed) rect(SX0, y, SW, lines.length * 8 + 2.5, { sw: 0.35 });
+      lines.forEach((ln) => {
+        y += 8;
+        const parts = String(ln).split("|").map((t) => t.trim()).filter(Boolean).slice(0, 2);
+        const spans = parts.length === 2 ? [[SX0 + 3, SX0 + 3 + SW * 0.6], [SX0 + 3 + SW * 0.6, SX1 - 3]] : [[SX0 + 3, SX1 - 3]];
+        parts.forEach((t, i) => {
+          const [x0, x1] = spans[i], label = fitText(t, 4.6, (x1 - x0) * 0.6) + " :";
+          text(x0, y, label, 4.6);
+          line(x0 + textW(label, 4.6) + 0.8, y, x1 - 2, y, { sw: 0.45, dash: "0.3 1" });
+        });
+      });
+      y += 4;
+    }
+
+    // ID fields: digit fields get a column each; short choice fields stack in a column
+    const yI = y + 1, LB = 4;
+    const sized = (spec.idFields || []).map((f) => {
+      if (f.kind === "digits") {
+        const d = clamp(f.digits, LIM.digits[0], LIM.digits[1]);
+        return { f, d, w: Math.max(d * DX + 3, textW(f.label, 2.3) + 3), h: LB + 1 + 4.5 + 1 + 10 * DY + 1.5 };
+      }
+      const opts = (f.options || []).slice(0, LIM.choiceOpts[1]);
+      const optW = Math.min(26, Math.max(0, ...opts.map((o) => textW(o, 2.3))));
+      return { f, opts, w: Math.max(optW + 9, Math.min(34, textW(f.label, 2.3) + 3), 14), h: LB + (f.box ? 6 : 1) + Math.max(1, opts.length) * DY + 1.5 };
+    });
+    const colH = Math.max(45, ...sized.filter((z) => z.f.kind === "digits").map((z) => z.h));
+    const cols = [];
+    sized.forEach((z) => {
+      const last = cols[cols.length - 1];
+      if (z.f.kind !== "digits" && last && last.kind === "choice" && last.h + 1.5 + z.h <= colH) { last.items.push(z); last.h += 1.5 + z.h; last.w = Math.max(last.w, z.w); }
+      else cols.push({ kind: z.f.kind === "digits" ? "digits" : "choice", items: [z], h: z.h, w: z.w });
+    });
+    let x = SX0;
+    cols.forEach((c) => {
+      let fy = yI;
+      c.items.forEach((z) => {
+        const f = z.f, w = c.w, fx = x;
+        els.push({ t: "group", name: "ID " + f.label });
+        rect(fx, fy, w, z.h, { sw: 0.3 });
+        rect(fx, fy, w, LB, { fill: GREY, sw: 0.3 });
+        text(fx + w / 2, fy + 2.9, fitText(f.label, 2.3, w - 1.5), 2.3, { anchor: "middle", weight: 700 });
+        const g = { label: f.label, kind: f.kind, box: { x: r2(fx), y: r2(fy), w: r2(w), h: r2(z.h) }, bubbles: [] };
+        if (f.kind === "digits") {
+          const pre = String(f.prefill || "").replace(/\D/g, "").slice(0, z.d), bx = fx + (w - z.d * DX) / 2;
+          for (let i = 0; i < z.d; i++) {
+            rect(bx + i * DX, fy + LB + 1, DX, 4.5, { sw: 0.25 });
+            if (pre[i]) text(bx + i * DX + DX / 2, fy + LB + 4.6, pre[i], 3, { anchor: "middle", weight: 600 });
+            for (let v = 0; v < 10; v++) {
+              const b = bubble(bx + i * DX + DX / 2, fy + LB + 6.5 + v * DY + DY / 2, String(v), pre[i] === String(v));
+              b.col = i; g.bubbles.push(b);
+            }
+          }
+          g.digits = z.d; if (pre) g.prefill = pre;
+        } else {
+          let oy = fy + LB + 1;
+          if (f.box) { rect(fx + w / 2 - 5, fy + LB + 1, 10, 4.5, { sw: 0.25 }); oy += 5; }
+          z.opts.forEach((o, k) => {
+            const cy = oy + k * DY + DY / 2;
+            text(fx + 1.5, cy + 0.8, fitText(o, 2.3, w - 7), 2.3);
+            const b = bubble(fx + w - 3.5, cy, "", f.prefill && f.prefill === o);
+            b.value = o; g.bubbles.push(b);
+          });
+          g.options = z.opts.slice(); if (f.prefill) g.prefill = f.prefill;
+        }
+        geo.fields.push(g);
+        fy += z.h + 1.5;
+      });
+      x += c.w + 2.5;
+    });
+    const idRight = cols.length ? x - 2.5 : SX0;
+    if (idRight > SX1) problems.push("The ID fields are too wide for the page. Remove a field or use fewer digits.");
+
+    // instructions box to the right of the ID fields
+    const ins = spec.instructions || {}, insLines = String(ins.text || "").split("\n").map((t) => t.trim()).filter(Boolean);
+    if (ins.title || insLines.length) {
+      const ix = cols.length ? idRight + 3 : SX0, iw = SX1 - ix;
+      if (iw < 45) problems.push("No room left for the instructions box. Remove an ID field or clear the instructions.");
+      else {
+        els.push({ t: "group", name: "Instructions" });
+        rect(ix, yI, iw, colH, { sw: 0.35 });
+        rect(ix, yI, iw, 6, { fill: GREY, sw: 0.3 });
+        text(ix + iw / 2, yI + 4.4, fitText(ins.title || "", 3.4, iw - 2), 3.4, { anchor: "middle", weight: 700 });
+        let size = 3.6, wrapped = [];
+        for (; size >= 1.9; size -= 0.1) {
+          wrapped = [];
+          insLines.forEach((ln) => wrap(ln, size, iw - 4).forEach((w2, k) => wrapped.push({ s: w2, indent: k ? textW("1. ", size) : 0 })));
+          if (wrapped.length * size * 1.45 <= colH - 9) break;
+        }
+        if (size < 1.9) problems.push("The instructions are too long for their box. Shorten them.");
+        wrapped.forEach((w2, k) => text(ix + 2 + w2.indent, yI + 10 + k * size * 1.45, w2.s, r2(size)));
+      }
+    }
+    y = yI + colH + 2;
+
+    // "right way / wrong way to fill" strip
+    if (a.guide) {
+      els.push({ t: "group", name: "Fill guide" });
+      const gx = SX0, gy = y;
+      const t1 = fitText(a.guideRight || "", 2.6, 60), t2 = fitText(a.guideWrong || "", 2.6, 50);
+      const w1 = textW(t1, 2.6) + 4 + 4 * 3.6, w2 = textW(t2, 2.6) + 4 + 4 * 3.6;
+      rect(gx, gy, w1, 5.5, { sw: 0.3 }); rect(gx + w1 + 1, gy, w2, 5.5, { sw: 0.3 });
+      text(gx + 1.5, gy + 3.9, t1, 2.6, { weight: 600 });
+      text(gx + w1 + 2.5, gy + 3.9, t2, 2.6, { weight: 600 });
+      for (let k = 0; k < 4; k++) els.push({ t: "bubble", cx: gx + w1 - 4 * 3.6 + k * 3.6 + 1.2, cy: gy + 2.75, r: 1.3, inner: "", filled: k === 1 });
+      ["cross", "dot", "slash", "half"].forEach((m, k) => els.push({ t: "mark", m, cx: gx + w1 + 1 + w2 - 4 * 3.6 + k * 3.6 + 1.2, cy: gy + 2.75, r: 1.3 }));
+      y = gy + 7;
+    }
+
+    // what must fit below the answers
+    const sigs = (spec.signatures || []).filter(Boolean).slice(0, 3);
+    const bottomH = (sigs.length === 1 ? 19 : sigs.length ? 15 : 0) + (spec.counts ? 10 : 0);
+    const yLimit = 287 - bottomH;
+    const yA = y;
+
+    // answers: the person gives the total; columns are chosen (or set) and rows follow
+    els.push({ t: "group", name: "Answers" });
+    const Q = Math.max(1, Math.round(Number(a.questions) || 1));
+    const opts = clamp(a.options, LIM.ansOpts[0], LIM.ansOpts[1]);
+    const table = a.grid === "table";
+    const HH = table ? 6 : 0;
+    const qnW = table ? 10 : 7, minColW = table ? qnW + 3 + opts * 4.6 : qnW + opts * 5.2 + 2.5;
+    const colsMax = Math.max(1, Math.min(8, Math.floor((SW + (table ? 0 : 2)) / (minColW + (table ? 0 : 2)))));
+    const maxRows = Math.max(1, Math.min(40, Math.floor((yLimit - yA - HH - 2) / DY)));
+    const plan = planColumns(Q, a.cols, colsMax, maxRows, table ? 25 : 15, !!a.presence);
+    const nCols = plan.cols, per = plan.rows;
+    geo.answerGrid = { style: table ? "table" : "boxed", columns: nCols, rowsPerColumn: per };
+    let gridBottom = yA;
+    const capacity = colsMax * maxRows;
+    const colBoxes = [];
+    if (per > maxRows) problems.push(`${Q} questions need ${per} rows in ${nCols} column${nCols > 1 ? "s" : ""}, but only ${maxRows} fit. Use more columns or fewer questions.`);
+    else if (table) {
+      const P = DY, colW = SW / nCols, optP = Math.min(7.5, (colW - qnW - 3) / opts);
+      const hT = HH + per * P + 1.5;
+      rect(SX0, yA, SW, hT, { sw: 0.45 });
+      line(SX0, yA + HH, SX1, yA + HH, { sw: 0.35 });
+      for (let c = 0; c < nCols; c++) {
+        const cx0 = SX0 + c * colW;
+        if (c) line(cx0, yA, cx0, yA + hT, { sw: 0.6 });
+        line(cx0 + qnW, yA, cx0 + qnW, yA + hT, { sw: 0.25 });
+        text(cx0 + qnW / 2, yA + 4.1, "Q.NO.", 2.2, { anchor: "middle", weight: 700 });
+        text(cx0 + qnW + (colW - qnW) / 2, yA + 4.1, "ANSWERS", 2.2, { anchor: "middle", weight: 700 });
+        const first = cx0 + qnW + (colW - qnW - opts * optP) / 2 + optP / 2;
+        const inCol = Math.max(0, Math.min(per, Q - c * per));
+        for (let r = 0; r < inCol; r++) {
+          const q = c * per + r + 1, cy = yA + HH + 0.8 + r * P + P / 2;
+          text(cx0 + qnW / 2, cy + 0.8, String(q), 2.3, { anchor: "middle" });
+          const bubbles = [];
+          for (let o = 0; o < opts; o++) bubbles.push(bubble(first + o * optP, cy, optLabel(o, a.style)));
+          geo.answers.push({ label: "Q" + q, question: q, bubbles });
+        }
+        colBoxes.push({ x: cx0, w: colW, yFree: yA + HH + 0.8 + inCol * P, yEnd: yA + hT });
+      }
+      gridBottom = yA + hT;
+    } else {
+      const optP = 5.2, colW = qnW + opts * optP + 2.5;
+      const gap = nCols > 1 ? (SW - nCols * colW) / (nCols - 1) : 0;
+      const P = Math.min(8.44, (yLimit - yA - 2) / per);
+      const hC = per * P + 2;
+      for (let c = 0; c < nCols; c++) {
+        const cx0 = SX0 + c * (colW + gap);
+        const inCol = Math.max(0, Math.min(per, Q - c * per));
+        rect(cx0, yA, colW, hC, { sw: 0.35 });
+        line(cx0 + qnW, yA, cx0 + qnW, yA + hC, { sw: 0.25 });
+        for (let r = 0; r < inCol; r++) {
+          const q = c * per + r + 1, cy = yA + 1 + r * P + P / 2;
+          text(cx0 + 1.2, cy + 0.8, String(q), 2.3, { weight: 700 });
+          const bubbles = [];
+          for (let o = 0; o < opts; o++) bubbles.push(bubble(cx0 + qnW + 2.6 + o * optP, cy, optLabel(o, a.style)));
+          geo.answers.push({ label: "Q" + q, question: q, bubbles });
+        }
+        colBoxes.push({ x: cx0, w: colW, yFree: yA + 1 + inCol * P, yEnd: yA + hC });
+      }
+      gridBottom = yA + hC;
+    }
+    if (Q > capacity) problems.push(`At most ${capacity} questions fit on this sheet with ${opts} options.`);
+
+    // supervisor's Present / Absent box in the empty end of the last column
+    if (a.presence && colBoxes.length) {
+      els.push({ t: "group", name: "Present Absent" });
+      const lc = colBoxes[colBoxes.length - 1], room = lc.yEnd - lc.yFree;
+      if (room < 24) problems.push("No room for the Present / Absent box: leave the last column at least 6 questions short.");
+      else {
+        const bx = lc.x, bw = lc.w, by = lc.yFree + (room - 24) / 2;
+        line(bx, lc.yFree, bx + bw, lc.yFree, { sw: 0.35 });
+        text(bx + bw / 2, by + 4, "To be filled by", 3, { anchor: "middle", weight: 700 });
+        text(bx + bw / 2, by + 7.6, "Supervisor only", 3, { anchor: "middle", weight: 700 });
+        text(bx + bw / 2, by + 12.5, "PRESENT", 3, { anchor: "middle", weight: 700 });
+        const p1 = bubble(bx + bw / 2, by + 15, ""); p1.value = "PRESENT";
+        text(bx + bw / 2, by + 20, "ABSENT", 3, { anchor: "middle", weight: 700 });
+        const p2 = bubble(bx + bw / 2, by + 22.5, ""); p2.value = "ABSENT";
+        geo.fields.push({ label: "Attendance", kind: "choice", options: ["PRESENT", "ABSENT"], bubbles: [p1, p2] });
+      }
+    }
+
+    // signatures, then the solved / unsolved / total row
+    els.push({ t: "group", name: "Signatures" });
+    y = gridBottom + 3;
+    if (sigs.length === 1) {
+      rect(105 - 45, y, 90, 16, { sw: 0.35 });
+      text(105, y + 4.2, fitText(sigs[0], 3, 86), 3, { anchor: "middle" });
+      y += 19;
+    } else if (sigs.length) {
+      const cw = SW / sigs.length;
+      rect(SX0, y, SW, 12, { sw: 0.35 });
+      sigs.forEach((t, i) => {
+        if (i) line(SX0 + i * cw, y, SX0 + i * cw, y + 12, { sw: 0.35 });
+        wrap(t, 3, cw - 4).slice(0, 2).forEach((w2, k) => text(SX0 + i * cw + 2, y + 4.5 + k * 3.6, w2, 3, { weight: 700 }));
+      });
+      y += 15;
+    }
+    if (spec.counts) {
+      const labels = ["NO. OF SOLVED QUESTIONS", "NO. OF UNSOLVED QUESTIONS", "NO. OF TOTAL QUESTIONS"], cw = SW / 3;
+      rect(SX0, y, SW, 7.5, { sw: 0.35 });
+      labels.forEach((t, i) => {
+        const cx0 = SX0 + i * cw;
+        if (i) line(cx0, y, cx0, y + 7.5, { sw: 0.35 });
+        text(cx0 + 2, y + 4.7, t, 2.1, { weight: 700 });
+        const bx = cx0 + cw - 13;
+        if (i < 2) { rect(bx, y + 1.5, 4.5, 4.5, { sw: 0.3 }); rect(bx + 4.5, y + 1.5, 4.5, 4.5, { sw: 0.3 }); }
+        else rect(bx - 1, y + 1.5, 10, 4.5, { sw: 0.3 });
+      });
+      y += 10;
+    }
+    if (y > 290) problems.push("The sheet runs off the page. Use fewer questions, or drop the count row or a signature box.");
+
+    // registration: a dot at each corner of the scanned area, timing marks along both edges
+    els.push({ t: "group", name: "Timing marks" });
+    const tTop = yI - 4, tBot = Math.max(gridBottom, yI + colH) + 4, dBot = Math.min(tBot + 9, 288);
+    [[8.7, tTop], [201.3, tTop], [8.7, dBot], [201.3, dBot]].forEach(([cx, cy]) => { dot(cx, cy, 2.2, { fill: "#000" }); geo.corners.push({ cx, cy: r2(cy), r: 2.2 }); });
+    let n = 0;
+    for (let cy = tTop + 6; cy <= tBot - 5; cy += DY, n++) {
+      rect(8.7 - 2, cy - 0.7, 4, 1.4, { fill: "#000", sw: 0 });
+      rect(201.3 - 2, cy - 0.7, 4, 1.4, { fill: "#000", sw: 0 });
+    }
+    geo.timing = { left_cx: 8.7, right_cx: 201.3, first_cy: r2(tTop + 6), pitch: DY, count: n, w: 4, h: 1.4 };
+
+    return { els, geo, problems, capacity: { questions: capacity, cols: nCols, rows: per, last: Q - (nCols - 1) * per, colsMax, auto: plan.auto } };
+  }
+
+  // How many columns, and how many questions in each. The person gives the total
+  // (and may fix the columns); rows follow. Rows are rounded up to a multiple of 5
+  // when that still gives the same number of columns (90 in 4 columns -> 25, 25, 25, 15).
+  function planColumns(Q, want, colsMax, maxRows, comfortRows, presence) {
+    const nice = (cols) => {
+      const r = Math.ceil(Q / cols), r5 = Math.ceil(r / 5) * 5;
+      return r5 <= maxRows && Math.ceil(Q / r5) === cols ? r5 : r;
+    };
+    // the Present / Absent box needs 6 empty rows at the end of the last column:
+    // add rows (in steps of 5) before adding a column
+    const roomy = (c) => {
+      for (let r = nice(c); r <= maxRows; r = Math.floor(r / 5) * 5 + 5) if (c * r - Q >= 6) return r;
+      return 0;
+    };
+    const fixed = want && want !== "auto" ? clamp(want, 1, colsMax) : 0;
+    if (fixed) return { cols: fixed, rows: (presence && roomy(fixed)) || nice(fixed), auto: false };
+    let cols = 1;
+    while (cols < colsMax && Math.ceil(Q / cols) > comfortRows) cols++;
+    while (cols < colsMax && Math.ceil(Q / cols) > maxRows) cols++;
+    let rows = nice(cols);
+    if (presence && cols * rows - Q < 6) {
+      for (let c = cols; c <= colsMax; c++) { const r = roomy(c); if (r) { cols = c; rows = r; break; } }
+    }
+    return { cols, rows, auto: true };
+  }
+
+  // Greedy word wrap by estimated width; long words are cut.
+  function wrap(s, size, maxW) {
+    const out = [];
+    let cur = "";
+    String(s || "").split(/\s+/).forEach((w) => {
+      const t = cur ? cur + " " + w : w;
+      if (textW(t, size) <= maxW) cur = t;
+      else { if (cur) out.push(cur); cur = fitText(w, size, maxW); }
+    });
+    if (cur) out.push(cur);
+    return out;
+  }
+
+  // ── FLN (unchanged until the Scholarship type is signed off) ──
+  function layoutFln(spec) {
     const els = [], problems = [];
     const geo = { page: { w: PAGE.w, h: PAGE.h, unit: "mm" }, bubble: { rx: RX, ry: RY }, timing: null, fields: [], answers: [] };
     const rect = (x, y, w, h, o) => els.push(Object.assign({ t: "rect", x, y, w, h }, o || {}));
@@ -105,6 +492,7 @@
     const bubble = (cx, cy, inner) => { els.push({ t: "bubble", cx, cy, inner }); return { value: inner, cx: r2(cx), cy: r2(cy) }; };
 
     // timing marks, both edges
+    els.push({ t: "group", name: "Timing marks" });
     let n = 0;
     for (let cy = MARK.first; cy <= MARK.last; cy += MARK.pitch, n++) {
       rect(MARK.left - MARK.w / 2, cy - MARK.h / 2, MARK.w, MARK.h, { fill: "#000", sw: 0 });
@@ -113,6 +501,7 @@
     geo.timing = { left_cx: MARK.left, right_cx: MARK.right, first_cy: MARK.first, pitch: MARK.pitch, count: n, w: MARK.w, h: MARK.h };
 
     // header: logo + three lines
+    els.push({ t: "group", name: "Header" });
     els.push({ t: "logo", x: X0, y: 7, w: 24, h: 24 });
     geo.logo = { x: X0, y: 7, w: 24, h: 24 };
     const hx = (X0 + 28 + X1) / 2, hw = X1 - X0 - 30;
@@ -138,6 +527,7 @@
         hgt = LH + 1 + Math.max(1, opts.length) * DPY + 1.5;
       }
       if (x + w > X1 + 0.01 && x > X0) { x = X0; y += rowH + 3.5; rowH = 0; }
+      els.push({ t: "group", name: "ID " + f.label });
       rect(x, y, w, hgt, { sw: 0.3 });
       text(x + w / 2, y + 3.1, fitText(f.label, 2.4, w - 2), 2.4, { anchor: "middle", weight: 700 });
       const g = { label: f.label, kind: f.kind, box: { x: r2(x), y: r2(y), w: r2(w), h: r2(hgt) }, bubbles: [] };
@@ -167,56 +557,37 @@
     const yA = (spec.idFields || []).length ? y + rowH + 4 : Y_ID;
     if (yA > 150) problems.push("The ID fields take too much space. Remove a field or shorten the options.");
 
-    const capacity = spec.family === "fln" ? flnGrid(spec.answers || {}, yA) : scholarshipGrid(spec.answers || {}, yA);
+    const capacity = flnGrid(spec.answers || {}, yA);
 
+    els.push({ t: "group", name: "Footer" });
     if (spec.footer) text(PAGE.w / 2, 290, fitText(spec.footer, 2.6, CW), 2.6, { anchor: "middle" });
     return { els, geo, problems, capacity };
 
-    // ── Scholarship: one student, Q questions in columns ──
-    function scholarshipGrid(a, top) {
-      const Q = Math.max(1, Math.round(Number(a.questions) || 1));
-      const opts = clamp(a.options, LIM.ansOpts[0], LIM.ansOpts[1]);
-      const optP = 4.6, qnW = 6.5, gap = 5, HH = 4;
-      const colW = qnW + opts * optP + 1;
-      const rowsMax = Math.floor((Y_BOTTOM - top - HH) / ROW);
-      const colsMax = Math.floor((CW + gap) / (colW + gap));
-      const cap = Math.max(0, rowsMax * colsMax);
-      if (Q > cap) { problems.push(`At most ${cap} questions fit with these ID fields and ${opts} options.`); return { questions: cap }; }
-      let rpc = Math.min(rowsMax, 25, Q), cols = Math.ceil(Q / rpc);
-      if (cols > colsMax) { rpc = Math.ceil(Q / colsMax); cols = Math.ceil(Q / rpc); }
-      const totalW = cols * colW + (cols - 1) * gap, sx = X0 + (CW - totalW) / 2;
-      for (let c = 0; c < cols; c++) {
-        const cx0 = sx + c * (colW + gap);
-        const inCol = Math.min(rpc, Q - c * rpc);
-        rect(cx0 - 0.5, top, colW + 1, HH + inCol * ROW + 1, { sw: 0.3 });
-        for (let o = 0; o < opts; o++) text(cx0 + qnW + o * optP + optP / 2, top + 3, optLabel(o, a.style), 2.2, { anchor: "middle", weight: 700 });
-        for (let r = 0; r < inCol; r++) {
-          const q = c * rpc + r + 1, cy = top + HH + r * ROW + ROW / 2;
-          if (r && r % 5 === 0) line(cx0, top + HH + r * ROW, cx0 + colW, top + HH + r * ROW, { sw: 0.15, stroke: "#999" });
-          text(cx0 + qnW - 1, cy + 0.8, String(q), 2.3, { anchor: "end", weight: 600 });
-          const bubbles = [];
-          for (let o = 0; o < opts; o++) bubbles.push(bubble(cx0 + qnW + o * optP + optP / 2, cy, optLabel(o, a.style)));
-          geo.answers.push({ label: "Q" + q, question: q, bubbles });
-        }
-      }
-      return { questions: cap };
-    }
-
     // ── FLN: one class, a table of R student rows x answer columns ──
     function flnGrid(a, top) {
+      els.push({ t: "group", name: "Answers" });
       const R = clamp(a.rows, LIM.flnRows[0], LIM.flnRows[1]);
       const cols = (a.columns || []).slice(0, LIM.flnCols);
-      const optP = 5.2, numW = 7, HH = 9;
+      const optP = 5.2, rollW = 10, HH = 9, MIN_NAME = 25;
       const widths = cols.map((c) => Math.max(clamp(c.options, 1, 9) * optP, 9) + 2);
-      const totalW = numW + widths.reduce((s, v) => s + v, 0);
+      const bubblesW = rollW + widths.reduce((s2, v) => s2 + v, 0);
+      const nameW = a.name ? CW - bubblesW : 0;            // the name column takes whatever is left
+      const totalW = a.name ? CW : bubblesW;
       const rowsMax = Math.floor((Y_BOTTOM - top - HH) / ROW);
-      if (totalW > CW) problems.push("The answer columns are too wide for the page. Remove a column or reduce its options.");
+      if (bubblesW > CW) problems.push("The answer columns are too wide for the page. Remove a column or reduce its options.");
+      else if (a.name && nameW < MIN_NAME) problems.push(`The student name column would be only ${Math.max(0, Math.round(nameW))} mm wide. Remove a column, reduce options, or turn the name column off.`);
       if (R > rowsMax) problems.push(`At most ${rowsMax} student rows fit with these ID fields.`);
-      if (totalW > CW || R > rowsMax || !cols.length) return { rows: Math.min(rowsMax, LIM.flnRows[1]) };
+      if (bubblesW > CW || (a.name && nameW < MIN_NAME) || R > rowsMax) return { rows: Math.min(rowsMax, LIM.flnRows[1]) };
       const sx = X0 + (CW - totalW) / 2, bottom = top + HH + R * ROW;
       rect(sx, top, totalW, HH + R * ROW, { sw: 0.35 });
-      text(sx + numW / 2, top + 5, "No.", 2.2, { anchor: "middle", weight: 700 });
-      let cx0 = sx + numW;
+      text(sx + rollW / 2, top + 5.6, "Roll No.", 2, { anchor: "middle", weight: 700 });
+      let cx0 = sx + rollW;
+      if (a.name) {
+        line(cx0, top, cx0, bottom, { sw: 0.3 });
+        text(cx0 + nameW / 2, top + 5.6, fitText(a.nameLabel || "Student name", 2.4, nameW - 2), 2.4, { anchor: "middle", weight: 700 });
+        geo.nameColumn = { x: r2(cx0), w: r2(nameW), top: r2(top + HH), rowPitch: ROW, rows: R };
+        cx0 += nameW;
+      }
       const meta = cols.map((c, ci) => {           // where each column's first bubble centre sits
         const w = widths[ci], o = clamp(c.options, 1, 9);
         const first = cx0 + 1 + (w - 2 - o * optP) / 2 + optP / 2;
@@ -230,7 +601,7 @@
       for (let r = 0; r < R; r++) {
         const cy = top + HH + r * ROW + ROW / 2;
         if (r) line(sx, top + HH + r * ROW, sx + totalW, top + HH + r * ROW, { sw: r % 5 === 0 ? 0.25 : 0.1, stroke: r % 5 === 0 ? "#555" : "#bbb" });
-        text(sx + numW / 2, cy + 0.8, String(r + 1), 2.2, { anchor: "middle", weight: 600 });
+        text(sx + rollW / 2, cy + 0.8, String(r + 1), 2.2, { anchor: "middle", weight: 600 });
         cols.forEach((c, ci) => {
           const { o, first } = meta[ci], bubbles = [];
           for (let k = 0; k < o; k++) bubbles.push(bubble(first + k * optP, cy, o > 1 ? String(k + 1) : ""));
@@ -247,21 +618,48 @@
   function toSvg(lay, o) {
     o = o || {};
     const out = [];
-    out.push(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 ${PAGE.w} ${PAGE.h}" width="${o.px ? PAGE.w * o.px : PAGE.w + "mm"}" height="${o.px ? PAGE.h * o.px : PAGE.h + "mm"}" font-family="${FONT}">`);
-    out.push(`<rect x="0" y="0" width="${PAGE.w}" height="${PAGE.h}" fill="#fff"/>`);
+    // corel: true -> the creator's file. Real mm page size, one named group per
+    // part of the sheet (CorelDraw shows them in Objects), editable text in a font
+    // every Windows PC has (Nirmala UI covers Devanagari), plain bold, no
+    // background box and no watermark.
+    const corel = !!o.corel, font = corel ? "Nirmala UI" : FONT;
+    const weight = (w) => (corel ? (w >= 600 ? "bold" : "") : w);
+    let open = false;
+    const ids = {};
+    const gid = (name) => {
+      let id = String(name || "part").trim().replace(/[\s/|:.,()]+/g, "_").replace(/[^\w\u0900-\u097F-]/g, "") || "part";
+      if (!/^[A-Za-z_]/.test(id)) id = "_" + id;
+      ids[id] = (ids[id] || 0) + 1;
+      return ids[id] > 1 ? id + "_" + ids[id] : id;
+    };
+    if (corel) out.push('<?xml version="1.0" encoding="UTF-8"?>');
+    out.push(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" viewBox="0 0 ${PAGE.w} ${PAGE.h}" width="${o.px ? PAGE.w * o.px : PAGE.w + "mm"}" height="${o.px ? PAGE.h * o.px : PAGE.h + "mm"}">`);
+    if (!corel) out.push(`<rect x="0" y="0" width="${PAGE.w}" height="${PAGE.h}" fill="#fff"/>`);
     lay.els.forEach((e) => {
-      if (e.t === "rect") out.push(`<rect x="${r2(e.x)}" y="${r2(e.y)}" width="${r2(e.w)}" height="${r2(e.h)}" fill="${e.fill || "none"}" stroke="${e.sw === 0 ? "none" : "#000"}" stroke-width="${e.sw == null ? 0.25 : e.sw}"/>`);
-      else if (e.t === "line") out.push(`<line x1="${r2(e.x1)}" y1="${r2(e.y1)}" x2="${r2(e.x2)}" y2="${r2(e.y2)}" stroke="${e.stroke || "#000"}" stroke-width="${e.sw || 0.25}"/>`);
-      else if (e.t === "text") out.push(`<text x="${r2(e.x)}" y="${r2(e.y)}" font-size="${e.size}"${e.anchor ? ` text-anchor="${e.anchor}"` : ""}${e.weight ? ` font-weight="${e.weight}"` : ""} fill="#000">${esc(e.s)}</text>`);
-      else if (e.t === "bubble") {
+      if (e.t === "group") { if (open) out.push("</g>"); out.push(`<g id="${esc(gid(e.name))}">`); open = true; }
+      else if (e.t === "rect") out.push(`<rect x="${r2(e.x)}" y="${r2(e.y)}" width="${r2(e.w)}" height="${r2(e.h)}"${e.rx ? ` rx="${e.rx}"` : ""} fill="${e.fill || "none"}" stroke="${e.sw === 0 ? "none" : "#000"}" stroke-width="${e.sw == null ? 0.25 : e.sw}"/>`);
+      else if (e.t === "line") out.push(`<line x1="${r2(e.x1)}" y1="${r2(e.y1)}" x2="${r2(e.x2)}" y2="${r2(e.y2)}" stroke="${e.stroke || "#000"}" stroke-width="${e.sw || 0.25}"${e.dash ? ` stroke-dasharray="${e.dash}" stroke-linecap="round"` : ""}/>`);
+      else if (e.t === "text") out.push(`<text x="${r2(e.x)}" y="${r2(e.y)}" font-family="${font}" font-size="${r2(e.size)}"${e.anchor ? ` text-anchor="${e.anchor}"` : ""}${e.weight && weight(e.weight) ? ` font-weight="${weight(e.weight)}"` : ""} fill="${e.color || "#000"}">${esc(e.s)}</text>`);
+      else if (e.t === "circle") out.push(`<circle cx="${r2(e.cx)}" cy="${r2(e.cy)}" r="${e.r}" fill="${e.fill || "none"}"/>`);
+      else if (e.t === "bubble" && e.r) {          // scholarship: round bubble, value printed inside
+        out.push(`<circle cx="${r2(e.cx)}" cy="${r2(e.cy)}" r="${e.r}" fill="${e.filled ? "#000" : "none"}" stroke="#000" stroke-width="0.2"/>`);
+        if (e.inner && !e.filled) out.push(`<text x="${r2(e.cx)}" y="${r2(e.cy + 0.62)}" font-family="${font}" font-size="1.75" text-anchor="middle" fill="#444">${esc(e.inner)}</text>`);
+      } else if (e.t === "mark") {                  // wrong ways to fill, for the guide strip
+        const { cx, cy, r } = e, k = r * 0.7, c = `<circle cx="${r2(cx)}" cy="${r2(cy)}" r="${r}" fill="none" stroke="#000" stroke-width="0.2"/>`;
+        if (e.m === "cross") out.push(c + `<path d="M${r2(cx - k)} ${r2(cy - k)}L${r2(cx + k)} ${r2(cy + k)}M${r2(cx + k)} ${r2(cy - k)}L${r2(cx - k)} ${r2(cy + k)}" stroke="#000" stroke-width="0.35"/>`);
+        else if (e.m === "dot") out.push(c + `<circle cx="${r2(cx)}" cy="${r2(cy)}" r="${r2(r * 0.4)}" fill="#000"/>`);
+        else if (e.m === "slash") out.push(c + `<path d="M${r2(cx + k)} ${r2(cy - k)}L${r2(cx - k)} ${r2(cy + k)}" stroke="#000" stroke-width="0.35"/>`);
+        else out.push(c + `<path d="M${r2(cx)} ${r2(cy - r)}A${r} ${r} 0 0 1 ${r2(cx)} ${r2(cy + r)}Z" fill="#000"/>`);
+      } else if (e.t === "bubble") {
         out.push(`<ellipse cx="${r2(e.cx)}" cy="${r2(e.cy)}" rx="${RX}" ry="${RY}" fill="none" stroke="#000" stroke-width="0.22"/>`);
-        if (e.inner) out.push(`<text x="${r2(e.cx)}" y="${r2(e.cy + 0.55)}" font-size="1.5" text-anchor="middle" fill="#666">${esc(e.inner)}</text>`);
+        if (e.inner) out.push(`<text x="${r2(e.cx)}" y="${r2(e.cy + 0.55)}" font-family="${font}" font-size="1.5" text-anchor="middle" fill="#666">${esc(e.inner)}</text>`);
       } else if (e.t === "logo") {
         if (o.logo) out.push(`<image x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" preserveAspectRatio="xMidYMid meet" href="${esc(o.logo)}" xlink:href="${esc(o.logo)}"/>`);
-        else out.push(`<rect x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" fill="#f3f4f6" stroke="#9ca3af" stroke-width="0.3" stroke-dasharray="1 1"/><text x="${e.x + e.w / 2}" y="${e.y + e.h / 2 + 1}" font-size="2.4" text-anchor="middle" fill="#6b7280">District logo</text>`);
+        else out.push(`<rect x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" fill="#f3f4f6" stroke="#9ca3af" stroke-width="0.3" stroke-dasharray="1 1"/><text x="${e.x + e.w / 2}" y="${e.y + e.h / 2 + 1}" font-family="${font}" font-size="2.4" text-anchor="middle" fill="#6b7280">District logo</text>`);
       }
     });
-    if (o.watermark) out.push(`<text x="105" y="160" font-size="13" font-weight="800" text-anchor="middle" fill="#dc2626" fill-opacity="0.09" transform="rotate(-35 105 160)">PREVIEW · NOT FOR PRINT</text>`);
+    if (open) out.push("</g>");
+    if (o.watermark) out.push(`<text x="105" y="160" font-family="${font}" font-size="13" font-weight="800" text-anchor="middle" fill="#dc2626" fill-opacity="0.09" transform="rotate(-35 105 160)">PREVIEW · NOT FOR PRINT</text>`);
     out.push("</svg>");
     return out.join("");
   }
@@ -323,7 +721,7 @@
     try {
       const rows = await sb("omr_requests?id=eq." + encodeURIComponent(id) + "&select=id,district,sheet_name,family,version,status,spec,mail_note");
       if (!rows.length) return say("That request is gone.", "error");
-      S.cur = rows[0]; S.view = "edit"; render();
+      S.cur = rows[0]; normalize(S.cur.spec); S.view = "edit"; render();
     } catch (e) { say("Could not open it: " + e.message, "error"); }
   }
 
@@ -351,23 +749,53 @@
     </div>`;
   }
 
+  // Small previews for the type and sample cards (drawn once, then reused)
+  const THUMBS = {};
+  function thumb(kind) {
+    if (!THUMBS[kind]) {
+      const spec = kind === "fln" ? defaultSpec("fln") : defaultSpec("scholarship", kind);
+      spec.header.title1 = kind === "fln" ? "FLN" : "Scholarship";
+      THUMBS[kind] = toSvg(layout(spec), {}).replace("<svg ", '<svg class="omr-thumb" aria-hidden="true" ');
+    }
+    return THUMBS[kind];
+  }
+  const card = (act, v, on, title, desc, pic) => `
+    <button type="button" class="omr-card${on ? " on" : ""}" data-act="${act}" data-v="${v}" aria-pressed="${on}">
+      <span class="omr-card-pic">${pic}</span>
+      <span class="omr-card-text"><b>${esc(title)}</b><small>${esc(desc)}</small></span>
+    </button>`;
+
   function editHtml() {
     const c = S.cur, sp = c.spec, locked = c.status === "approved";
     const fam = sp.family;
+    const sch = fam !== "fln";
     const idRows = sp.idFields.map((f, i) => `
-      <div class="omr-item">
-        <input class="omr-in" data-k="idFields.${i}.label" maxlength="${LIM.label}" value="${esc(f.label)}" aria-label="Field name">
-        ${f.kind === "digits"
-          ? `<label class="omr-mini">Digits <input class="omr-in omr-num" type="number" data-k="idFields.${i}.digits" data-num min="${LIM.digits[0]}" max="${LIM.digits[1]}" value="${f.digits}"></label>`
-          : `<input class="omr-in" data-k="idFields.${i}.options" data-list value="${esc(f.options.join(", "))}" aria-label="Options, separated by commas" placeholder="Options, separated by commas">`}
-        <span class="omr-item-btns">
-          <button type="button" class="omr-icon" data-act="up" data-i="${i}" title="Move earlier" ${i ? "" : "disabled"}>↑</button>
-          <button type="button" class="omr-icon" data-act="del-field" data-i="${i}" title="Remove">×</button>
-        </span>
+      <div class="omr-field">
+        <div class="omr-field-top">
+          <span class="omr-tag omr-tag--${f.kind}">${f.kind === "digits" ? "123" : "○"}</span>
+          <input class="omr-in" data-k="idFields.${i}.label" maxlength="${LIM.label}" value="${esc(f.label)}" aria-label="Field name">
+          <span class="omr-item-btns">
+            <button type="button" class="omr-icon" data-act="up" data-i="${i}" title="Move earlier" ${i ? "" : "disabled"}>↑</button>
+            <button type="button" class="omr-icon" data-act="del-field" data-i="${i}" title="Remove">×</button>
+          </span>
+        </div>
+        <div class="omr-field-sub">
+          ${f.kind === "digits"
+            ? `<label class="omr-mini">Digits <input class="omr-in omr-num" type="number" data-k="idFields.${i}.digits" data-num min="${LIM.digits[0]}" max="${LIM.digits[1]}" value="${f.digits}"></label>`
+            : `<input class="omr-in omr-grow" data-k="idFields.${i}.options" data-list value="${esc(f.options.join(", "))}" aria-label="Options, separated by commas" placeholder="Options, separated by commas">`}
+          ${sch ? `<label class="omr-mini">Pre-filled <input class="omr-in omr-pre" data-k="idFields.${i}.prefill" value="${esc(f.prefill || "")}" placeholder="${f.kind === "digits" ? "e.g. 2703" : "option"}" title="${f.kind === "digits" ? "Leading digits printed and shaded already, e.g. the district code" : "Option shaded already, e.g. the class on this version"}"></label>` : ""}
+          ${sch && f.kind !== "digits" ? `<label class="omr-mini"><input type="checkbox" data-k="idFields.${i}.box" data-bool ${f.box ? "checked" : ""}> Write box</label>` : ""}
+        </div>
       </div>`).join("");
+    const seg = (k, cur, items) => `<div class="omr-seg omr-seg--wrap">${items.map(([v, label]) =>
+      `<button type="button" class="${String(cur) === String(v) ? "on" : ""}" data-act="set" data-k="${k}" data-v="${esc(v)}">${esc(label)}</button>`).join("")}</div>`;
+    const lay0 = layout(sp);
     const answers = fam === "fln" ? `
       <label class="omr-lbl">Student rows <input class="omr-in omr-num" type="number" data-k="answers.rows" data-num min="1" max="${LIM.flnRows[1]}" value="${sp.answers.rows}"></label>
-      <div class="omr-sub">Columns (each is one bubble set per student; options 1–9)</div>
+      <p class="omr-note">The first column is always <b>Roll No.</b> (1, 2, 3 …).</p>
+      <label class="omr-check"><input type="checkbox" data-k="answers.name" data-bool data-rerender ${sp.answers.name ? "checked" : ""}> Student name column (takes the space that is left)</label>
+      ${sp.answers.name ? `<label class="omr-lbl">Name column heading <input class="omr-in" data-k="answers.nameLabel" maxlength="${LIM.label}" value="${esc(sp.answers.nameLabel || "")}"></label>` : ""}
+      <div class="omr-sub">Bubble columns (one set per student; options 1–9)</div>
       ${sp.answers.columns.map((col, i) => `
         <div class="omr-item">
           <input class="omr-in" data-k="answers.columns.${i}.label" maxlength="${LIM.label}" value="${esc(col.label)}" aria-label="Column name">
@@ -377,14 +805,25 @@
       ${sp.answers.columns.length < LIM.flnCols ? `<button type="button" class="omr-btn" data-act="add-col">+ Add column</button>` : ""}`
       : `
       <div class="omr-grid2">
-        <label class="omr-lbl">Questions <input class="omr-in omr-num" type="number" data-k="answers.questions" data-num min="1" value="${sp.answers.questions}"></label>
-        <label class="omr-lbl">Options per question <input class="omr-in omr-num" type="number" data-k="answers.options" data-num min="${LIM.ansOpts[0]}" max="${LIM.ansOpts[1]}" value="${sp.answers.options}"></label>
+        <label class="omr-lbl">Total questions <input class="omr-in omr-num" type="number" data-k="answers.questions" data-num min="1" max="200" value="${sp.answers.questions}"></label>
+        <label class="omr-lbl">Options per question <input class="omr-in omr-num" type="number" data-k="answers.options" data-num data-rerender min="${LIM.ansOpts[0]}" max="${LIM.ansOpts[1]}" value="${sp.answers.options}"></label>
       </div>
-      <label class="omr-lbl">Option labels
-        <select class="omr-in" data-k="answers.style">
-          <option value="letters" ${sp.answers.style !== "numbers" ? "selected" : ""}>A B C D</option>
-          <option value="numbers" ${sp.answers.style === "numbers" ? "selected" : ""}>1 2 3 4</option>
-        </select></label>`;
+      <div class="omr-lbl">Answer area ${seg("answers.grid", sp.answers.grid === "table" ? "table" : "boxed", [["boxed", "Boxed columns"], ["table", "Table (Q.NO. / ANSWERS)"]])}</div>
+      <div class="omr-lbl">Columns across ${seg("answers.cols", sp.answers.cols || "auto",
+        [["auto", "Auto"]].concat(Array.from({ length: lay0.capacity.colsMax || 1 }, (_, k) => [k + 1, String(k + 1)])))}</div>
+      <p class="omr-plan" id="omrPlan"></p>
+      <div class="omr-lbl">Option labels ${seg("answers.style", sp.answers.style === "letters" ? "letters" : "numbers", [["numbers", "1 2 3 4"], ["letters", "A B C D"]])}</div>
+      <label class="omr-check"><input type="checkbox" data-k="answers.guide" data-bool data-rerender ${sp.answers.guide ? "checked" : ""}> Show the right / wrong way to fill</label>
+      ${sp.answers.guide ? `<div class="omr-grid2">
+        <label class="omr-lbl">Right way label <input class="omr-in" data-k="answers.guideRight" maxlength="40" value="${esc(sp.answers.guideRight)}"></label>
+        <label class="omr-lbl">Wrong ways label <input class="omr-in" data-k="answers.guideWrong" maxlength="40" value="${esc(sp.answers.guideWrong)}"></label>
+      </div>` : ""}
+      <label class="omr-check"><input type="checkbox" data-k="answers.presence" data-bool ${sp.answers.presence ? "checked" : ""}> Present / Absent box for the supervisor</label>`;
+
+    // field chips: tap to add; the ones already on the sheet are hidden
+    const used = new Set(sp.idFields.map((f) => f.label));
+    const chips = Object.keys(LIBRARY).filter((k) => k === "choice" || k === "number" || !used.has(LIBRARY[k].label))
+      .map((k) => `<button type="button" class="omr-chip${k === "choice" || k === "number" ? " omr-chip--custom" : ""}" data-act="add-field" data-v="${k}">+ ${esc(LIB_NAMES[k])}</button>`).join("");
 
     return `<div class="omr omr-edit">
       <div class="omr-bar">
@@ -399,33 +838,58 @@
               <label class="omr-lbl">District <input class="omr-in" data-k="$district" list="omrDistricts" value="${esc(c.district)}" placeholder="Choose or type" ${c.id ? "disabled" : ""}></label>
               <datalist id="omrDistricts">${S.districts.map((d) => `<option value="${esc(d)}">`).join("")}</datalist>
               <label class="omr-lbl">Sheet name <input class="omr-in" data-k="$sheet_name" maxlength="${LIM.text}" value="${esc(c.sheet_name)}" placeholder="e.g. FLN Baseline Class 3" ${c.id ? "disabled" : ""}></label>
-              <div class="omr-lbl">Type
-                <div class="omr-seg">
-                  <button type="button" class="${fam === "fln" ? "on" : ""}" data-act="family" data-v="fln">FLN · one class</button>
-                  <button type="button" class="${fam !== "fln" ? "on" : ""}" data-act="family" data-v="scholarship">Scholarship · one student</button>
+              <div class="omr-lbl">Type of sheet
+                <div class="omr-cards">
+                  ${card("family", "fln", fam === "fln", "FLN", "One sheet per class: a row for each student", thumb("fln"))}
+                  ${card("family", "scholarship", sch, "Scholarship", "One sheet per student: questions and answers", thumb("boxed"))}
                 </div></div>
+              ${sch ? `<div class="omr-lbl">Start from a sample layout
+                <div class="omr-cards">
+                  ${card("preset", "boxed", sp.answers.grid !== "table", "Boxed columns", "Like the Jalgaon scholarship sheet", thumb("boxed"))}
+                  ${card("preset", "table", sp.answers.grid === "table", "Table", "Like the Thane NMMS sheet", thumb("table"))}
+                </div>
+                <span class="omr-note">Picking one replaces everything except the titles.</span></div>` : ""}
             </section>
             <section class="omr-sec"><h3>Header</h3>
               <p class="omr-note" id="omrLogoNote">Logo: checking…</p>
               <label class="omr-lbl">Title line 1 <input class="omr-in" data-k="header.title1" maxlength="${LIM.text}" value="${esc(sp.header.title1)}"></label>
               <label class="omr-lbl">Title line 2 <input class="omr-in" data-k="header.title2" maxlength="${LIM.text}" value="${esc(sp.header.title2)}"></label>
-              <label class="omr-lbl">Subtitle <input class="omr-in" data-k="header.subtitle" maxlength="${LIM.text}" value="${esc(sp.header.subtitle)}"></label>
+              ${sch ? `
+              <label class="omr-lbl">Title line 3 <input class="omr-in" data-k="header.title3" maxlength="${LIM.text}" value="${esc(sp.header.title3)}"></label>
+              <div class="omr-grid2">
+                <label class="omr-lbl">Set badge (top right) <input class="omr-in" data-k="header.badge" maxlength="3" value="${esc(sp.header.badge)}" placeholder="e.g. अ"></label>
+                <label class="omr-check omr-check--low"><input type="checkbox" data-k="header.boxed" data-bool ${sp.header.boxed ? "checked" : ""}> Box around the header</label>
+              </div>
+              <label class="omr-lbl">Lines to write on, one per line (use | for two on one line)
+                <textarea class="omr-in" rows="3" data-k="lines" data-lines>${esc((sp.lines || []).join("\n"))}</textarea></label>`
+              : `<label class="omr-lbl">Subtitle <input class="omr-in" data-k="header.subtitle" maxlength="${LIM.text}" value="${esc(sp.header.subtitle)}"></label>`}
             </section>
             <section class="omr-sec"><h3>ID fields</h3>
               ${idRows || `<p class="omr-note">No ID fields.</p>`}
-              ${sp.idFields.length < LIM.idFields ? `<div class="omr-add">
-                <select class="omr-in" id="omrAddField">${Object.keys(LIBRARY).map((k) => `<option value="${k}">${esc(LIB_NAMES[k])}</option>`).join("")}</select>
-                <button type="button" class="omr-btn" data-act="add-field">+ Add</button></div>` : ""}
+              ${sp.idFields.length < LIM.idFields ? `<div class="omr-sub">Add a field</div><div class="omr-chips">${chips}</div>` : ""}
             </section>
             <section class="omr-sec"><h3>Answers</h3>${answers}<p class="omr-note" id="omrCap"></p></section>
+            ${sch ? `
+            <section class="omr-sec"><h3>Instructions box</h3>
+              <label class="omr-lbl">Heading <input class="omr-in" data-k="instructions.title" maxlength="40" value="${esc(sp.instructions.title)}"></label>
+              <label class="omr-lbl">Points, one per line (leave empty for no box)
+                <textarea class="omr-in" rows="5" data-k="instructions.text">${esc(sp.instructions.text)}</textarea></label>
+            </section>
+            <section class="omr-sec"><h3>Bottom of the sheet</h3>
+              <label class="omr-lbl">Signature boxes, one per line (up to 3)
+                <textarea class="omr-in" rows="2" data-k="signatures" data-lines>${esc((sp.signatures || []).join("\n"))}</textarea></label>
+              <label class="omr-check"><input type="checkbox" data-k="counts" data-bool ${sp.counts ? "checked" : ""}> Solved / unsolved / total questions row</label>
+            </section>`
+            : `
             <section class="omr-sec"><h3>Footer</h3>
               <label class="omr-lbl">One line at the bottom (instructions, signature…) <input class="omr-in" data-k="footer" maxlength="120" value="${esc(sp.footer)}"></label>
-            </section>
+            </section>`}
           </fieldset>
           <div class="omr-problems" id="omrProblems" role="status"></div>
           <div class="omr-actions">
             ${locked
-              ? `<button type="button" class="omr-btn omr-btn--primary" data-act="revise">Make changes (new version)</button>`
+              ? `<button type="button" class="omr-btn omr-btn--primary" data-act="revise">Make changes (new version)</button>
+                 ${isAdmin() ? `<button type="button" class="omr-btn" data-act="download" title="For the OMR creator: opens in CorelDraw via File > Import">Download SVG for CorelDraw</button>` : ""}`
               : `<button type="button" class="omr-btn" data-act="save">Save draft</button>
                  <button type="button" class="omr-btn omr-btn--ok" data-act="approve" id="omrApprove">Client approved…</button>`}
           </div>
@@ -448,7 +912,9 @@
     const pEl = S.host.querySelector("#omrProblems");
     if (pEl) pEl.innerHTML = c.status === "approved" || !probs.length ? "" : `<ul>${probs.map((p) => `<li>${esc(p)}</li>`).join("")}</ul>`;
     const cap = S.host.querySelector("#omrCap");
-    if (cap) cap.textContent = c.spec.family === "fln" ? `Up to ${lay.capacity.rows} student rows fit.` : `Up to ${lay.capacity.questions} questions fit.`;
+    if (cap) cap.textContent = c.spec.family === "fln" ? `Up to ${lay.capacity.rows} student rows fit.` : `Up to ${lay.capacity.questions} questions fit with ${c.spec.answers.options} options.`;
+    const plan = S.host.querySelector("#omrPlan"), k = lay.capacity;
+    if (plan && k.cols) plan.innerHTML = `${c.spec.answers.questions} questions → <b>${k.cols} column${k.cols > 1 ? "s" : ""} of ${k.rows}</b>${k.last > 0 && k.last !== k.rows && k.cols > 1 ? ` (last column ${k.last})` : ""}${k.auto ? " · chosen automatically" : ""}`;
     const ap = S.host.querySelector("#omrApprove");
     if (ap) ap.disabled = probs.length > 0;
     return { lay, probs };
@@ -474,7 +940,9 @@
     const parts = k.split("."), last = parts.pop();
     let o = S.cur.spec;
     parts.forEach((p) => { o = o[p]; });
-    if (el.hasAttribute("data-list")) o[last] = raw.split(",").map((s) => s.trim()).filter(Boolean).slice(0, LIM.choiceOpts[1]);
+    if (el.hasAttribute("data-bool")) o[last] = !!el.checked;
+    else if (el.hasAttribute("data-lines")) o[last] = raw.split("\n").map((s) => s.trim()).filter(Boolean);
+    else if (el.hasAttribute("data-list")) o[last] = raw.split(",").map((s) => s.trim()).filter(Boolean).slice(0, LIM.choiceOpts[1]);
     else if (el.hasAttribute("data-num")) o[last] = raw === "" ? o[last] : Number(raw);
     else o[last] = raw;
   }
@@ -483,6 +951,7 @@
     const el = e.target.closest("[data-k]");
     if (!el || S.view !== "edit") return;
     setPath(el.dataset.k, el.value, el);
+    if (el.hasAttribute("data-rerender") && el.type === "checkbox") return render();
     if (el.dataset.k === "$district") checkLogo();
     drawPreview();
   }
@@ -493,6 +962,7 @@
     const min = Number(el.min || 1), max = el.max ? Number(el.max) : 999;
     el.value = clamp(el.value, min, max);
     setPath(el.dataset.k, el.value, el);
+    if (el.hasAttribute("data-rerender")) return render();
     drawPreview();
   }
 
@@ -504,13 +974,27 @@
     if (act === "new") return newRequest();
     if (act === "back") return showList();
     if (act === "family") {
-      if (sp.family === b.dataset.v) return;
+      if (sp.family === b.dataset.v || S.cur.status === "approved") return;
       if (!confirm("Switch type? The ID fields and answers go back to that type's defaults.")) return;
-      const keep = sp.header, foot = sp.footer;
-      S.cur.spec = defaultSpec(b.dataset.v); S.cur.spec.header = keep; S.cur.spec.footer = foot; S.cur.family = b.dataset.v;
+      const t1 = sp.header.title1, t2 = sp.header.title2;
+      S.cur.spec = defaultSpec(b.dataset.v); S.cur.spec.header.title1 = t1; S.cur.spec.header.title2 = t2; S.cur.family = b.dataset.v;
       return render();
     }
-    if (act === "add-field") { sp.idFields.push(lib(S.host.querySelector("#omrAddField").value)); return render(); }
+    if (act === "preset") {
+      if (S.cur.status === "approved") return;
+      if (!confirm("Use this sample layout? Everything except the titles is replaced.")) return;
+      const keep = { title1: sp.header.title1, title2: sp.header.title2 };
+      S.cur.spec = defaultSpec("scholarship", b.dataset.v); Object.assign(S.cur.spec.header, keep);
+      return render();
+    }
+    if (act === "add-field") { sp.idFields.push(lib(b.dataset.v)); return render(); }
+    if (act === "set") {
+      const parts = b.dataset.k.split("."), last = parts.pop();
+      let o = sp; parts.forEach((q) => { o = o[q]; });
+      o[last] = /^\d+$/.test(b.dataset.v) ? Number(b.dataset.v) : b.dataset.v;
+      return render();
+    }
+    if (act === "download") return download();
     if (act === "del-field") { sp.idFields.splice(i, 1); return render(); }
     if (act === "up" && i > 0) { const f = sp.idFields.splice(i, 1)[0]; sp.idFields.splice(i - 1, 0, f); return render(); }
     if (act === "add-col") { sp.answers.columns.push({ label: "New column", options: 4 }); return render(); }
@@ -537,7 +1021,7 @@
         body.approved_by = me();
         body.layout = lay.geo;
         body.logo_file = S.logoUrl ? logoPath(c.district) : null;
-        body.svg = toSvg(lay, { logo });                      // clean, for CorelDraw
+        body.svg = toSvg(lay, { logo, corel: true });         // clean, for CorelDraw
         body.png = await toPng(toSvg(lay, { logo, px: 6, watermark: true }));
       }
       if (!c.id) {
@@ -555,6 +1039,22 @@
       busy.forEach((x) => { x.disabled = false; });
       drawPreview();
     }
+  }
+
+  // For the OMR creator (Admins): the approved CorelDraw SVG as a file. Field staff never see this.
+  async function download() {
+    if (!isAdmin() || S.cur.status !== "approved") return;
+    try {
+      const rows = await sb("omr_requests?id=eq." + encodeURIComponent(S.cur.id) + "&select=svg");
+      const svg = rows[0] && rows[0].svg;
+      if (!svg) return say("This version has no SVG saved.", "error");
+      const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${S.cur.district} - ${S.cur.sheet_name} v${S.cur.version}.svg`.replace(/[\\/:*?"<>|]+/g, "-");
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+    } catch (e) { say("Could not download: " + e.message, "error"); }
   }
 
   async function revise() {

@@ -58,8 +58,6 @@
 .omr-item > .omr-in { flex: 1 1 120px; }
 .omr-item-btns { display: flex; gap: 4px; margin-left: auto; }
 .omr-mini { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-soft, #5b6779); }
-.omr-add { display: flex; gap: 6px; margin-top: 6px; }
-.omr-add select { flex: 1; }
 .omr-seg { display: flex; gap: 4px; margin-top: 4px; padding: 4px; border-radius: 12px; border: 1px solid var(--hairline, #e3e8f0); }
 .omr-seg button { flex: 1; font: inherit; font-size: 12.5px; font-weight: 700; padding: 7px 8px; border: 0; border-radius: 9px; background: transparent; color: var(--text-soft, #5b6779); cursor: pointer; }
 .omr-seg button.on { color: #fff; background: linear-gradient(135deg, #4F8EF7, #10B197); }
@@ -80,3 +78,51 @@
     .omr-preview-wrap { position: static; order: -1; }
     .omr-paper { width: 100%; }
 }
+
+/* scholarship options */
+.omr-check { display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 600; color: var(--text-soft, #5b6779); margin-bottom: 10px; cursor: pointer; }
+.omr-check--low { align-self: end; margin-bottom: 18px; }
+.omr-pre { width: 84px !important; flex: 0 0 auto !important; }
+textarea.omr-in { display: block; width: 100%; margin-top: 4px; resize: vertical; line-height: 1.45; font-family: inherit; }
+
+/* selectors: picture cards, tap-to-add chips, toggle rows */
+.omr-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px; }
+.omr-card {
+    display: flex; gap: 10px; align-items: center; text-align: left; padding: 8px; cursor: pointer; font: inherit; color: inherit;
+    border: 1.5px solid var(--hairline, #e3e8f0); border-radius: 14px; background: var(--bg, #fff);
+    transition: border-color .15s ease, box-shadow .15s ease, transform .15s ease;
+}
+.omr-card:hover:not(:disabled) { border-color: #93b4f5; transform: translateY(-1px); }
+.omr-card.on { border-color: #4f8ef7; box-shadow: 0 0 0 3px rgba(79,142,247,.18); }
+.omr-card:disabled { cursor: default; opacity: .75; }
+.omr-card-pic { flex: 0 0 46px; height: 65px; border-radius: 4px; overflow: hidden; background: #fff; box-shadow: 0 1px 4px rgba(15,23,42,.18); }
+.omr-thumb { display: block; width: 100% !important; height: 100% !important; pointer-events: none; }
+.omr-card-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.omr-card-text b { font-size: 13.5px; color: var(--text, #0f172a); }
+.omr-card-text small { font-size: 11.5px; line-height: 1.35; color: var(--text-soft, #5b6779); font-weight: 500; }
+.omr-card.on .omr-card-text b { color: #2457c5; }
+
+.omr-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.omr-chip {
+    font: inherit; font-size: 12px; font-weight: 600; padding: 6px 11px; border-radius: 999px; cursor: pointer;
+    border: 1px solid var(--hairline, #d8dee8); background: var(--bg, #fff); color: var(--text, #0f172a);
+}
+.omr-chip:hover:not(:disabled) { border-color: #4f8ef7; color: #2457c5; background: rgba(79,142,247,.07); }
+.omr-chip--custom { border-style: dashed; }
+
+.omr-seg--wrap { flex-wrap: wrap; }
+.omr-seg--wrap button { flex: 1 0 auto; min-width: 40px; }
+.omr-plan { margin: -2px 0 12px !important; padding: 8px 12px; border-radius: 10px; font-size: 12.5px; color: var(--text, #0f172a); background: rgba(16,177,151,.09); }
+.omr-plan:empty { display: none; }
+
+@media (max-width: 420px) { .omr-cards { grid-template-columns: 1fr; } }
+
+/* ID field cards: name and buttons on top, settings below */
+.omr-field { padding: 8px; margin-bottom: 8px; border: 1px solid var(--hairline, #e3e8f0); border-radius: 12px; background: var(--bg, #fff); }
+.omr-field-top { display: flex; gap: 6px; align-items: center; }
+.omr-field-top > .omr-in { flex: 1; min-width: 0; font-weight: 600; }
+.omr-field-sub { display: flex; gap: 8px 12px; align-items: center; flex-wrap: wrap; margin-top: 6px; padding-left: 34px; }
+.omr-grow { flex: 1 1 140px; }
+.omr-tag { flex: 0 0 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; font-size: 10.5px; font-weight: 800; }
+.omr-tag--digits { background: rgba(79,142,247,.12); color: #2457c5; }
+.omr-tag--choice { background: rgba(16,177,151,.13); color: #0b7d6b; font-size: 14px; }
