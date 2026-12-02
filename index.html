@@ -291,8 +291,8 @@
         }
 
         /* ── Modal Background Scroll Lock for OLF Insight ── */
-        body.tp-modal-open,
-        body.tp-modal-open .content-area {
+        body.tp-modal-open:has(.tp-modal-overlay.open),
+        body.tp-modal-open:has(.tp-modal-overlay.open) .content-area {
             overflow: hidden !important;
         }
 
@@ -3739,6 +3739,7 @@
 <link rel="stylesheet" href="award.css?v=2026-11-24i">
 <link rel="stylesheet" href="award-manage.css?v=2026-11-16c">
 <link rel="stylesheet" href="award-dash.css?v=2026-11-17b">
+<link rel="stylesheet" href="omr-builder.css?v=2026-12-01a">
 <link rel="stylesheet" href="award-event.css?v=2026-11-17a">
 <link rel="stylesheet" href="award-append.css?v=2026-10-26f">
 <link rel="stylesheet" href="mobile.css?v=2026-12-02a">
@@ -4267,8 +4268,8 @@
                 <span class="icon"><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="21.5" cy="10.5" r="4.3" fill="#FCD9A8"/><path d="M13.5 27c0-5.2 3.4-8.5 8-8.5s8 3.3 8 8.5z" fill="#3B82F6"/><circle cx="11" cy="12" r="4.8" fill="#FFD3A1"/><path d="M2.5 28.5c0-5.8 3.7-9.5 8.5-9.5s8.5 3.7 8.5 9.5z" fill="#8B5CF6"/></svg></span><span class="label">Employees</span>
             </button>
             <!-- Expense Report + Data Dashboards merged into one links page (2026-10-28) -->
-            <button class="nav-item" data-page="er-dashboards" onclick="navigate('er-dashboards')" title="ER & Dashboards">
-                <span class="icon"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="4.5" width="26" height="23" rx="3.5" fill="#fff" stroke="#0EA5A4" stroke-width="2"/><path d="M3 8a3.5 3.5 0 0 1 3.5-3.5h19A3.5 3.5 0 0 1 29 8v3H3z" fill="#0EA5A4"/><rect x="7.5" y="17" width="4" height="7" rx="1" fill="#F59E0B"/><rect x="14" y="13.5" width="4" height="10.5" rx="1" fill="#0EA5A4"/><rect x="20.5" y="15.5" width="4" height="8.5" rx="1" fill="#8B5CF6"/></svg></span><span class="label">ER &amp; Dashboards</span>
+            <button class="nav-item" data-page="er-dashboards" onclick="navigate('er-dashboards')" title="ER & Tools">
+                <span class="icon"><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="4.5" width="26" height="23" rx="3.5" fill="#fff" stroke="#0EA5A4" stroke-width="2"/><path d="M3 8a3.5 3.5 0 0 1 3.5-3.5h19A3.5 3.5 0 0 1 29 8v3H3z" fill="#0EA5A4"/><rect x="7.5" y="17" width="4" height="7" rx="1" fill="#F59E0B"/><rect x="14" y="13.5" width="4" height="10.5" rx="1" fill="#0EA5A4"/><rect x="20.5" y="15.5" width="4" height="8.5" rx="1" fill="#8B5CF6"/></svg></span><span class="label">ER &amp; Tools</span>
             </button>
             <!-- Award Management took the old POM page's place in the menu (2026-10-30). -->
             <button class="nav-item" data-page="award-management" onclick="navigate('award-management')" title="Awards &amp; Gifts">
@@ -4435,16 +4436,17 @@
 <script src="forms-mobile.js?v=2026-11-19a"></script>
 <script src="insight-mobile.js?v=2026-11-19a"></script>
 <script src="award-admin.js?v=2026-11-23a"></script>
+<script src="omr-builder.js?v=2026-12-01a"></script>
 <script src="historical-data.js?v=20261106a"></script>
   <script src="historical-internal-data.js?v=20261106a"></script>
 <script src="historical-module.js?v=20261119T"></script>
 <script src="weekly-ops-data.js?v=20261106f"></script>
 <script src="weekly-ops-module.js?v=20261117j"></script>
 <script src="progress-data.js?v=20261116a"></script>
-<script src="progress-module.js?v=20261119T"></script>
+<script src="progress-module.js?v=20261201C"></script>
 <script src="orgchart-data.js?v=20261118U"></script>
 <script src="team-performance-data.js?v=20261106a"></script>
-<script src="team-performance.js?v=20261119T"></script>
+<script src="team-performance.js?v=20261120C"></script>
 <script src="insight-icons.js?v=20261106a"></script>
 <script src="pwa.js?v=2026-11-19g"></script>
 <script src="mobile-promo.js?v=2026-11-19k"></script>
