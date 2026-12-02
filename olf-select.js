@@ -13,7 +13,8 @@
 
    Left native on purpose: phones and tablets (their own picker is better
    there), <select multiple>, list boxes (size > 1), disabled selects, and
-   any select marked data-native.
+   any select marked data-native, and the Train Report page (.trd), whose
+   design keeps the browser's own dropdowns.
    ===================================================================== */
 (function () {
     "use strict";
@@ -108,7 +109,7 @@
     }
     function eligible(s) {
         return !!s && s.tagName === "SELECT" && !s.multiple && !(s.size > 1) && !s.disabled &&
-               !s.hasAttribute("data-native") && !(s.closest && s.closest("[data-native-selects]"));
+               !s.hasAttribute("data-native") && !(s.closest && s.closest("[data-native-selects], .trd"));   // Train Report keeps the browser's own list
     }
     // CSS zoom on <html> (the app scales the whole UI): rects are in screen px,
     // fixed positions are in CSS px.

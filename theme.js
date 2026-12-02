@@ -238,7 +238,9 @@
     ------------------------------------------------------------- */
     var DARK = 'html[data-theme="dark"]';
     // Hand-designed chrome is skipped: it themes itself with tokens.
-    var SKIP_SEL = /(^|[\s,>+~(])(:root|html|body)(?=$|[\s,.:#[>+~)])|\.topbar|\.tp-(avatar|name|dept|caret|text|group)\b|topbar|\.sidebar|#appSidebar|\.nav-item|\.nav-lock|\.app-body|\.content-area|\.theme-|#olfTheme|\.page-access/;
+    // The Train Report's own rules (.trd... / #trd-...) are skipped too: it keeps its own light colours
+    // in every theme. (Only rules that target it; the shell's :not(.trd *) exclusions are still adapted.)
+    var SKIP_SEL = /(^|[\s,>+~(])(:root|html|body)(?=$|[\s,.:#[>+~)])|\.topbar|\.tp-(avatar|name|dept|caret|text|group)\b|topbar|\.sidebar|#appSidebar|\.nav-item|\.nav-lock|\.app-body|\.content-area|\.theme-|#olfTheme|\.page-access|(^|[\s,>+~])[\w-]*(\.trd|#trd)\b/;
     var generated = new Map();   // source node -> generated <style>
     var pending = false;
 
@@ -445,7 +447,7 @@
     function adaptInline(el) {
         var st = el.style;
         if (!st || !st.length) return;
-        if (el.closest && el.closest("#appSidebar, .topbar")) return;
+        if (el.closest && el.closest("#appSidebar, .topbar, .trd")) return;
         var rec = inlineState.get(el) || {};
         var any = false;
         for (var i = 0; i < INLINE_PROPS.length; i++) {

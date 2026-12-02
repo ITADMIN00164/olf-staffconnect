@@ -26,6 +26,7 @@
     if (!area) return;
     Array.prototype.forEach.call(area.querySelectorAll("table"), function (t) {
       if (t.closest(".m-scroll") || !t.parentElement) return;
+      if (t.closest(".trd")) return;                              // Train Report keeps its own layout
       if (t.offsetParent === null) return;                       // not showing
       if (t.closest(".m-list")) return;                          // shown as a list instead
       var parent = t.parentElement;

@@ -1952,6 +1952,15 @@ function isItAdmin() {
     return String(auth.currentUser?.email || "").toLowerCase() === ORG_ADMIN_EMAIL;
 }
 
+// For page scripts that call an Apps Script backend (Train Report):
+//   olfIsItAdmin() - the same IT Admin check as above (shows/hides admin controls only)
+//   olfIdToken()   - the signed-in person's Firebase ID token. The backend checks it with
+//                    Google, so it - not the browser - decides who is uploading.
+window.olfIsItAdmin = isItAdmin;
+window.olfIdToken = async function () {
+    return auth.currentUser ? auth.currentUser.getIdToken() : "";
+};
+
 // Is this page open to ordinary users?
 function isPageEnabled(page) {
     if (!page || ALWAYS_OPEN.has(page)) return true;
@@ -2448,6 +2457,47 @@ function playPageEnter() {
     pageEnterTimer = setTimeout(() => pageContent.classList.remove("pc-enter"), 1100);
 }
 
+/* ====================================
+   TRAIN REPORT PAGE
+   Program Train Report dashboard (pages/train-report.html). Its scripts are
+   loaded on the first visit, once each, in this order: runtime, build, app,
+   admin, backend. TrainReportPage.mount() runs on every visit and
+   unmount() when the person leaves. Same steps as tools/train-report/local-preview.html.
+==================================== */
+const TRAIN_REPORT_SCRIPTS = ["train-report-runtime.js", "train-report-build.js", "train-report-app.js",
+    "train-report-admin.js", "train-report-backend.js"];
+const TRAIN_REPORT_VERSION = "2026-12-02a";
+const trainReportLoaded = new Set();
+let trainReportScripts = null;
+function loadTrainReportScripts() {
+    if (!trainReportScripts) {
+        trainReportScripts = (async () => {
+            for (const src of TRAIN_REPORT_SCRIPTS) {
+                if (trainReportLoaded.has(src)) continue;
+                await new Promise((resolve, reject) => {
+                    const s = document.createElement("script");
+                    s.src = `${src}?v=${TRAIN_REPORT_VERSION}`;
+                    s.onload = resolve;
+                    s.onerror = () => { s.remove(); reject(new Error("Could not load " + src)); };
+                    document.head.appendChild(s);
+                });
+                trainReportLoaded.add(src);
+            }
+        })();
+        // After a failed load (e.g. a dropped connection) the next visit tries again,
+        // skipping the scripts that did load, so none runs twice.
+        trainReportScripts.catch(() => { trainReportScripts = null; });
+    }
+    return trainReportScripts;
+}
+function unmountTrainReport() {
+    try {
+        if (window.TrainReportPage) window.TrainReportPage.unmount();
+    } catch (err) {
+        console.error("Train Report unmount failed:", err);
+    }
+}
+
 window.navigate = async function (page) {
     page = PAGE_ALIASES[page] || page;
     // Any page except Home can be switched off for everyone but IT Admin
@@ -2459,6 +2509,8 @@ window.navigate = async function (page) {
             return;
         }
     }
+    // Train Report: let go of the old page (observer, key listener) before its markup is replaced.
+    if (currentPage === "train-report") unmountTrainReport();
     currentPage = page;
     rememberPage(page);
     if (window.olfTopbarShow) window.olfTopbarShow();
@@ -2611,6 +2663,18 @@ window.navigate = async function (page) {
         if (window.POSAdmin && typeof window.POSAdmin.mount === "function") {
             window.POSAdmin.mount();
         }
+    }
+
+    else if (page === "train-report") {
+        // Scripts are loaded on the first visit only; mount() runs on every visit.
+        loadTrainReportScripts().then(() => {
+            // the person may have moved on while the scripts were loading
+            if (currentPage !== "train-report" || !document.getElementById("trd")) return;
+            window.TrainReportPage.mount();
+        }).catch(err => {
+            console.error("Train Report could not start:", err);
+            notify("Train Report could not load. Please reload the page.", "error");
+        });
     }
 
     else if (page === "er-dashboards") {

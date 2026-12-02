@@ -1,0 +1,416 @@
+<!-- Train Report page for Staff Connect. Markup and CSS are the same as the Claude dashboard; do not restyle. -->
+<style>
+/* ---- Staff Connect: design tokens and controls that Claude's dashboard runtime used to supply ---- */
+.trd{--cds-font-size-caption:12px;--cds-font-size-body:14px;--cds-font-size-heading:16px;--cds-font-size-title:26px;
+  --cds-gap-xs:4px;--cds-gap-sm:8px;--cds-gap-md:12px;--cds-gap-lg:16px;--cds-pad-xs:4px;--cds-pad-sm:8px;--cds-pad-md:12px;--cds-pad-lg:16px;
+  --cds-radius:8px;--font-anthropic-sans:system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif;
+  font-size:14px;line-height:1.4;text-align:left}
+.trd .dash-select{appearance:none;-webkit-appearance:none;font:inherit;font-size:14px;font-weight:500;height:38px;padding:0 34px 0 12px;
+  border:1px solid var(--color-border-line);border-radius:var(--cds-radius);cursor:pointer;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%235a6d80' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 12px center}
+.trd .dash-select:focus-visible{outline:2px solid var(--trd-accent);outline-offset:1px}
+.trd .dash-skeleton:empty{display:inline-block;min-width:3ch;min-height:1em;border-radius:4px;background:linear-gradient(90deg,#e6edf4,#f3f7fa,#e6edf4);background-size:200% 100%;animation:trd-shimmer 1.2s linear infinite}
+.trd tbody.dash-skeleton:empty{display:table-row-group}
+.trd .trd-board.dash-skeleton:empty{display:grid;min-height:160px}
+@keyframes trd-shimmer{to{background-position:-200% 0}}
+.trd{
+  --color-bg:#f0f5fa;--color-fg:#0f2233;--color-fg-muted:#5a6d80;--color-panel:#ffffff;--color-border-line:#d8e2ec;
+  --color-ok:#2e7d4f;--color-warn:#d08a00;--color-bad:#b83227;--cds-chart-muted:#b9c5d1;
+  --cds-surface-popover:#ffffff;--cds-border:#d8e2ec;--cds-shadow-popover:0 12px 32px rgba(15,34,51,.18);--cds-text-secondary:#5a6d80;
+  --trd-ontrack:#2a78d6;--trd-accent:#1d4e89;--trd-soft:#f6f9fc;--trd-shadow:0 1px 2px rgba(15,34,51,.06),0 2px 6px rgba(15,34,51,.04);
+  color-scheme:light;position:relative;box-sizing:border-box;min-height:100vh;padding:var(--cds-pad-lg);
+  background:var(--color-bg);color:var(--color-fg);font-family:var(--font-anthropic-sans);
+  display:flex;flex-direction:column;gap:var(--cds-gap-lg)}
+.trd *{box-sizing:border-box}
+.trd h1,.trd h2,.trd h3,.trd p{margin:0}
+/* top band */
+.trd-top{background:var(--color-panel);border:1px solid var(--color-border-line);border-top:4px solid var(--trd-accent);border-radius:var(--cds-radius);box-shadow:var(--trd-shadow);padding:var(--cds-pad-lg);display:flex;flex-direction:column;gap:var(--cds-gap-lg)}
+.trd-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--cds-gap-xs) var(--cds-gap-md)}
+.trd-eyebrow{font-size:var(--cds-font-size-caption);font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--trd-accent)}
+.trd-title{font-family:var(--font-anthropic-sans);font-weight:600;font-size:var(--cds-font-size-title);letter-spacing:-.01em;line-height:1.2}
+.trd-sub{color:var(--color-fg-muted);font-size:var(--cds-font-size-caption)}
+.trd-lede{font-size:var(--cds-font-size-body);max-width:80ch;line-height:1.55;margin-top:var(--cds-gap-sm)!important}
+.trd-lede b{font-weight:600}
+.trd-filters{display:flex;flex-wrap:wrap;align-items:flex-end;gap:var(--cds-gap-md);padding-top:var(--cds-pad-md);border-top:1px solid var(--color-border-line)}
+.trd-filters label{display:flex;flex-direction:column;gap:var(--cds-gap-xs);font-size:var(--cds-font-size-caption);font-weight:600;color:var(--color-fg-muted);min-width:160px;flex:1 1 200px;max-width:280px}
+.trd .dash-select{width:100%;background-color:#ffffff;color:var(--color-fg);border-color:var(--color-border-line)}
+.trd-reset{font:inherit;font-size:var(--cds-font-size-caption);font-weight:600;background-color:#ffffff;border:1px solid var(--color-border-line);border-radius:var(--cds-radius);padding:var(--cds-pad-xs) var(--cds-pad-md);color:var(--trd-accent);cursor:pointer;height:32px}
+.trd-reset:hover{background-color:var(--trd-soft)}
+.trd-filters[hidden]{display:none}
+/* tabs */
+.trd-tabs{display:flex;flex-wrap:wrap;gap:var(--cds-gap-xs);border-bottom:1px solid var(--color-border-line)}
+.trd-tab{font:inherit;font-size:var(--cds-font-size-body);font-weight:600;color:var(--color-fg-muted);background:none;border:0;border-bottom:3px solid transparent;margin-bottom:-1px;padding:var(--cds-pad-sm) var(--cds-pad-md);cursor:pointer}
+.trd-tab:hover{color:var(--trd-accent)}
+.trd-tab.is-on{color:var(--trd-accent);border-bottom-color:var(--trd-accent)}
+.trd-tab:focus-visible{outline:2px solid var(--trd-accent);outline-offset:2px}
+.trd-tabpanel{display:flex;flex-direction:column;gap:var(--cds-gap-lg)}
+.trd-tabpanel[hidden]{display:none}
+/* admin */
+.trd-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:var(--cds-gap-md);margin:0}
+.trd-facts div{background:var(--trd-soft);border:1px solid var(--color-border-line);border-radius:var(--cds-radius);padding:var(--cds-pad-sm) var(--cds-pad-md)}
+.trd-facts dt{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted);font-weight:600}
+.trd-facts dd{margin:2px 0 0;font-size:var(--cds-font-size-heading);font-weight:600;color:var(--color-fg);overflow-wrap:anywhere}
+.trd-upload{display:flex;flex-wrap:wrap;align-items:center;gap:var(--cds-gap-md)}
+.trd-filebox{display:flex;align-items:center;gap:var(--cds-gap-sm);padding:var(--cds-pad-md);border:1px dashed #9db4cf;border-radius:var(--cds-radius);background:var(--trd-soft);font-size:var(--cds-font-size-body);font-weight:600;color:var(--color-fg)}
+.trd-filebox input{font:inherit;font-size:var(--cds-font-size-caption);font-weight:400;color:var(--color-fg)}
+.trd-upmsg{font-size:var(--cds-font-size-body);color:var(--color-fg)}
+.trd-uperr{color:var(--color-bad)}
+.trd-upok{color:var(--color-ok);font-weight:600}
+.trd-uptable td{font-size:var(--cds-font-size-heading);font-weight:600}
+.trd-rules{font-size:var(--cds-font-size-body);color:var(--color-fg);line-height:1.6;margin:0;padding-left:1.2em}
+/* sections */
+.trd-section{background:var(--color-panel);border:1px solid var(--color-border-line);border-radius:var(--cds-radius);box-shadow:var(--trd-shadow);padding:var(--cds-pad-lg);display:flex;flex-direction:column;gap:var(--cds-gap-md)}
+.trd-h2{font-size:var(--cds-font-size-heading);font-weight:600;color:var(--color-fg)}
+.trd-note{color:var(--color-fg-muted);font-size:var(--cds-font-size-caption);max-width:80ch}
+/* KPI */
+#trd-status-summary{background:none;border:0;box-shadow:none;padding:0}
+.trd-kpis{display:flex;flex-wrap:wrap;gap:var(--cds-gap-lg)}
+.trd-group{display:flex;flex-direction:column;gap:var(--cds-gap-md);min-width:0;padding:var(--cds-pad-md) var(--cds-pad-lg) var(--cds-pad-lg);background:var(--color-panel);border:1px solid var(--color-border-line);border-radius:var(--cds-radius);box-shadow:var(--trd-shadow)}
+#trd-kpi-total{flex:1 1 170px}
+#trd-kpi-started{flex:3 1 420px}
+#trd-kpi-notstarted{flex:2 1 300px}
+.trd-ghead{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--cds-gap-xs) var(--cds-gap-sm);font-size:var(--cds-font-size-caption);font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--color-fg-muted);padding-bottom:var(--cds-pad-sm);border-bottom:1px solid var(--color-border-line)}
+.trd-gnum{font-size:var(--cds-font-size-heading);font-weight:600;letter-spacing:0;color:var(--color-fg);font-variant-numeric:tabular-nums}
+.trd-gnote{font-weight:400;letter-spacing:0;text-transform:none;font-size:var(--cds-font-size-caption);color:var(--color-fg-muted);margin-left:auto}
+.trd-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:var(--cds-gap-sm)}
+.trd-card{background:var(--trd-soft);border:1px solid var(--color-border-line);border-top-width:3px;border-radius:var(--cds-radius);padding:var(--cds-pad-md);display:flex;flex-direction:column;gap:var(--cds-gap-xs);min-width:0}
+.trd-card .trd-label{font-size:var(--cds-font-size-caption);font-weight:600;color:var(--color-fg)}
+.trd-card .trd-big{font-family:var(--font-anthropic-sans);font-weight:600;font-size:var(--cds-font-size-title);line-height:1.15;color:var(--color-fg)}
+.trd-card .trd-foot{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted)}
+/* whole cards are buttons */
+.trd-cardbtn{font:inherit;color:inherit;text-align:left;cursor:pointer;width:100%;margin:0;transition:box-shadow .12s,background-color .12s}
+.trd-card.trd-cardbtn:hover:not(:disabled){background:#ffffff;box-shadow:0 0 0 2px rgba(29,78,137,.22),0 4px 12px rgba(15,34,51,.10)}
+.trd-card.trd-cardbtn:hover:not(:disabled) .trd-label{color:var(--trd-accent)}
+.trd-ghead.trd-cardbtn{font-size:var(--cds-font-size-caption);font-weight:600;letter-spacing:.05em;color:var(--color-fg-muted);background:none;border:0;border-bottom:1px solid var(--color-border-line);border-radius:0;padding:0 0 var(--cds-pad-sm)}
+.trd-ghead.trd-cardbtn:hover:not(:disabled),.trd-ghead.trd-cardbtn:hover:not(:disabled) .trd-gnum{color:var(--trd-accent)}
+.trd-cardbtn:focus-visible{outline:2px solid var(--trd-accent);outline-offset:2px}
+.trd-cardbtn:disabled{cursor:default;opacity:.6}
+.trd-c-total{border-top-color:var(--trd-accent)}
+.trd-c-completed{border-top-color:var(--color-ok)}
+.trd-c-on_time{border-top-color:var(--trd-ontrack)}
+.trd-c-stuck{border-top-color:var(--color-bad)}
+.trd-c-late_start{border-top-color:var(--color-warn)}
+.trd-c-not_due{border-top-color:var(--cds-chart-muted)}
+/* clickable numbers */
+.trd-num{font:inherit;color:var(--trd-accent);background:none;border:0;padding:0;margin:0;cursor:pointer;text-align:inherit;font-variant-numeric:tabular-nums;border-radius:2px}
+.trd-num:hover:not(:disabled){text-decoration:underline;text-underline-offset:3px}
+.trd-num:focus-visible{outline:2px solid var(--trd-accent);outline-offset:2px}
+.trd-num:disabled{cursor:default;color:#9aa8b6}
+/* legend + bars */
+.trd-legend{display:flex;flex-wrap:wrap;gap:var(--cds-gap-md);font-size:var(--cds-font-size-caption);color:var(--color-fg-muted)}
+.trd-legend span{display:inline-flex;align-items:center;gap:6px}
+.trd-dot{display:inline-block;width:9px;height:9px;border-radius:2px;flex:none}
+.trd-s-completed{background:var(--color-ok)}
+.trd-s-on_time{background:var(--trd-ontrack)}
+.trd-s-stuck{background:var(--color-bad)}
+.trd-s-late_start{background:var(--color-warn)}
+.trd-s-not_due{background:var(--cds-chart-muted)}
+.trd-barcell{position:relative;min-width:150px;width:26%}
+.trd-bar{display:flex;height:12px;border-radius:3px;overflow:hidden;background:#e9eef4;gap:1px}
+.trd-seg{flex-basis:0;min-width:3px}
+.trd-tip{position:absolute;bottom:calc(100% - 4px);z-index:5;background:var(--cds-surface-popover);color:var(--color-fg);border:1px solid var(--cds-border);box-shadow:var(--cds-shadow-popover);border-radius:var(--cds-radius);padding:var(--cds-pad-xs) var(--cds-pad-sm);font-size:var(--cds-font-size-caption);white-space:nowrap;pointer-events:none;transform:translateX(-50%)}
+/* tables */
+.trd-scroll{overflow-x:auto;border:1px solid var(--color-border-line);border-radius:var(--cds-radius);background:var(--color-panel)}
+.trd-scroll.trd-tall{max-height:560px;overflow-y:auto}
+.trd-table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:var(--cds-font-size-body);color:var(--color-fg)}
+.trd-table th{text-align:left;font-weight:600;font-size:var(--cds-font-size-caption);color:var(--color-fg-muted);padding:var(--cds-pad-sm) var(--cds-pad-md);border-bottom:1px solid var(--color-border-line);white-space:nowrap;background:var(--trd-soft);position:sticky;top:0;z-index:1;vertical-align:bottom}
+.trd-table td{padding:var(--cds-pad-sm) var(--cds-pad-md);border-bottom:1px solid #e8eef4;vertical-align:middle}
+.trd-table tbody tr:last-child td{border-bottom:0}
+.trd-table tbody tr:hover td{background-color:#f7faff}
+.trd-table .trd-r{text-align:right}
+.trd-table th .trd-dot{margin-right:5px;vertical-align:middle}
+.trd-name{font-weight:600;white-space:nowrap}
+.trd-muted{color:var(--color-fg-muted)}
+.trd-strong{font-weight:600}
+.trd-msg td{color:var(--color-fg-muted);text-align:center;padding:var(--cds-pad-lg)}
+.trd-heat{text-align:right}
+/* step board */
+.trd-shead{display:flex;flex-direction:column;gap:var(--cds-gap-xs)}
+.trd-board{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:var(--cds-gap-md);align-items:start;min-height:160px}
+.trd-phase{background:var(--trd-soft);border:1px solid var(--color-border-line);border-radius:var(--cds-radius);padding:var(--cds-pad-sm);display:flex;flex-direction:column;gap:var(--cds-gap-sm);min-width:0}
+.trd-phead2{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--cds-gap-xs) var(--cds-gap-sm);padding:var(--cds-pad-xs) var(--cds-pad-xs) var(--cds-pad-sm);border-bottom:1px solid var(--color-border-line)}
+.trd-pname{font-size:var(--cds-font-size-caption);font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--color-fg-muted)}
+.trd-ptotal{font-size:var(--cds-font-size-heading);font-weight:600;color:var(--color-fg);font-variant-numeric:tabular-nums}
+.trd-pover{margin-left:auto;font-size:var(--cds-font-size-caption);color:var(--color-bad)}
+.trd-pover b{font-weight:600}
+.trd-pcounts{flex-basis:100%;display:flex;flex-wrap:wrap;gap:2px var(--cds-gap-md);font-size:var(--cds-font-size-caption);color:var(--color-fg-muted)}
+.trd-pc b{font-weight:600;font-variant-numeric:tabular-nums}
+.trd-pc.c-late{color:var(--color-bad)}
+.trd-pc.c-soon{color:var(--trd-ontrack)}
+.trd-empty{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted);padding:var(--cds-pad-sm) var(--cds-pad-xs)}
+.trd-stepcard{display:flex;flex-direction:column;gap:6px;background:var(--color-panel);border:1px solid var(--color-border-line);border-left:3px solid var(--cds-chart-muted);border-radius:var(--cds-radius);padding:var(--cds-pad-sm) var(--cds-pad-md)}
+.trd-stepcard.is-soon{border-left-color:var(--trd-ontrack)}
+.trd-stepcard.is-late{border-left-color:var(--color-bad)}
+.trd-stepcard.is-zero{opacity:1;background:transparent;border-style:dashed;border-left-style:solid;cursor:default}
+.trd-stepcard.is-zero .trd-snum,.trd-stepcard.is-zero .trd-sunit,.trd-stepcard.is-zero .trd-sname{color:var(--color-fg-muted)}
+.trd-stepcard:hover:not(:disabled){box-shadow:0 0 0 2px rgba(29,78,137,.22),0 4px 12px rgba(15,34,51,.10)}
+.trd-stepcard:hover:not(:disabled) .trd-sname{color:var(--trd-accent)}
+.trd-sname{font-size:var(--cds-font-size-caption);font-weight:600;color:var(--color-fg);line-height:1.3}
+.trd-srow{display:flex;align-items:baseline;gap:6px}
+.trd-snum{font-size:var(--cds-font-size-title);font-weight:600;line-height:1.1;color:var(--color-fg);font-variant-numeric:tabular-nums}
+.trd-sunit{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted)}
+.trd-sbar{height:6px;width:100%}
+.trd-schips{display:flex;flex-wrap:wrap;gap:2px 10px;font-size:var(--cds-font-size-caption);color:var(--color-fg-muted)}
+.trd-chip b{font-weight:600}
+.trd-chip.c-late{color:var(--color-bad)}
+.trd-chip.c-soon{color:var(--trd-ontrack)}
+/* footnote */
+/* modal */
+.trd-modal{position:absolute;inset:0;z-index:30;background:rgba(15,34,51,.38)}
+.trd-panel{position:sticky;top:16px;margin:16px auto 0;width:min(1120px,calc(100% - 16px));max-height:min(80vh,760px);display:flex;flex-direction:column;background:var(--color-panel);color:var(--color-fg);border:1px solid var(--color-border-line);border-top:4px solid var(--trd-accent);border-radius:var(--cds-radius);box-shadow:var(--cds-shadow-popover);overflow:hidden}
+.trd-phead{display:flex;flex-wrap:wrap;gap:var(--cds-gap-md);align-items:flex-start;justify-content:space-between;padding:var(--cds-pad-lg);border-bottom:1px solid var(--color-border-line)}
+.trd-phead h3{font-size:var(--cds-font-size-heading);font-weight:600}
+.trd-ptools{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--cds-gap-sm);align-items:center}
+.trd-search{font:inherit;font-size:var(--cds-font-size-caption);padding:6px 10px;border:1px solid var(--color-border-line);border-radius:var(--cds-radius);background-color:#ffffff;color:var(--color-fg);width:220px;max-width:50vw}
+.trd-close{font:inherit;font-size:18px;line-height:1;background-color:#ffffff;border:1px solid var(--color-border-line);border-radius:var(--cds-radius);width:32px;height:32px;color:var(--color-fg);cursor:pointer;flex:none}
+.trd-close:hover{background-color:var(--trd-soft)}
+.trd-dl{font:inherit;font-size:var(--cds-font-size-caption);font-weight:600;background-color:var(--trd-accent);color:#ffffff;border:1px solid var(--trd-accent);border-radius:var(--cds-radius);padding:0 var(--cds-pad-md);height:32px;cursor:pointer;white-space:nowrap}
+.trd-dl:hover:not(:disabled){background-color:#163d6c}
+.trd-dl:disabled{opacity:.6;cursor:default}
+.trd-dlmsg{flex-basis:100%;font-size:var(--cds-font-size-caption);color:var(--color-bad);text-align:right}
+.trd-drill{display:flex;flex-direction:column;gap:var(--cds-gap-sm);padding:var(--cds-pad-md) var(--cds-pad-lg);background:var(--trd-soft);border-bottom:1px solid var(--color-border-line)}
+.trd-drill:empty{display:none}
+.trd-drow{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:var(--cds-gap-sm)}
+.trd-drow2{padding-left:var(--cds-pad-lg);border-left:2px solid var(--color-bad);grid-template-columns:repeat(auto-fit,minmax(118px,1fr))}
+.trd-drillbtn{font:inherit;color:var(--color-fg);text-align:left;cursor:pointer;margin:0;display:flex;flex-direction:column;gap:2px;background:#ffffff;border:1px solid var(--color-border-line);border-left:3px solid var(--cds-chart-muted);border-radius:var(--cds-radius);padding:var(--cds-pad-sm) var(--cds-pad-md);transition:box-shadow .12s}
+.trd-drillbtn.d-all{border-left-color:var(--trd-accent)}
+.trd-drillbtn.d-late,.trd-drillbtn.d-delay{border-left-color:var(--color-bad)}
+.trd-drillbtn.d-week{border-left-color:var(--trd-ontrack)}
+.trd-dlabel{font-size:var(--cds-font-size-caption);font-weight:600;color:var(--color-fg-muted)}
+.trd-dnum{font-size:22px;font-weight:600;line-height:1.15;font-variant-numeric:tabular-nums}
+.trd-drow2 .trd-dnum{font-size:var(--cds-font-size-heading)}
+.trd-drillbtn.d-late .trd-dnum,.trd-drillbtn.d-delay .trd-dnum{color:var(--color-bad)}
+.trd-drillbtn.d-week .trd-dnum{color:var(--trd-ontrack)}
+.trd-drillbtn:hover:not(:disabled){box-shadow:0 0 0 2px rgba(29,78,137,.22),0 4px 12px rgba(15,34,51,.10)}
+.trd-drillbtn.is-on{box-shadow:0 0 0 2px var(--trd-accent);background:#ffffff}
+.trd-drillbtn.is-on .trd-dlabel{color:var(--trd-accent)}
+.trd-drillbtn:focus-visible{outline:2px solid var(--trd-accent);outline-offset:2px}
+.trd-drillbtn:disabled{cursor:default;opacity:.5}
+.trd-pbody{overflow:auto}
+.trd-panel [hidden]{display:none!important}
+.trd-panel.is-choose{width:min(760px,calc(100% - 16px))}
+.trd-panel.is-choose .trd-drill{border-bottom:0;padding-bottom:var(--cds-pad-lg)}
+.trd-back{font:inherit;font-size:var(--cds-font-size-caption);font-weight:600;background-color:#ffffff;color:var(--trd-accent);border:1px solid var(--color-border-line);border-radius:var(--cds-radius);padding:0 var(--cds-pad-md);height:32px;cursor:pointer;white-space:nowrap}
+.trd-back:hover{background-color:var(--trd-soft)}
+.trd-pbody .trd-table td{font-size:var(--cds-font-size-caption)}
+.trd-status{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.trd-subline{display:block;color:var(--color-fg-muted)}
+.trd-nowrap{white-space:nowrap}
+@media print{.trd-modal,.trd-reset,.trd-tabs,#trd-admin,#trd-filters{display:none!important}.trd-scroll.trd-tall{max-height:none}.trd{min-height:0}#trd-now{break-before:page}}
+</style>
+
+<div class="trd" id="trd">
+  <div class="trd-top" id="trd-top">
+    <header class="trd-head" id="trd-overview">
+      <h1 class="trd-title">Program Train Report</h1>
+      <p class="trd-sub">Data as of <span data-draw="kv" data-source="kpi" data-field="as_of" data-row="0">—</span></p>
+    </header>
+    <div class="trd-filters" id="trd-filters">
+      <label>State<select class="dash-select" data-draw="f_state" aria-label="State" data-source="programs"></select></label>
+      <label>District<select class="dash-select" data-draw="f_district" aria-label="District" data-source="programs"></select></label>
+      <label>Program group<select class="dash-select" data-draw="f_group" aria-label="Program group" data-source="programs"></select></label>
+      <button class="trd-reset" id="trd-reset" type="button" hidden>Clear filters</button>
+    </div>
+  </div>
+
+  <nav class="trd-tabs" id="trd-tabs" role="tablist" aria-label="Pages">
+    <button class="trd-tab is-on" id="trd-tab-overall" type="button" role="tab" data-tab="overall" aria-controls="trd-overall" aria-selected="true">Overall</button>
+    <button class="trd-tab" id="trd-tab-now" type="button" role="tab" data-tab="now" aria-controls="trd-now" aria-selected="false">Where programs are now</button>
+    <button class="trd-tab" id="trd-tab-admin" type="button" role="tab" data-tab="admin" aria-controls="trd-admin" aria-selected="false">Admin</button>
+  </nav>
+
+  <section class="trd-tabpanel" id="trd-overall" role="tabpanel" aria-labelledby="trd-tab-overall">
+    <div class="trd-section" id="trd-status-summary">
+      <div class="trd-kpis">
+        <div class="trd-group" id="trd-kpi-total">
+          <div class="trd-ghead">Overall</div>
+          <button class="trd-card trd-cardbtn trd-c-total" id="trd-card-total" type="button" data-pick="all">
+            <span class="trd-label">Total programs</span>
+            <span class="trd-big dash-skeleton" data-draw="kv" data-source="kpi" data-field="total" data-row="0"></span>
+          </button>
+        </div>
+        <div class="trd-group" id="trd-kpi-started">
+          <button class="trd-ghead trd-cardbtn" id="trd-head-started" type="button" data-pick="started">Started <span class="trd-gnum" data-draw="kv" data-source="kpi" data-field="started" data-row="0">—</span></button>
+          <div class="trd-cards">
+            <button class="trd-card trd-cardbtn trd-c-completed" id="trd-card-completed" type="button" data-pick="Completed">
+              <span class="trd-label">Completed</span>
+              <span class="trd-big dash-skeleton" data-draw="kv" data-source="kpi" data-field="completed" data-row="0"></span>
+            </button>
+            <button class="trd-card trd-cardbtn trd-c-on_time" id="trd-card-on-time" type="button" data-pick="On time">
+              <span class="trd-label">On time</span>
+              <span class="trd-big dash-skeleton" data-draw="kv" data-source="kpi" data-field="on_time" data-row="0"></span>
+            </button>
+            <button class="trd-card trd-cardbtn trd-c-stuck" id="trd-card-stuck" type="button" data-pick="Stuck">
+              <span class="trd-label">Stuck</span>
+              <span class="trd-big dash-skeleton" data-draw="kv" data-source="kpi" data-field="stuck" data-row="0"></span>
+            </button>
+          </div>
+        </div>
+        <div class="trd-group" id="trd-kpi-notstarted">
+          <button class="trd-ghead trd-cardbtn" id="trd-head-notstarted" type="button" data-pick="not_started">Not started <span class="trd-gnum" data-draw="kv" data-source="kpi" data-field="not_started" data-row="0">—</span></button>
+          <div class="trd-cards">
+            <button class="trd-card trd-cardbtn trd-c-late_start" id="trd-card-late-start" type="button" data-pick="Late to start">
+              <span class="trd-label">Late to start</span>
+              <span class="trd-big dash-skeleton" data-draw="kv" data-source="kpi" data-field="late_start" data-row="0"></span>
+            </button>
+            <button class="trd-card trd-cardbtn trd-c-not_due" id="trd-card-not-due" type="button" data-pick="Not due yet">
+              <span class="trd-label">Not due yet</span>
+              <span class="trd-big dash-skeleton" data-draw="kv" data-source="kpi" data-field="not_due" data-row="0"></span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="trd-section" id="trd-by-type">
+      <h2 class="trd-h2">By program type</h2>
+      <div class="trd-legend" aria-hidden="true">
+        <span><i class="trd-dot trd-s-completed"></i>Completed</span>
+        <span><i class="trd-dot trd-s-on_time"></i>On time</span>
+        <span><i class="trd-dot trd-s-stuck"></i>Stuck</span>
+        <span><i class="trd-dot trd-s-late_start"></i>Late to start</span>
+        <span><i class="trd-dot trd-s-not_due"></i>Not due yet</span>
+      </div>
+      <div class="trd-scroll">
+        <table class="trd-table" id="trd-type-table" data-source="by_type" data-row-key="program_type">
+          <thead><tr>
+            <th data-field="program_type">Program type</th>
+            <th class="trd-r" data-field="total">Total</th>
+            <th class="trd-r" data-field="completed">Completed</th>
+            <th class="trd-r" data-field="on_time">On time</th>
+            <th class="trd-r" data-field="stuck">Stuck</th>
+            <th class="trd-r" data-field="late_start">Late to start</th>
+            <th class="trd-r" data-field="not_due">Not due yet</th>
+            <th class="trd-r" data-field="late_pct">% late</th>
+            <th>Split</th>
+          </tr></thead>
+          <tbody class="dash-skeleton" data-draw="type_rows"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="trd-section" id="trd-delays">
+      <h2 class="trd-h2">Late programs: how many days late</h2>
+      <div class="trd-scroll">
+        <table class="trd-table" id="trd-delay-table" data-source="delays" data-row-key="stage">
+          <thead><tr>
+            <th data-field="stage">Waiting at</th>
+            <th class="trd-r" data-field="d1_15">1–15 days</th>
+            <th class="trd-r" data-field="d16_30">16–30 days</th>
+            <th class="trd-r" data-field="d31_60">31–60 days</th>
+            <th class="trd-r" data-field="d61_plus">More than 60 days</th>
+            <th class="trd-r" data-field="no_date">No date</th>
+            <th class="trd-r" data-field="total">Total</th>
+            <th class="trd-r" data-field="avg_days">Average days late</th>
+          </tr></thead>
+          <tbody class="dash-skeleton" data-draw="delay_rows"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="trd-section" id="trd-by-district">
+      <h2 class="trd-h2">By district</h2>
+      <div class="trd-scroll trd-tall">
+        <table class="trd-table" id="trd-district-table" data-source="by_district" data-row-key="district">
+          <thead><tr>
+            <th data-field="district">District</th>
+            <th data-field="state">State</th>
+            <th class="trd-r" data-field="total">Total</th>
+            <th class="trd-r" data-field="completed">Completed</th>
+            <th class="trd-r" data-field="on_time">On time</th>
+            <th class="trd-r" data-field="stuck">Stuck</th>
+            <th class="trd-r" data-field="late_start">Late to start</th>
+            <th class="trd-r" data-field="not_due">Not due yet</th>
+            <th class="trd-r" data-field="most_days_late">Most days late</th>
+          </tr></thead>
+          <tbody class="dash-skeleton" data-draw="district_rows"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="trd-tabpanel" id="trd-now" role="tabpanel" aria-labelledby="trd-tab-now" hidden>
+    <div class="trd-section" id="trd-step-board">
+      <div class="trd-legend" aria-hidden="true">
+        <span><i class="trd-dot trd-s-stuck"></i>Late</span>
+        <span><i class="trd-dot trd-s-on_time"></i>Due this week</span>
+        <span><i class="trd-dot trd-s-not_due"></i>Future</span>
+      </div>
+      <div class="trd-board dash-skeleton" id="trd-step-board-grid" data-draw="step_board" data-source="steps phases"></div>
+    </div>
+  </section>
+
+  <section class="trd-tabpanel" id="trd-admin" role="tabpanel" aria-labelledby="trd-tab-admin" hidden>
+    <div class="trd-section" id="trd-admin-current">
+      <h2 class="trd-h2">Data in use</h2>
+      <dl class="trd-facts">
+        <div><dt>Data date</dt><dd class="dash-skeleton" data-draw="info" data-source="data_info" data-field="as_of" data-row="0"></dd></div>
+        <div><dt>Programs</dt><dd class="dash-skeleton" data-draw="info" data-source="data_info" data-field="programs" data-row="0"></dd></div>
+        <div><dt>File</dt><dd class="dash-skeleton" data-draw="info" data-source="data_info" data-field="file" data-row="0"></dd></div>
+        <div><dt>Updated on</dt><dd class="dash-skeleton" data-draw="info" data-source="data_info" data-field="updated_on" data-row="0"></dd></div>
+      </dl>
+    </div>
+
+    <div class="trd-section" id="trd-admin-upload">
+      <h2 class="trd-h2">Upload a new Train Report</h2>
+      <div class="trd-upload">
+        <label class="trd-filebox">Choose file <input id="trd-up-file" type="file" accept=".xlsx,.xlsm"></label>
+        <button class="trd-dl" id="trd-up-save" type="button" disabled hidden>Update dashboard</button>
+      </div>
+      <div id="trd-up-status" data-draw="up_status"></div>
+    </div>
+
+    <div class="trd-section" id="trd-admin-rules">
+      <h2 class="trd-h2">How programs are counted</h2>
+      <ul class="trd-rules">
+        <li>A program is one district + program name + suffix.</li>
+        <li>Only programs from June 2026 onwards are counted.</li>
+        <li>Programs marked Abandoned are left out, and so are "Vinoba Testing" and "Bastar_not_used".</li>
+        <li>Only steps with a date count. Blank "To Start" rows are ignored.</li>
+        <li>If the same program is entered twice, the entry with more steps done is used.</li>
+        <li>Next step = the step after the last step marked done.</li>
+        <li>Completed: all steps done. On time: started, next step not late. Stuck: started, next step late.</li>
+        <li>Late to start: nothing done and the first step is late. Not due yet: nothing done and the first step is not due.</li>
+        <li>Days late = data date minus the planned date of the next step. The data date is read from the file.</li>
+        <li>State is set from the district name.</li>
+        <li>Program group: program types that have the same steps, for example FLN-1-OMR + Test - OMR.</li>
+      </ul>
+    </div>
+  </section>
+
+  <div class="trd-modal" id="trd-list-modal" hidden>
+    <div class="trd-panel" id="trd-list-panel" role="dialog" aria-modal="true" aria-labelledby="trd-list-heading">
+      <div class="trd-phead">
+        <div id="trd-list-heading" data-draw="list_title"></div>
+        <div class="trd-ptools">
+          <button class="trd-back" id="trd-list-back" type="button" hidden>← Back</button>
+          <input class="trd-search" id="trd-list-search" type="search" placeholder="Search" aria-label="Search this list">
+          <button class="trd-dl" id="trd-list-download" type="button">Download Excel</button>
+          <button class="trd-close" id="trd-list-close" type="button" aria-label="Close">×</button>
+          <span class="trd-dlmsg" id="trd-dl-unavailable" hidden>Excel download is not available here.</span>
+          <span class="trd-dlmsg" id="trd-dl-error" hidden>Could not make the Excel file. Please try again.</span>
+        </div>
+      </div>
+      <div class="trd-drill" id="trd-list-drill" data-draw="list_drill" data-source="steps"></div>
+      <div class="trd-pbody" id="trd-list-body">
+        <table class="trd-table" id="trd-list-table" data-source="programs" data-row-key="id">
+          <thead><tr>
+            <th data-field="district">District</th>
+            <th data-field="program">Program</th>
+            <th data-field="suffix">Suffix</th>
+            <th data-field="program_type">Program type</th>
+            <th data-field="month">Month</th>
+            <th data-field="status">Status</th>
+            <th data-field="last_done">Last step done</th>
+            <th data-field="step">Next step</th>
+            <th data-field="due">Due on</th>
+            <th class="trd-r" data-field="days_late">Days late</th>
+          </tr></thead>
+          <tbody data-draw="list_rows"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+

@@ -13,16 +13,17 @@
   .content-area { padding: 12px 12px 28px !important; }
   .content-area img, .content-area video, .content-area canvas { max-width: 100%; }
 
-  /* Inputs at 16px: below that, iPhones zoom the page when a field is tapped. */
-  .content-area input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
-  .content-area select,
-  .content-area textarea,
+  /* Inputs at 16px: below that, iPhones zoom the page when a field is tapped.
+     (Not inside the Train Report, .trd, which keeps its own design.) */
+  .content-area input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):where(:not(.trd *)),
+  .content-area select:where(:not(.trd *)),
+  .content-area textarea:where(:not(.trd *)),
   .modal-box input, .modal-box select, .modal-box textarea { font-size: 16px !important; }
 
   /* A fingertip is wider than a cursor: buttons and fields are at least 40px tall. */
   .content-area .btn, .content-area .pg-btn,
   .content-area button.btn-primary, .content-area button.btn-ghost,
-  .content-area select, .content-area input[type="text"], .content-area input[type="search"],
+  .content-area select:where(:not(.trd *)), .content-area input[type="text"]:where(:not(.trd *)), .content-area input[type="search"]:where(:not(.trd *)),
   .content-area input[type="email"], .content-area input[type="number"],
   .content-area input[type="date"], .content-area input[type="tel"] { min-height: 40px; }
 
@@ -456,7 +457,7 @@
 @media (max-width: 768px) {
   .content-area { overscroll-behavior-y: contain; -webkit-overflow-scrolling: touch; scrollbar-width: none; scroll-behavior: smooth; }
   .content-area::-webkit-scrollbar { display: none; }
-  #appShell button, #appShell a, #appShell [role="button"] { -webkit-tap-highlight-color: transparent; }
+  #appShell button:where(:not(.trd *)), #appShell a:where(:not(.trd *)), #appShell [role="button"]:where(:not(.trd *)) { -webkit-tap-highlight-color: transparent; }
 
   html[data-theme] #appShell .topbar { transition: box-shadow .25s ease, margin-top .3s cubic-bezier(.2,.8,.2,1), opacity .22s ease !important; }
   html[data-theme] #appShell .topbar.m-scrolled { box-shadow: 0 6px 18px -8px rgba(15,23,42,.28) !important; }

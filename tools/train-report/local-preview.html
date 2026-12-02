@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Train Report - local preview</title>
+<style>body{margin:0;background:#f0f5fa}</style>
+</head>
+<body>
+<!-- Local preview only (open with VS Code Live Server from the project folder:
+     /tools/train-report/local-preview.html). It loads the live page files
+     (pages/train-report.html and the train-report-*.js at the project root) the same way
+     Staff Connect does: put the page in, load the scripts, then TrainReportPage.mount().
+     Data comes from sample-latest.json (2 Dec 2026 report); uploads stay in this browser tab
+     and are not sent to Drive. tools/** is not deployed. -->
+<div id="page"></div>
+<script>
+  const load = (src) => new Promise((ok, fail) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.onload = ok;
+    s.onerror = () => fail(new Error('Could not load ' + src));
+    document.head.append(s);
+  });
+  (async () => {
+    document.getElementById('page').innerHTML = await (await fetch('../../pages/train-report.html')).text();
+    for (const src of ['train-report-runtime.js', 'train-report-build.js', 'train-report-app.js', 'train-report-admin.js', 'train-report-backend.js']) await load('../../' + src);
+    // preview backend: sample data in, uploads kept in memory
+    let latest = await (await fetch('sample-latest.json')).json();
+    Object.assign(window.TrainReportBackend, {
+      canUpload: async () => true,
+      load: async () => latest,
+      save: async ({file, result}) => {
+        latest = {
+          info: {file: file.name, as_of: result.stats.as_of, programs: result.rows.length, rows_read: result.stats.rows_read, uploaded_at: new Date().toISOString(), uploaded_by: 'preview'},
+          rows: result.rows,
+          groups: result.groups || [],
+        };
+        return latest.info;
+      },
+    });
+    await TrainReportPage.mount();
+  })();
+</script>
+</body>
+</html>

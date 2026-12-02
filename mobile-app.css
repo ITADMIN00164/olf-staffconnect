@@ -156,7 +156,7 @@
   #sg-app #sg-refresh-btn, .award-page #aw-refresh-all { display: none !important; }
 
   /* ---- dropdowns: room for the text, an ellipsis when it still does not fit */
-  .content-area select { padding-left: 12px !important; padding-right: 30px !important; text-overflow: ellipsis; }
+  .content-area select:where(:not(.trd *)) { padding-left: 12px !important; padding-right: 30px !important; text-overflow: ellipsis; }
 
   /* ---- Employees: a long name ends with an ellipsis before the ID chip --- */
   .employees-page .col-name, .employees-page .emp-person { min-width: 0; }
