@@ -61,4 +61,12 @@ Retry one request: `select public.omr_mail_send('<request id>');`
 - `layout.fields[]`: `label`, `kind` (`digits` / `choice`), `box {x,y,w,h}`, `bubbles[] {value, cx, cy, col?}`.
 - `layout.answers[]`: one per question (Scholarship: `question`) or per student row and column (FLN: `row`, `column`), each with `bubbles[] {value, cx, cy}`.
 
-The geometry follows the scanner's template (`omr-ocr-engine`, Balaghat_V2): bubble 2.7 × 2.2 mm, digit pitch 3.94 × 4.11 mm, row pitch 4.09 mm. The preview is representative: the creator still makes the print file and the scanner template.
+FLN geometry follows the scanner's template (`omr-ocr-engine`, Balaghat_V2): bubble 2.7 × 2.2 mm, digit pitch 3.94 × 4.11 mm, row pitch 4.09 mm.
+
+Scholarship geometry is measured from the Jalgaon and Thane sheets and sits on the timing-mark grid:
+- Marks are 4 × 1.25 mm, **4.218 mm apart**, at x 9.27 and 200.44 mm. A 5 mm corner dot sits 10 mm beyond the first and last mark.
+- Every bubble row is on a mark. ID digits 0–9 use marks 1–10, and their write boxes are on mark 0. Answers start 4 marks after the ID block, one row on every 2nd mark when the column fits (Boxed), otherwise on every mark.
+- Marks run from mark 0 to one past the last answer row, so their count follows the questions (Jalgaon-style 75 questions: 44 marks; Thane-style 90 questions: 40 marks).
+- `layout.answerGrid` gives `firstRowSlot` and `marksPerRow`, and `layout.timing` gives the strip.
+
+The preview is representative: the creator still makes the print file and the scanner template.
