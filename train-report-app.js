@@ -198,6 +198,38 @@ dash.calc('phases', {
   },
 });
 
+// Exam stages tab (added for Staff Connect, 3 Dec 2026): programs whose LAST COMPLETED stage is one of these,
+// now waiting for the next stage. A stage can have more than one name in the tracker.
+const TRD_EXAM_STAGES = [
+  {name: 'Exam Completed', short: 'the exam', steps: ['EXAM Conducted (As per Schedule)', 'Evaluation-Data Collection']},
+  {name: 'Scanning Completed', short: 'Scanning', steps: ['Scanning']},
+  {name: 'Data Analysis+Reports Completed', short: 'Data Analysis+Reports', steps: ['Data Analysis+Reports']},
+];
+dash.calc('exam_steps', {
+  inputs: ['programs'],
+  title: 'Programs that have just completed an exam stage',
+  description: 'Programs not yet completed whose last completed step is the exam (EXAM Conducted (As per Schedule) or Evaluation-Data Collection), Scanning, or Data Analysis+Reports, after the page filters. Split by their next step: late, due in the next 3 days (0-3 days after the data date) or in future.',
+  fn: (programs) => {
+    const p = dash.params();
+    const norm = (t) => String(t || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const isLate = (r) => r.status === 'Stuck' || r.status === 'Late to start';
+    const whenOf = (r) => (isLate(r) ? 'late' : r.days_to_due != null && Number(r.days_to_due) <= 3 ? 'soon' : 'later');
+    const order = {late: 0, soon: 1, later: 2};
+    const rows = programs.filter((r) => r.status !== 'Completed' && r.last_done &&
+      (!p.state || r.state === p.state) && (!p.district || r.district === p.district) && (!p.group || r.group === p.group));
+    return TRD_EXAM_STAGES.map(({name, short, steps}) => {
+      const names = new Set(steps.map(norm));
+      const here = rows.filter((r) => names.has(norm(r.last_done))).map((r) => ({...r, when: whenOf(r)}));
+      // most late first, then soonest due; no date last within its group
+      const key = (r) => (r.when === 'late' ? (r.days_late == null ? 0.5 : -Number(r.days_late)) : r.days_to_due == null ? 1e9 : Number(r.days_to_due));
+      here.sort((a, b) => order[a.when] - order[b.when] || key(a) - key(b) ||
+        a.district.localeCompare(b.district) || (a.ym - b.ym) || String(a.suffix).localeCompare(String(b.suffix)));
+      const n = (w) => here.filter((r) => r.when === w).length;
+      return {step: name, short, steps, total: here.length, late: n('late'), soon: n('soon'), later: n('later'), rows: here};
+    });
+  },
+});
+
 (() => {
   const fmt = d3.format(',');
   const STATUS_ORDER = ['Stuck', 'Late to start', 'On time', 'Not due yet', 'Completed'];
@@ -268,7 +300,7 @@ dash.calc('phases', {
   };
 
   // ---------- tabs ----------
-  const TABS = ['overall', 'now', 'admin'];
+  const TABS = ['overall', 'now', 'exam', 'admin'];
   let currentTab = 'overall';
   const showTab = (name) => {
     currentTab = name;
@@ -854,5 +886,157 @@ dash.calc('phases', {
   }));
   document.querySelectorAll('#trd-list-search').forEach((i) => i.addEventListener('input', () => dash.draw('list_rows')));
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && window.trdPick) closeList(); }, {signal: dash.signal});
+
+  // ---------- Exam stages tab (Staff Connect, 3 Dec 2026) ----------
+  // Stage completed (dropdown, one at a time): programs whose last completed stage is that stage.
+  // Show (tick any): Late / In next 3 days / In future for their next stage; one table per ticked option.
+  const EX_WHEN = [
+    ['late', 'Late', 'w-late', 'Next stage is late', 'Late by'],
+    ['soon', 'In next 3 days', 'w-soon', 'Next stage due within 3 days', 'Due in'],
+    ['later', 'In future', 'w-later', 'Next stage due after 3 days', 'Due in'],
+  ];
+  const EX_WHEN_LABEL = {late: 'Late', soon: 'In next 3 days', later: 'In future'};
+  let exStageName = TRD_EXAM_STAGES[0].name;
+  const exShow = new Set(['late', 'soon', 'later']);
+  const exStage = () => {
+    const d = dash.data('exam_steps');
+    return d.status === 'ok' ? d.data.find((s) => s.step === exStageName) || d.data[0] : null;
+  };
+  const exDays = (r) => {
+    if (r.when === 'late') return r.days_late == null ? 'No date' : fmt(r.days_late) + (Number(r.days_late) === 1 ? ' day' : ' days');
+    if (r.days_to_due == null) return 'No date';
+    const d = Number(r.days_to_due);
+    return d <= 0 ? 'Today' : fmt(d) + (d === 1 ? ' day' : ' days');
+  };
+
+  dash.draw('ex_stage_select', (sel) => {
+    const d = dash.data('exam_steps');
+    if (d.status !== 'ok') return;
+    sel.replaceChildren(...d.data.map((s) => {
+      const o = el('option', null, s.step + ' (' + fmt(s.total) + ')');
+      o.value = s.step;
+      return o;
+    }));
+    sel.value = exStageName;
+  });
+  dash.draw('ex_when_pills', (box) => {
+    const s = exStage();
+    if (!s) return;
+    box.replaceChildren(...EX_WHEN.map(([w, label, cls]) => {
+      const b = el('button', 'trd-xpill ' + cls);
+      b.type = 'button';
+      b.dataset.exwhen = w;
+      b.setAttribute('aria-pressed', exShow.has(w) ? 'true' : 'false');
+      b.append(el('span', 'trd-xtick', '✓'), document.createTextNode(label), el('b', null, fmt(s[w])));
+      return b;
+    }));
+  });
+  dash.draw('ex_note', (node) => {
+    const s = exStage();
+    if (!s) { node.textContent = ''; return; }
+    const kpi = dash.data('kpi');
+    const asOf = kpi.status === 'ok' && kpi.data && kpi.data[0] ? kpi.data[0].as_of : '';
+    node.textContent = fmt(s.total) + (s.total === 1 ? ' program has' : ' programs have') + ' completed ' + s.short +
+      ' as their last stage' + (s.steps.length > 1 ? ' (' + s.steps.join(' or ') + ')' : '') + ' and ' + (s.total === 1 ? 'is' : 'are') + ' waiting for the next stage.' +
+      (asOf ? ' Days are counted from the data date, ' + asOf + '.' : '');
+  });
+
+  const exTable = (s, [w, label, cls, sub, daysHead]) => {
+    const rows = s.rows.filter((r) => r.when === w);
+    const col = el('div', 'trd-xcol ' + cls);
+    col.dataset.when = w;
+    const head = el('div', 'trd-xhead');
+    const count = el('span', 'trd-xcount', fmt(rows.length));
+    count.dataset.v = rows.length;
+    head.append(el('span', 'trd-xname', label), count, el('span', 'trd-xsub', sub));
+    const table = el('table', 'trd-table trd-xtable');
+    const thead = el('thead');
+    const htr = el('tr');
+    htr.append(el('th', null, 'District / Exam / Suffix'), el('th', null, 'Last completed'), el('th', null, 'Next stage due'), el('th', 'trd-r', daysHead));
+    thead.append(htr);
+    const tb = el('tbody');
+    if (!rows.length) tb.append(msgRow('No programs here.', 4));
+    for (const r of rows) {
+      const tr = el('tr');
+      tr.dataset.key = String(r.id);
+      const who = el('td');
+      const sub2 = el('span', 'trd-subline', r.program + (r.suffix ? ' · ' : ''));
+      if (r.suffix) sub2.append(el('span', 'trd-xsuf', r.suffix)); // the suffix moves to the next line as a whole
+      who.append(el('span', 'trd-xwho', r.district), sub2);
+      const last = el('td', null, r.last_done || '—');
+      if (r.last_done_on) last.append(el('span', 'trd-subline', r.last_done_on));
+      const next = el('td', null, r.due || 'No date');
+      next.append(el('span', 'trd-subline', r.step));
+      tr.append(who, last, next, el('td', 'trd-xdays', exDays(r)));
+      tb.append(tr);
+    }
+    table.append(thead, tb);
+    const body = el('div', 'trd-xbody');
+    body.append(table);
+    col.append(head, body);
+    return col;
+  };
+  dash.draw('ex_tables', (wrap) => {
+    const d = dash.data('exam_steps');
+    if (d.status === 'loading') return;
+    wrap.classList.remove('dash-skeleton');
+    const s = exStage();
+    const shown = EX_WHEN.filter(([w]) => exShow.has(w));
+    document.querySelectorAll('#trd-ex-download').forEach((b) => {
+      b.disabled = !s || !s.rows.some((r) => exShow.has(r.when));
+      b.hidden = noDownload;
+    });
+    if (d.status !== 'ok' || !s) {
+      wrap.replaceChildren(el('p', 'trd-note', d.status === 'error' ? "These tables couldn't be worked out from the data." : '—'));
+      return;
+    }
+    if (!shown.length) { wrap.replaceChildren(el('p', 'trd-note', 'Tick Late, In next 3 days or In future above.')); return; }
+    wrap.replaceChildren(...shown.map((def) => exTable(s, def)));
+  });
+
+  const exRedraw = () => { dash.draw('ex_stage_select'); dash.draw('ex_when_pills'); dash.draw('ex_note'); dash.draw('ex_tables'); };
+  const exDownload = async (btn) => {
+    const s = exStage();
+    if (!s) return;
+    const rows = s.rows.filter((r) => exShow.has(r.when));
+    if (!rows.length) return;
+    showMsg('trd-ex-dl-error', false);
+    const dl = await dlPromise;
+    if (!dl) return;
+    const header = ['Stage completed', 'When', 'State', 'District', 'Program', 'Suffix', 'Last completed', 'Completed on', 'Next stage', 'Next stage due',
+      'Late by / due in', 'Days late', 'Days to due', 'Status', 'Program group', 'Program type', 'Month', 'Steps done', 'Steps total', 'Note'];
+    const body = rows.map((r) => [
+      s.step, EX_WHEN_LABEL[r.when], r.state, r.district, r.program, r.suffix, r.last_done || '', r.last_done_on || '', r.step, r.due || '',
+      exDays(r), r.days_late == null ? null : Number(r.days_late), r.days_to_due == null ? null : Number(r.days_to_due),
+      r.status, r.group || '', r.program_type, r.month, Number(r.steps_done), Number(r.steps_total), r.note || '']);
+    const kpi = dash.data('kpi');
+    const asOf = kpi.status === 'ok' && kpi.data && kpi.data[0] ? kpi.data[0].as_of : '';
+    const p = dash.params();
+    const shown = EX_WHEN.filter(([w]) => exShow.has(w)).map(([, label]) => label);
+    const name = ['Train Report', s.step, shown.length === 3 ? 'All' : shown.join(', '), ...[p.state, p.district, p.group].filter(Boolean)].join(' - ')
+      .replace(/[\\/:*?"<>|]/g, '-') + (asOf ? ` (${asOf})` : '') + '.xlsx';
+    btn.disabled = true;
+    try {
+      const blob = buildXlsx('Programs', header, body, [30, 15, 14, 16, 26, 24, 30, 13, 30, 13, 14, 10, 11, 13, 26, 15, 10, 10, 10, 32]);
+      await dl.save({filename: name, data: blob});
+    } catch (err) {
+      showMsg('trd-ex-dl-error', true);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  document.querySelectorAll('#trd-ex-stage').forEach((sel) => sel.addEventListener('change', () => { exStageName = sel.value; exRedraw(); }));
+  document.querySelectorAll('#trd-exam-stages').forEach((sec) => sec.addEventListener('click', (e) => {
+    const wp = e.target.closest('[data-exwhen]');
+    if (wp) {
+      const w = wp.dataset.exwhen;
+      if (exShow.has(w)) exShow.delete(w); else exShow.add(w);
+      exRedraw();
+      return;
+    }
+    const dlb = e.target.closest('#trd-ex-download');
+    if (dlb && !dlb.disabled) exDownload(dlb);
+  }));
 })();
 };

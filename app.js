@@ -2466,7 +2466,7 @@ function playPageEnter() {
 ==================================== */
 const TRAIN_REPORT_SCRIPTS = ["train-report-runtime.js", "train-report-build.js", "train-report-app.js",
     "train-report-admin.js", "train-report-backend.js"];
-const TRAIN_REPORT_VERSION = "2026-12-02a";
+const TRAIN_REPORT_VERSION = "2026-12-03d";
 const trainReportLoaded = new Set();
 let trainReportScripts = null;
 function loadTrainReportScripts() {

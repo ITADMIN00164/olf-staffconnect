@@ -149,7 +149,10 @@ HEADERS[SHEETS.FORMS] = [
   'clientFormId',
   // For 'one entry per employee': which departments the colleague may come
   // from. Empty means any department.
-  'entryDepts'
+  'entryDepts',
+  // A long form's questions are split across questionsJSON, questionsJSON2,
+  // questionsJSON3 (see CELL_MAX), and joined back on read.
+  'questionsJSON2', 'questionsJSON3'
 ];
 HEADERS[SHEETS.ADMINS] = [
   'email', 'name', 'addedBy', 'addedAt', 'active', 'removedBy', 'removedAt'
@@ -787,7 +790,7 @@ function hSaveForm(actor, req) {
     put('formId', formId);
     put('title', title);
     put('description', String(form.description || ''));
-    put('questionsJSON', JSON.stringify(questions));
+    putQuestions(put, questions);
     put('status', String(form.status || 'draft'));
     put('allowMultiple', form.allowMultiple ? 'TRUE' : 'FALSE');
     put('scored', form.scored ? 'TRUE' : 'FALSE');
@@ -810,7 +813,7 @@ function hSaveForm(actor, req) {
     var putv = function (k, v) { return putField(vals, idx, k, v); };
     putv('title', title);
     putv('description', String(form.description || ''));
-    putv('questionsJSON', JSON.stringify(questions));
+    putQuestions(putv, questions);
     putv('status', String(form.status || vals[idx.status] || 'draft'));
     putv('allowMultiple', form.allowMultiple ? 'TRUE' : 'FALSE');
     putv('scored', form.scored ? 'TRUE' : 'FALSE');
@@ -1361,7 +1364,7 @@ function rowToForm(values) {
     formId: String(values[idx.formId]),
     title: String(values[idx.title]),
     description: String(values[idx.description]),
-    questions: normalizeQuestions(safeParse(values[idx.questionsJSON], [])),
+    questions: normalizeQuestions(safeParse(readQuestionsJson(values, idx), [])),
     status: String(values[idx.status] || 'draft').toLowerCase(),
     allowMultiple: String(values[idx.allowMultiple]).toUpperCase() === 'TRUE',
     scored: String(values[idx.scored]).toUpperCase() === 'TRUE',
@@ -2843,6 +2846,42 @@ function tstr(v) {
   var d2 = new Date(t);
   if (!isNaN(d2.getTime())) {
     return Utilities.formatDate(d2, TZ, 'yyyy-MM-dd HH:mm:ss');
+  }
+  return t;
+}
+
+var QUESTION_CELLS = ['questionsJSON', 'questionsJSON2', 'questionsJSON3'];
+
+/**
+ * Writes a form's questions across questionsJSON, questionsJSON2 and
+ * questionsJSON3, so a long form is not refused by the 50,000-character cell
+ * limit. Unused pieces are blanked, so a form that shrinks leaves nothing
+ * stale behind.
+ */
+function putQuestions(put, questions) {
+  var chunks = splitCell(JSON.stringify(questions));
+  if (chunks.length > QUESTION_CELLS.length) {
+    throw new Error('This form is too long to save (' +
+      Math.round(chunks.join('').length / 1000) + 'k characters). Shorten ' +
+      'some question text or hints.');
+  }
+  for (var i = 0; i < QUESTION_CELLS.length; i++) {
+    var ok = put(QUESTION_CELLS[i], chunks[i] || '');
+    if (!ok && chunks[i]) {
+      throw new Error('The form sheet is missing the ' + QUESTION_CELLS[i] +
+                      ' column, so this long form cannot be saved.');
+    }
+  }
+}
+
+/** A form row's questions JSON, joined back from its pieces. */
+function readQuestionsJson(values, idx) {
+  var t = '';
+  for (var i = 0; i < QUESTION_CELLS.length; i++) {
+    var at = idx[QUESTION_CELLS[i]];
+    if (at === undefined) continue;
+    var v = values[at];
+    t += (v == null) ? '' : String(v);
   }
   return t;
 }

@@ -58,3 +58,6 @@ A question can fill itself from a tab named exactly **Employee Details** in OLF 
 To replace the data later, import again into that tab with **Replace current sheet**.
 
 **Using it.** In the form builder, open a question and set **Fill in automatically** to a column marked *(Employee Details sheet)*. A Tenure band question set to *Tenure band* works from the date question whose text or source mentions "joining".
+
+## Long forms
+A form's questions are saved as JSON in the **Protect** tab. Google Sheets allows at most 50,000 characters in a cell, so long forms are split across `questionsJSON`, `questionsJSON2` and `questionsJSON3` (45,000 characters each) and joined back on read. The two extra columns are added to Protect automatically the first time the new code runs. A form over about 135,000 characters is refused with a message asking to shorten it.

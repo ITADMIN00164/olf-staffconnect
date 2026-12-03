@@ -50,10 +50,16 @@ function doPost(e) {
   }
   if (body.action !== 'upload') return json_({ok: false, error: 'Unknown action.'});
 
-  const email = uploaderEmail_(body.token);
+  const who = checkUploader_(body.token);
   const admins = (prop_('ADMIN_EMAILS') || '').toLowerCase().split(',').map((s) => s.trim()).filter(String);
+  const email = who.email;
   if (!email || admins.indexOf(email.toLowerCase()) < 0) {
-    return json_({ok: false, error: 'Only IT Admin can upload a new report.'});
+    // the reason is shown on the page and kept in Executions, so a refusal can be fixed
+    const why = !email ? who.why
+      : !admins.length ? 'ADMIN_EMAILS is not set in Script properties.'
+      : 'Signed in as ' + email + ', which is not in ADMIN_EMAILS.';
+    console.warn('Upload refused: ' + why);
+    return json_({ok: false, error: 'Only IT Admin can upload a new report. (' + why + ')'});
   }
   const report = body.report || {};
   if (!body.file || !body.file.base64 || !Array.isArray(report.rows) || !report.rows.length) {
@@ -99,33 +105,68 @@ function doPost(e) {
  * have a verified email and a Google sign-in.
  */
 function uploaderEmail_(token) {
-  if (!token || typeof token !== 'string' || token.split('.').length !== 3) return '';
+  return checkUploader_(token).email;
+}
+
+/** {email} when Google confirms the sign-in, otherwise {email: '', why: a plain reason}. */
+function checkUploader_(token) {
+  const no = (why) => ({email: '', why: why});
+  if (!token || typeof token !== 'string') return no('No sign-in was sent. Reload Staff Connect and try again.');
+  if (token.split('.').length !== 3) return no('The sign-in sent is not a Staff Connect sign-in.');
   // Quick look at the token's own claims first (the real check is Google's answer below).
   let claims;
   try {
     claims = JSON.parse(Utilities.newBlob(Utilities.base64DecodeWebSafe(padB64_(token.split('.')[1]))).getDataAsString());
   } catch (err) {
-    return '';
+    return no('The sign-in could not be read.');
   }
-  if (claims.aud !== FIREBASE_PROJECT_ID || claims.iss !== 'https://securetoken.google.com/' + FIREBASE_PROJECT_ID) return '';
-  if (!(Number(claims.exp) * 1000 > Date.now())) return '';
+  if (claims.aud !== FIREBASE_PROJECT_ID || claims.iss !== 'https://securetoken.google.com/' + FIREBASE_PROJECT_ID) {
+    return no('The sign-in is for another app (' + claims.aud + '), not Staff Connect.');
+  }
+  if (!(Number(claims.exp) * 1000 > Date.now())) return no('The sign-in has expired. Reload Staff Connect and try again.');
 
-  const res = UrlFetchApp.fetch('https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' + encodeURIComponent(prop_('FIREBASE_API_KEY') || FIREBASE_API_KEY), {
-    method: 'post',
-    contentType: 'application/json',
-    payload: JSON.stringify({idToken: token}),
-    muteHttpExceptions: true,
-  });
-  if (res.getResponseCode() !== 200) {
-    console.warn('Sign-in check refused (' + res.getResponseCode() + '): ' + res.getContentText().slice(0, 300));
-    return '';
+  const res = lookup_(token);
+  if (res.code !== 200) {
+    console.warn('Sign-in check refused (' + res.code + '): ' + res.text.slice(0, 300));
+    let msg = '';
+    try { msg = JSON.parse(res.text).error.message; } catch (err) { msg = res.text.slice(0, 120); }
+    return no('Google did not confirm the sign-in: ' + res.code + ' ' + msg);
   }
-  const user = (JSON.parse(res.getContentText()).users || [])[0];
-  if (!user || !user.email || user.emailVerified !== true || user.disabled === true) return '';
-  if (user.localId !== claims.user_id && user.localId !== claims.sub) return '';
-  const viaGoogle = (user.providerUserInfo || []).some((p) => p.providerId === 'google.com');
-  if (!viaGoogle) return '';
-  return String(user.email).trim().toLowerCase();
+  const user = (JSON.parse(res.text).users || [])[0];
+  if (!user || !user.email) return no('Google found no account for this sign-in.');
+  if (user.disabled === true) return no('This account is disabled in Staff Connect sign-in.');
+  if (user.localId !== claims.user_id && user.localId !== claims.sub) return no('The sign-in does not match its account.');
+  // Staff Connect signs in with Google only: Google itself has confirmed this address.
+  const google = (user.providerUserInfo || []).filter((p) => p.providerId === 'google.com');
+  if (!google.length) return no('This account did not sign in with Google.');
+  const email = String(user.email).trim().toLowerCase();
+  const confirmed = user.emailVerified === true || google.some((p) => String(p.email || '').trim().toLowerCase() === email);
+  if (!confirmed) return no('Google has not confirmed the email ' + email + '.');
+  return {email: email, why: ''};
+}
+
+/**
+ * Asks Google (Firebase Auth) about an ID token. If the web API key only allows calls from the
+ * Staff Connect website, Google refuses a call with no website, so that case is asked again
+ * naming the Staff Connect website.
+ */
+function lookup_(token) {
+  const url = 'https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' + encodeURIComponent(prop_('FIREBASE_API_KEY') || FIREBASE_API_KEY);
+  const ask = (headers) => {
+    const opts = {method: 'post', contentType: 'application/json', payload: JSON.stringify({idToken: token}), muteHttpExceptions: true};
+    if (headers) opts.headers = headers;
+    const r = UrlFetchApp.fetch(url, opts);
+    return {code: r.getResponseCode(), text: r.getContentText()};
+  };
+  let res = ask(null);
+  if (res.code === 403 && /referr?er/i.test(res.text)) {
+    try {
+      res = ask({Referer: prop_('SITE_URL') || 'https://olf-staff-connect-b1d54.web.app/'});
+    } catch (err) {
+      console.warn('Could not ask again with the website named: ' + err.message);
+    }
+  }
+  return res;
 }
 
 function padB64_(s) {
@@ -142,12 +183,9 @@ function checkSetup() {
   console.log('ADMIN_EMAILS: ' + (prop_('ADMIN_EMAILS') || '(not set - nobody can upload)'));
   console.log(folder.getFilesByName(LATEST_NAME).hasNext() ? LATEST_NAME + ' is there.' : 'No report uploaded yet.');
   // A made-up token: Google should answer INVALID_ID_TOKEN. Any other answer means the check cannot work.
-  const res = UrlFetchApp.fetch('https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' + encodeURIComponent(prop_('FIREBASE_API_KEY') || FIREBASE_API_KEY), {
-    method: 'post', contentType: 'application/json', payload: JSON.stringify({idToken: 'not-a-real-token'}), muteHttpExceptions: true,
-  });
-  const text = res.getContentText();
-  if (/INVALID_ID_TOKEN/.test(text)) console.log('Sign-in check: OK (Google answers for the Staff Connect project).');
-  else console.warn('Sign-in check is NOT working - uploads will be refused. Google said (' + res.getResponseCode() + '): ' + text.slice(0, 300));
+  const res = lookup_('not-a-real-token');
+  if (/INVALID_ID_TOKEN/.test(res.text)) console.log('Sign-in check: OK (Google answers for the Staff Connect project).');
+  else console.warn('Sign-in check is NOT working - uploads will be refused. Google said (' + res.code + '): ' + res.text.slice(0, 300));
 }
 
 function readLatest_() {

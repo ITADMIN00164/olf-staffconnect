@@ -1,4 +1,5 @@
-<!-- Train Report page for Staff Connect. Markup and CSS are the same as the Claude dashboard; do not restyle. -->
+<!-- Train Report page for Staff Connect. Markup and CSS are the same as the Claude dashboard; do not restyle.
+     Added in Staff Connect (3 Dec 2026): the Exam stages tab (classes trd-x*, ids trd-ex-*). -->
 <style>
 /* ---- Staff Connect: design tokens and controls that Claude's dashboard runtime used to supply ---- */
 .trd{--cds-font-size-caption:12px;--cds-font-size-body:14px;--cds-font-size-heading:16px;--cds-font-size-title:26px;
@@ -197,6 +198,55 @@
 .trd-status{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .trd-subline{display:block;color:var(--color-fg-muted)}
 .trd-nowrap{white-space:nowrap}
+/* ---- Exam stages tab (added for Staff Connect, 3 Dec 2026): stage completed + Late / In next 3 days / In future tables ---- */
+.trd-xbar{display:flex;flex-wrap:wrap;align-items:flex-end;gap:var(--cds-gap-md) var(--cds-gap-lg)}
+.trd-xgroup{display:flex;flex-direction:column;gap:6px}
+.trd-xlabel{font-size:var(--cds-font-size-caption);font-weight:600;color:var(--color-fg-muted)}
+.trd .trd-xselect{min-width:280px;background-color:#ffffff;color:var(--color-fg)}
+.trd-xpills{display:flex;flex-wrap:wrap;gap:6px;min-height:38px;align-items:center}
+.trd-xpill{font:inherit;font-size:13px;font-weight:600;color:var(--color-fg-muted);background:#ffffff;border:1px solid var(--color-border-line);border-radius:999px;padding:6px 14px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;transition:background-color .15s,border-color .15s,box-shadow .15s}
+.trd-xpill b{font-weight:600;font-variant-numeric:tabular-nums}
+.trd-xpill:hover{box-shadow:0 0 0 3px rgba(29,78,137,.08)}
+.trd-xpill:focus-visible{outline:2px solid var(--trd-accent);outline-offset:2px}
+.trd-xtick{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border-radius:4px;border:1.5px solid #b8c4d0;font-size:10px;line-height:1;color:transparent}
+.trd-xpill[aria-pressed="true"] .trd-xtick{color:#ffffff}
+.trd-xpill.w-late[aria-pressed="true"]{background:#fcf1f1;border-color:#e6b4b4;color:#a8413f}
+.trd-xpill.w-late[aria-pressed="true"] .trd-xtick{background:#c25b58;border-color:#c25b58}
+.trd-xpill.w-soon[aria-pressed="true"]{background:#eef4fc;border-color:#b5cdee;color:#2f63a6}
+.trd-xpill.w-soon[aria-pressed="true"] .trd-xtick{background:#4b82c8;border-color:#4b82c8}
+.trd-xpill.w-later[aria-pressed="true"]{background:#eff6f3;border-color:#b9d8cb;color:#3d7563}
+.trd-xpill.w-later[aria-pressed="true"] .trd-xtick{background:#5b9a85;border-color:#5b9a85}
+.trd-xbar .trd-dl{margin-left:auto;height:38px}
+.trd-xbar .trd-dlmsg{flex-basis:100%}
+.trd-xcols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;align-items:start}
+.trd-xcols.dash-skeleton:empty{display:grid;min-height:120px}
+.trd-xcol{min-width:0;background:#ffffff;border:1px solid #e3e9ef;border-radius:10px;overflow:hidden;box-shadow:0 1px 3px rgba(15,34,51,.05)}
+.trd-xhead{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;padding:12px 16px;border-bottom:1px solid #e3e9ef;border-top:3px solid #cfd8e1;background:#f6f8fa}
+.trd-xname{font-size:var(--cds-font-size-heading);font-weight:600}
+.trd-xcount{font-size:var(--cds-font-size-heading);font-weight:600;font-variant-numeric:tabular-nums;opacity:.85}
+.trd-xsub{flex-basis:100%;font-size:var(--cds-font-size-caption);color:var(--color-fg-muted)}
+.trd-xcol.w-late .trd-xhead{background:#fcf3f3;border-top-color:#e2a9a7}
+.trd-xcol.w-late .trd-xname,.trd-xcol.w-late .trd-xcount{color:#a8413f}
+.trd-xcol.w-soon .trd-xhead{background:#f0f5fc;border-top-color:#a9c6ec}
+.trd-xcol.w-soon .trd-xname,.trd-xcol.w-soon .trd-xcount{color:#2f63a6}
+.trd-xcol.w-later .trd-xhead{background:#f0f7f4;border-top-color:#acd2c3}
+.trd-xcol.w-later .trd-xname,.trd-xcol.w-later .trd-xcount{color:#3d7563}
+.trd-xbody{overflow-x:auto}
+.trd .trd-xtable th{background:#ffffff;color:#6b7c8d;font-weight:600}
+.trd .trd-xtable td{vertical-align:top;border-bottom-color:#eef2f5;font-size:13px}
+.trd .trd-xtable tbody tr:hover td{background-color:#fafcfe}
+.trd-xtable th:nth-child(n+3),.trd-xtable td:nth-child(n+3){width:1%;white-space:nowrap}
+.trd-xtable td .trd-subline{white-space:normal}
+.trd-xwho{display:block;font-weight:600;color:var(--color-fg)}
+.trd-xsuf{display:inline-block}
+.trd-xdays{font-weight:600;text-align:right}
+.trd-xcol.w-late .trd-xdays{color:#b0423f}
+.trd-xcol.w-soon .trd-xdays{color:#2f63a6}
+.trd-xcol.w-later .trd-xdays{color:#3d7563}
+.trd-xcol .trd-msg td{padding:22px 16px}
+@media (max-width:1100px){.trd-xcols{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:700px){.trd-xcols{grid-template-columns:1fr}.trd-xbar .trd-dl{margin-left:0}.trd .trd-xselect{min-width:0;width:100%}.trd-xgroup{flex-basis:100%}}
+@media print{.trd-xbar .trd-dl{display:none}}
 @media print{.trd-modal,.trd-reset,.trd-tabs,#trd-admin,#trd-filters{display:none!important}.trd-scroll.trd-tall{max-height:none}.trd{min-height:0}#trd-now{break-before:page}}
 </style>
 
@@ -217,6 +267,7 @@
   <nav class="trd-tabs" id="trd-tabs" role="tablist" aria-label="Pages">
     <button class="trd-tab is-on" id="trd-tab-overall" type="button" role="tab" data-tab="overall" aria-controls="trd-overall" aria-selected="true">Overall</button>
     <button class="trd-tab" id="trd-tab-now" type="button" role="tab" data-tab="now" aria-controls="trd-now" aria-selected="false">Where programs are now</button>
+    <button class="trd-tab" id="trd-tab-exam" type="button" role="tab" data-tab="exam" aria-controls="trd-exam" aria-selected="false">Exam stages</button>
     <button class="trd-tab" id="trd-tab-admin" type="button" role="tab" data-tab="admin" aria-controls="trd-admin" aria-selected="false">Admin</button>
   </nav>
 
@@ -338,6 +389,25 @@
         <span><i class="trd-dot trd-s-not_due"></i>Future</span>
       </div>
       <div class="trd-board dash-skeleton" id="trd-step-board-grid" data-draw="step_board" data-source="steps phases"></div>
+    </div>
+  </section>
+
+  <section class="trd-tabpanel" id="trd-exam" role="tabpanel" aria-labelledby="trd-tab-exam" hidden>
+    <div class="trd-section" id="trd-exam-stages">
+      <div class="trd-xbar">
+        <label class="trd-xgroup">
+          <span class="trd-xlabel">Stage completed</span>
+          <select class="dash-select trd-xselect" id="trd-ex-stage" data-draw="ex_stage_select" data-source="exam_steps"></select>
+        </label>
+        <div class="trd-xgroup" role="group" aria-labelledby="trd-ex-show-label">
+          <span class="trd-xlabel" id="trd-ex-show-label">Show</span>
+          <div class="trd-xpills" id="trd-ex-when" data-draw="ex_when_pills" data-source="exam_steps"></div>
+        </div>
+        <button class="trd-dl" id="trd-ex-download" type="button">Download Excel</button>
+        <span class="trd-dlmsg" id="trd-ex-dl-error" hidden>Could not make the Excel file. Please try again.</span>
+      </div>
+      <p class="trd-note" id="trd-ex-note" data-draw="ex_note"></p>
+      <div class="trd-xcols dash-skeleton" id="trd-ex-tables" data-draw="ex_tables" data-source="exam_steps"></div>
     </div>
   </section>
 
