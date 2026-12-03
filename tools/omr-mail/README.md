@@ -50,6 +50,22 @@ When a district has no logo, the preview shows a "District logo" placeholder and
 
 Retry one request: `select public.omr_mail_send('<request id>');`
 
+## Opening the SVG in CorelDraw
+Use **File → Import**. The builder offers two downloads of the same sheet:
+- **Download SVG for CorelDraw:** each part of the sheet is a named group (Header, ID fields, Answers, Timing marks…).
+- **Download without groups:** every object on its own.
+
+CorelDraw sometimes imports objects from SVGs as **locked**, which makes a whole part move when you adjust one item. If that happens:
+1. Select all (Ctrl+A), then **Object → Lock → Unlock All Objects**.
+2. Or use the "without groups" file instead.
+3. Or run this macro once after importing (Tools → Scripts / Macro Editor):
+
+```vb
+Sub UnlockAll()
+    ActivePage.Shapes.FindShapes(Query:="@com.locked = true").Unlock
+End Sub
+```
+
 ## spec.json (for OMRAutomationForm)
 `format: "olf-omr-spec/1"`. All positions are in **mm on A4**, origin top-left, so the CorelDraw tool can draw from it directly:
 

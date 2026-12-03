@@ -700,8 +700,11 @@
     // corel: true -> the creator's file. Real mm page size, one named group per
     // part of the sheet (CorelDraw shows them in Objects), editable text in a font
     // every Windows PC has (Nirmala UI covers Devanagari), plain bold, no
-    // background box and no watermark.
-    const corel = !!o.corel, font = corel ? "Nirmala UI" : FONT;
+    // background box and no watermark. Kept as plain as possible, because CorelDraw
+    // sometimes locks objects in imported SVGs: no XML declaration or version, and
+    // the logo linked once, the way CorelDraw reads best (xlink:href).
+    // flat: true -> no groups at all, every object on its own (the fallback download).
+    const corel = !!o.corel, flat = corel && !!o.flat, font = corel ? "Nirmala UI" : FONT;
     const weight = (w) => (corel ? (w >= 600 ? "bold" : "") : w);
     let open = false;
     const ids = {};
@@ -711,11 +714,10 @@
       ids[id] = (ids[id] || 0) + 1;
       return ids[id] > 1 ? id + "_" + ids[id] : id;
     };
-    if (corel) out.push('<?xml version="1.0" encoding="UTF-8"?>');
-    out.push(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" viewBox="0 0 ${PAGE.w} ${PAGE.h}" width="${o.px ? PAGE.w * o.px : PAGE.w + "mm"}" height="${o.px ? PAGE.h * o.px : PAGE.h + "mm"}">`);
+    out.push(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 ${PAGE.w} ${PAGE.h}" width="${o.px ? PAGE.w * o.px : PAGE.w + "mm"}" height="${o.px ? PAGE.h * o.px : PAGE.h + "mm"}">`);
     if (!corel) out.push(`<rect x="0" y="0" width="${PAGE.w}" height="${PAGE.h}" fill="#fff"/>`);
     lay.els.forEach((e) => {
-      if (e.t === "group") { if (open) out.push("</g>"); out.push(`<g id="${esc(gid(e.name))}">`); open = true; }
+      if (e.t === "group") { if (flat) return; if (open) out.push("</g>"); out.push(`<g id="${esc(gid(e.name))}">`); open = true; }
       else if (e.t === "rect") out.push(`<rect x="${r2(e.x)}" y="${r2(e.y)}" width="${r2(e.w)}" height="${r2(e.h)}"${e.rx ? ` rx="${e.rx}"` : ""} fill="${e.fill || "none"}" stroke="${e.sw === 0 ? "none" : "#000"}" stroke-width="${e.sw == null ? 0.25 : e.sw}"/>`);
       else if (e.t === "line") out.push(`<line x1="${r2(e.x1)}" y1="${r2(e.y1)}" x2="${r2(e.x2)}" y2="${r2(e.y2)}" stroke="${e.stroke || "#000"}" stroke-width="${e.sw || 0.25}"${e.dash ? ` stroke-dasharray="${e.dash}" stroke-linecap="round"` : ""}/>`);
       else if (e.t === "text") out.push(`<text x="${r2(e.x)}" y="${r2(e.y)}" font-family="${font}" font-size="${r2(e.size)}"${e.anchor ? ` text-anchor="${e.anchor}"` : ""}${e.weight && weight(e.weight) ? ` font-weight="${weight(e.weight)}"` : ""} fill="${e.color || "#000"}">${esc(e.s)}</text>`);
@@ -733,7 +735,7 @@
         out.push(`<ellipse cx="${r2(e.cx)}" cy="${r2(e.cy)}" rx="${RX}" ry="${RY}" fill="none" stroke="#000" stroke-width="0.22"/>`);
         if (e.inner) out.push(`<text x="${r2(e.cx)}" y="${r2(e.cy + 0.55)}" font-family="${font}" font-size="1.5" text-anchor="middle" fill="#666">${esc(e.inner)}</text>`);
       } else if (e.t === "logo") {
-        if (o.logo) out.push(`<image x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" preserveAspectRatio="xMidYMid meet" href="${esc(o.logo)}" xlink:href="${esc(o.logo)}"/>`);
+        if (o.logo) out.push(`<image x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" preserveAspectRatio="xMidYMid meet" ${corel ? "xlink:href" : "href"}="${esc(o.logo)}"/>`);
         else out.push(`<rect x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" fill="#f3f4f6" stroke="#9ca3af" stroke-width="0.3" stroke-dasharray="1 1"/><text x="${e.x + e.w / 2}" y="${e.y + e.h / 2 + 1}" font-family="${font}" font-size="2.4" text-anchor="middle" fill="#6b7280">District logo</text>`);
       }
     });
@@ -975,7 +977,10 @@
               ? `<button type="button" class="omr-btn omr-btn--primary" data-act="revise">Make changes (new version)</button>`
               : `<button type="button" class="omr-btn" data-act="save">Save draft</button>
                  <button type="button" class="omr-btn omr-btn--ok" data-act="approve" id="omrApprove">Client approved…</button>`}
-            <button type="button" class="omr-btn" data-act="download" title="Opens in CorelDraw with File > Import">Download SVG for CorelDraw</button>
+            <span class="omr-dl">
+              <button type="button" class="omr-btn" data-act="download" title="Opens in CorelDraw with File > Import; each part of the sheet is a named group">Download SVG for CorelDraw</button>
+              <button type="button" class="omr-link" data-act="download-flat" title="Every object on its own. Use this if CorelDraw shows objects as locked">Download without groups</button>
+            </span>
           </div>
           ${locked && c.mail_note ? `<p class="omr-note">${esc(c.mail_note)}</p>` : ""}
         </form>
@@ -1128,7 +1133,8 @@
       o[last] = /^\d+$/.test(b.dataset.v) ? Number(b.dataset.v) : b.dataset.v;
       return render();
     }
-    if (act === "download") return download();
+    if (act === "download") return download(false);
+    if (act === "download-flat") return download(true);
     if (act === "logo-upload") return S.host.querySelector("#omrLogoFile").click();
     if (act === "logo-remove") { delete sp.logoUpload; paintLogo(); return drawPreview(); }
     if (act === "del-field") { sp.idFields.splice(i, 1); return render(); }
@@ -1179,15 +1185,16 @@
 
   // The CorelDraw SVG of what is on screen, built right here: no saving and no
   // database needed. The tool is IT Ops only for now, so the file is theirs to use.
-  async function download() {
+  // flat: the fallback with no groups, for when CorelDraw imports objects locked.
+  async function download(flat) {
     try {
       const c = S.cur, logo = await logoData();
-      const svg = toSvg(layout(c.spec), { logo, corel: true });
+      const svg = toSvg(layout(c.spec), { logo, corel: true, flat: !!flat });
       const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
       const a = document.createElement("a");
       const name = [c.district.trim(), c.sheet_name.trim()].filter(Boolean).join(" - ") || "OMR sheet";
       a.href = url;
-      a.download = `${name}${c.version ? " v" + c.version : ""}.svg`.replace(/[\\/:*?"<>|]+/g, "-");
+      a.download = `${name}${c.version ? " v" + c.version : ""}${flat ? " (no groups)" : ""}.svg`.replace(/[\\/:*?"<>|]+/g, "-");
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 2000);
     } catch (e) { say("Could not download: " + e.message, "error"); }
