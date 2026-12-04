@@ -1250,6 +1250,7 @@
       overflow-y: auto;
       overflow-x: hidden;
       flex: 1;
+      min-height: 0;
       box-sizing: border-box;
       width: 100%;
       max-width: 100%;
@@ -2399,7 +2400,7 @@
       transform: translateY(-2px);
     }
     .tp-modal-dialog-sm {
-      max-width: 540px !important;
+      max-width: 620px !important;
       width: 95% !important;
     }
     .tp-editors-add-box {
@@ -2409,18 +2410,52 @@
       padding: 16px;
       margin-bottom: 20px;
     }
+    .tp-editors-tabs {
+      display: flex;
+      gap: 6px;
+      padding: 10px 20px 0;
+      border-bottom: 1px solid var(--tp-border-subtle);
+      background: var(--tp-surface);
+      flex-shrink: 0;
+    }
+    .tp-editors-tab {
+      appearance: none;
+      background: transparent;
+      border: none;
+      border-bottom: 2px solid transparent;
+      padding: 8px 14px 10px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--tp-ink-muted);
+      cursor: pointer;
+      border-radius: 6px 6px 0 0;
+      transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+    }
+    .tp-editors-tab:hover {
+      color: var(--tp-ink);
+      background: rgba(15, 23, 42, 0.04);
+    }
+    .tp-editors-tab.active {
+      color: #6D28D9;
+      border-bottom-color: #7C3AED;
+      font-weight: 700;
+    }
+    .tp-editors-pane {
+      display: block;
+    }
     .tp-editors-list {
       display: flex;
       flex-direction: column;
       gap: 8px;
-      max-height: 280px;
-      overflow-y: auto;
-      padding-right: 4px;
+      max-height: none;
+      overflow: visible;
+      padding-right: 0;
     }
     .tp-editor-item {
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 12px;
       padding: 10px 14px;
       background: #FFFFFF;
       border: 1px solid var(--tp-border-subtle);
@@ -2496,6 +2531,300 @@
       background: #F8FAFC;
       border: 1px dashed var(--tp-border);
       border-radius: 10px;
+    }
+    .tp-editors-section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .tp-editors-section-title {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--tp-ink);
+    }
+    .tp-editors-pill-badge {
+      font-size: 11px;
+      font-weight: 600;
+      color: #7C3AED;
+      background: #EDE9FE;
+      padding: 2px 8px;
+      border-radius: 12px;
+      white-space: nowrap;
+    }
+    .tp-editors-pill-badge--teal {
+      color: #0F766E;
+      background: #CCFBF1;
+    }
+    .tp-hierarchy-box {
+      background: #F8FAFC;
+      border: 1px solid var(--tp-border-subtle);
+      border-radius: 12px;
+      padding: 16px;
+      margin-top: 0;
+    }
+    .tp-hierarchy-toggles {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .tp-hierarchy-toggle-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 10px 12px;
+      background: #FFFFFF;
+      border: 1px solid var(--tp-border-subtle);
+      border-radius: 9px;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--tp-ink);
+      transition: border-color 0.15s ease;
+    }
+    .tp-hierarchy-toggle-row:hover {
+      border-color: var(--tp-border);
+    }
+    .tp-hierarchy-toggle-row input[type="checkbox"] {
+      -webkit-appearance: none;
+      appearance: none;
+      position: relative;
+      width: 38px;
+      height: 22px;
+      border-radius: 999px;
+      background: #CBD5E1;
+      border: 1px solid #94A3B8;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: background 0.18s ease, border-color 0.18s ease;
+      margin: 0;
+    }
+    .tp-hierarchy-toggle-row input[type="checkbox"]::before {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #FFFFFF;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.25);
+      transition: transform 0.18s ease;
+    }
+    .tp-hierarchy-toggle-row input[type="checkbox"]:checked {
+      background: #0D9488;
+      border-color: #0F766E;
+    }
+    .tp-hierarchy-toggle-row input[type="checkbox"]:checked::before {
+      transform: translateX(16px);
+    }
+    .tp-hier-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .tp-hier-search-wrap {
+      position: relative;
+      flex: 1 1 240px;
+      display: flex;
+      align-items: center;
+    }
+    .tp-hier-search-wrap .tp-input {
+      width: 100%;
+      padding-right: 30px;
+    }
+    .tp-hier-filter-pills {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .tp-hier-filter-pill {
+      appearance: none;
+      background: #FFFFFF;
+      color: var(--tp-ink-muted);
+      border: 1px solid var(--tp-border);
+      border-radius: 999px;
+      padding: 5px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    }
+    .tp-hier-filter-pill:hover {
+      color: var(--tp-ink);
+      border-color: #94A3B8;
+    }
+    .tp-hier-filter-pill.active {
+      background: #0D9488;
+      color: #FFFFFF;
+      border-color: #0F766E;
+    }
+    .tp-hierarchy-role-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      line-height: 1.4;
+      white-space: nowrap;
+    }
+    .tp-hierarchy-role-badge--dm {
+      background: #EDE9FE;
+      color: #6D28D9;
+    }
+    .tp-hierarchy-role-badge--pm {
+      background: #DBEAFE;
+      color: #1D4ED8;
+    }
+    .tp-hierarchy-status {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      line-height: 1.4;
+      white-space: nowrap;
+    }
+    .tp-hierarchy-status-active {
+      background: #D1FAE5;
+      color: #047857;
+    }
+    .tp-hierarchy-status-revoked {
+      background: #FFE4E6;
+      color: #BE123C;
+    }
+    .tp-hierarchy-status-disabled {
+      background: #FEF3C7;
+      color: #B45309;
+    }
+    .tp-btn-restore {
+      background: #ECFDF5;
+      color: #0F766E;
+      border: 1px solid #99F6E4;
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: all 0.15s ease;
+      flex-shrink: 0;
+    }
+    .tp-btn-restore:hover {
+      background: #D1FAE5;
+      border-color: #5EEAD4;
+      color: #115E59;
+    }
+    #tpEditorsModal button:focus-visible,
+    #tpEditorsModal input:focus-visible {
+      outline: 2px solid #7C3AED;
+      outline-offset: 2px;
+    }
+    html[data-theme="dark"] .tp-editors-tabs {
+      background: #0F172A !important;
+      border-bottom-color: #334155 !important;
+    }
+    html[data-theme="dark"] .tp-editors-tab {
+      color: #94A3B8 !important;
+    }
+    html[data-theme="dark"] .tp-editors-tab:hover {
+      color: #F8FAFC !important;
+      background: rgba(255, 255, 255, 0.05) !important;
+    }
+    html[data-theme="dark"] .tp-editors-tab.active {
+      color: #C4B5FD !important;
+      border-bottom-color: #A78BFA !important;
+    }
+    html[data-theme="dark"] .tp-editors-add-box,
+    html[data-theme="dark"] .tp-hierarchy-box,
+    html[data-theme="dark"] .tp-empty-editors {
+      background: #0F172A !important;
+      border-color: #334155 !important;
+      color: #CBD5E1 !important;
+    }
+    html[data-theme="dark"] .tp-editor-item,
+    html[data-theme="dark"] .tp-hierarchy-toggle-row {
+      background: #1E293B !important;
+      border-color: #334155 !important;
+      color: #F1F5F9 !important;
+    }
+    html[data-theme="dark"] .tp-hierarchy-toggle-row input[type="checkbox"] {
+      background: #334155 !important;
+      border-color: #475569 !important;
+    }
+    html[data-theme="dark"] .tp-hierarchy-toggle-row input[type="checkbox"]:checked {
+      background: #0D9488 !important;
+      border-color: #14B8A6 !important;
+    }
+    html[data-theme="dark"] .tp-hier-filter-pill {
+      background: #1E293B !important;
+      border-color: #334155 !important;
+      color: #CBD5E1 !important;
+    }
+    html[data-theme="dark"] .tp-hier-filter-pill:hover {
+      color: #F8FAFC !important;
+      border-color: #64748B !important;
+    }
+    html[data-theme="dark"] .tp-hier-filter-pill.active {
+      background: #0D9488 !important;
+      border-color: #14B8A6 !important;
+      color: #FFFFFF !important;
+    }
+    html[data-theme="dark"] .tp-hier-search-wrap .tp-input {
+      background: #0F172A !important;
+      border-color: #334155 !important;
+      color: #F8FAFC !important;
+    }
+    html[data-theme="dark"] .tp-hierarchy-role-badge--dm {
+      background: rgba(124, 58, 237, 0.25) !important;
+      color: #DDD6FE !important;
+    }
+    html[data-theme="dark"] .tp-hierarchy-role-badge--pm {
+      background: rgba(37, 99, 235, 0.25) !important;
+      color: #BFDBFE !important;
+    }
+    html[data-theme="dark"] .tp-hierarchy-status-active {
+      background: rgba(16, 185, 129, 0.2) !important;
+      color: #6EE7B7 !important;
+    }
+    html[data-theme="dark"] .tp-hierarchy-status-revoked {
+      background: rgba(244, 63, 94, 0.2) !important;
+      color: #FDA4AF !important;
+    }
+    html[data-theme="dark"] .tp-hierarchy-status-disabled {
+      background: rgba(245, 158, 11, 0.2) !important;
+      color: #FCD34D !important;
+    }
+    html[data-theme="dark"] .tp-editors-section-title,
+    html[data-theme="dark"] .tp-editors-add-box label {
+      color: #F8FAFC !important;
+    }
+    html[data-theme="dark"] .tp-editors-pill-badge {
+      background: rgba(124, 58, 237, 0.22) !important;
+      color: #DDD6FE !important;
+    }
+    html[data-theme="dark"] .tp-editors-pill-badge--teal {
+      background: rgba(13, 148, 136, 0.22) !important;
+      color: #99F6E4 !important;
+    }
+    html[data-theme="dark"] .tp-btn-restore {
+      background: rgba(13, 148, 136, 0.18) !important;
+      border-color: rgba(45, 212, 191, 0.35) !important;
+      color: #5EEAD4 !important;
+    }
+    html[data-theme="dark"] .tp-btn-restore:hover {
+      background: rgba(13, 148, 136, 0.3) !important;
+      color: #99F6E4 !important;
     }
   
     /* New Controls: Dropdowns & Action Buttons */
@@ -2954,6 +3283,7 @@
       box-shadow: 0 6px 14px rgba(36,87,197,.28);
     }
     #tpRoot .tp-search-box input { height: 38px; border-radius: 12px; }
+    #tpSmartGoalsView .tp-search-box input { padding-left: 12px; }
     #tpRoot .tp-btn { min-height: 36px; border-radius: 11px; }
     #tpRoot .tp-btn-primary {
       background: linear-gradient(135deg, #2F6FE4, #0B8F7A); border-color: transparent; color: #fff;
@@ -5848,7 +6178,6 @@
         <span class="tp-view-tab-text">Progress</span>
       </button>
       <button type="button" role="tab" class="tp-view-tab" id="tpViewTabSmartGoals" onclick="window.TeamPerformance.switchView('smart-goals')">
-        <svg class="tp-vt-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.500" fill="#FECACA" stroke="#EF4444" stroke-width="1.800"/><circle cx="12" cy="12" r="5.500" fill="#fff" stroke="#EF4444" stroke-width="1.800"/><circle cx="12" cy="12" r="2" fill="#EF4444"/></svg>
         <span class="tp-view-tab-text">Smart Goals</span>
       </button>
       <button type="button" role="tab" class="tp-view-tab" id="tpViewTabWeeklyOps" onclick="window.TeamPerformance.switchView('weekly-ops')" style="display:none;">
@@ -5897,20 +6226,16 @@
       </div>
       <!-- Quick Search Input -->
       <div class="tp-search-box">
-        <svg class="tp-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="11" cy="11" r="8"></circle>
-          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-        </svg>
         <input type="text" id="tpSearchInput" placeholder="Search person, district, role..." oninput="window.TeamPerformance.onSearch(this.value)" autocomplete="off">
         <button type="button" id="tpSearchClear" class="tp-search-clear" onclick="window.TeamPerformance.clearSearch()" style="display:none;">&times;</button>
       </div>
       <!-- Action Buttons -->
       <div class="tp-btn-group">
         <button type="button" class="tp-btn tp-btn-secondary" onclick="window.TeamPerformance.expandAll()" title="Expand all divisions">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="7 13 12 18 17 13"></polyline><polyline points="7 6 12 11 17 6"></polyline></svg> Expand All
+          Expand All
         </button>
         <button type="button" class="tp-btn tp-btn-secondary" onclick="window.TeamPerformance.collapseAll()" title="Collapse to divisions overview">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="17 11 12 6 7 11"></polyline><polyline points="17 18 12 13 7 18"></polyline></svg> Collapse All
+          Collapse All
         </button>
       </div>
     </div>
@@ -6261,29 +6586,74 @@
         </div>
         <button type="button" class="tp-modal-close" onclick="window.TeamPerformance.closeEditorsModal()" title="Close">&times;</button>
       </div>
+      <div class="tp-editors-tabs" role="tablist" aria-label="Manage Editors Sections">
+        <button type="button" role="tab" class="tp-editors-tab active" id="tpEditorsTabGlobal" aria-selected="true" aria-controls="tpEditorsPaneGlobal" onclick="window.TeamPerformance.switchEditorsTab('global')">
+          Global Editors (<span id="tpEditorsCount">0</span>)
+        </button>
+        <button type="button" role="tab" class="tp-editors-tab" id="tpEditorsTabHierarchy" aria-selected="false" aria-controls="tpEditorsPaneHierarchy" onclick="window.TeamPerformance.switchEditorsTab('hierarchy')">
+          Hierarchy Access (<span id="tpHierarchyTabCount">0</span>)
+        </button>
+      </div>
       <div class="tp-modal-body" style="padding: 20px;">
-        <!-- Add Editor Form -->
-        <div class="tp-editors-add-box">
-          <label style="display:block; font-size: 13px; font-weight: 700; margin-bottom: 6px; color: #0F172A;">Grant Edit Permission</label>
-          <div style="display: flex; gap: 8px;">
-            <input type="email" id="tpNewEditorEmail" class="tp-input" placeholder="Enter staff email (e.g. name@openlinksfoundation.org)" style="flex: 1;" list="tpStaffEmailList" autocomplete="off" />
-            <datalist id="tpStaffEmailList"></datalist>
-            <button type="button" class="tp-btn tp-btn-primary" onclick="window.TeamPerformance.grantEditorAccess()">
-              + Grant Access
-            </button>
+        <!-- Tab Pane 1: Global Editors -->
+        <div id="tpEditorsPaneGlobal" class="tp-editors-pane active" role="tabpanel" aria-labelledby="tpEditorsTabGlobal">
+          <!-- Add Editor Form -->
+          <div class="tp-editors-add-box">
+            <label style="display:block; font-size: 13px; font-weight: 700; margin-bottom: 6px;">Grant Edit Permission</label>
+            <div style="display: flex; gap: 8px;">
+              <input type="email" id="tpNewEditorEmail" class="tp-input" placeholder="Enter staff email (e.g. name@openlinksfoundation.org)" style="flex: 1;" list="tpStaffEmailList" autocomplete="off" />
+              <datalist id="tpStaffEmailList"></datalist>
+              <button type="button" class="tp-btn tp-btn-primary" onclick="window.TeamPerformance.grantEditorAccess()">
+                + Grant Access
+              </button>
+            </div>
+            <p style="font-size: 12px; color: var(--tp-ink-muted); margin: 8px 0 0; line-height: 1.4;">
+              <strong>STRICTLY Admin Only by Default:</strong> IT Admins have edit access automatically. Adding an employee here grants global permission to edit SMART Goals scorecards, priorities, and annexures across the whole organization.
+            </p>
           </div>
-          <p style="font-size: 12px; color: #64748B; margin: 8px 0 0; line-height: 1.4;">
-            <strong>STRICTLY Admin Only by Default:</strong> IT Admins have edit access automatically. Adding an employee here grants them permission to edit SMART Goals scorecards, priorities, and annexures.
-          </p>
-        </div>
-        <!-- Active Editors Section -->
-        <div>
-          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;">
-            <h4 style="margin: 0; font-size: 14px; font-weight: 700; color: #0F172A;">Authorized Editors (<span id="tpEditorsCount">0</span>)</h4>
-            <span style="font-size: 11px; font-weight: 600; color: #7C3AED; background: #EDE9FE; padding: 2px 8px; border-radius: 12px;">Admin-Managed</span>
+          <!-- Global Editors Search & List -->
+          <div class="tp-hier-controls">
+            <div class="tp-hier-search-wrap">
+              <input type="text" id="tpGlobalEditorSearch" class="tp-input" placeholder="Search global editors by name or email..." oninput="window.TeamPerformance.onGlobalEditorSearch(this.value)" aria-label="Search global editors" autocomplete="off" />
+            </div>
+            <span class="tp-editors-pill-badge">Admin-Managed</span>
           </div>
           <div id="tpEditorsList" class="tp-editors-list">
             <!-- Injected dynamically -->
+          </div>
+        </div>
+        <!-- Tab Pane 2: Program Implementation Hierarchy Access -->
+        <div id="tpEditorsPaneHierarchy" class="tp-editors-pane" role="tabpanel" aria-labelledby="tpEditorsTabHierarchy" style="display:none;">
+          <div class="tp-hierarchy-box">
+            <div class="tp-editors-section-head">
+              <h4 class="tp-editors-section-title">Program Implementation Hierarchy Access</h4>
+              <span id="tpHierarchyActiveCount" class="tp-editors-pill-badge tp-editors-pill-badge--teal">0 active</span>
+            </div>
+            <div class="tp-hierarchy-toggles">
+              <label class="tp-hierarchy-toggle-row" for="tpToggleDmEdit">
+                <input type="checkbox" id="tpToggleDmEdit" onchange="window.TeamPerformance.toggleHierarchyRule('dm', this.checked)" />
+                <span>Division Managers (DM) can edit PMs &amp; POs in their division</span>
+              </label>
+              <label class="tp-hierarchy-toggle-row" for="tpTogglePmEdit">
+                <input type="checkbox" id="tpTogglePmEdit" onchange="window.TeamPerformance.toggleHierarchyRule('pm', this.checked)" />
+                <span>Program Managers (PM) can edit POs reporting to them</span>
+              </label>
+            </div>
+            <div class="tp-hier-controls">
+              <div class="tp-hier-search-wrap">
+                <input type="text" id="tpHierarchySearch" class="tp-input" placeholder="Search manager by name, email, division, or state..." oninput="window.TeamPerformance.onHierarchySearch(this.value)" aria-label="Search hierarchy managers" autocomplete="off" />
+                <button type="button" id="tpHierarchySearchClear" class="tp-search-clear" onclick="window.TeamPerformance.clearHierarchySearch()" style="display:none;" aria-label="Clear hierarchy search">&times;</button>
+              </div>
+              <div class="tp-hier-filter-pills" role="group" aria-label="Filter hierarchy managers">
+                <button type="button" id="tpHierFilterAll" class="tp-hier-filter-pill active" aria-pressed="true" onclick="window.TeamPerformance.setHierarchyFilter('all')">All</button>
+                <button type="button" id="tpHierFilterDM" class="tp-hier-filter-pill" aria-pressed="false" onclick="window.TeamPerformance.setHierarchyFilter('DM')">DM</button>
+                <button type="button" id="tpHierFilterPM" class="tp-hier-filter-pill" aria-pressed="false" onclick="window.TeamPerformance.setHierarchyFilter('PM')">PM</button>
+                <button type="button" id="tpHierFilterRevoked" class="tp-hier-filter-pill" aria-pressed="false" onclick="window.TeamPerformance.setHierarchyFilter('revoked')">Revoked</button>
+              </div>
+            </div>
+            <div id="tpHierarchyEditorsList" class="tp-editors-list">
+              <!-- Injected dynamically -->
+            </div>
           </div>
         </div>
       </div>

@@ -1604,14 +1604,63 @@
 
   // Live staff dataset
   let liveEmployees = [...CACHED_PROGRAM_STAFF];
+  let hasLiveFirestoreEmployees = false;
   let dynamicTree = null;
 
   // Role-Based Access Control (RBAC) Store
   // STRICTLY Admin-only by default. Custom editors persisted to Firestore and localStorage.
   const STORAGE_KEY_EDITORS = "olf_smart_goals_authorized_editors_v1";
+  const STORAGE_KEY_HIERARCHY_CONFIG = "olf_smart_goals_hierarchy_config_v1";
   let authorizedEditors = new Set();
+  let hierarchyAccessConfig = { dmCanEditPmPo: true, pmCanEditPo: true, revokedHierarchyEmails: [] };
+  let activeEditorsTab = "global";
+  let globalEditorSearchQuery = "";
+  let hierarchySearchQuery = "";
+  let hierarchyRoleFilter = "all";
   let isAdminUser = false;
   let canEditUser = false;
+
+  function normalizeHierarchyConfig(raw) {
+    const src = (raw && typeof raw === "object") ? raw : {};
+    const emails = Array.isArray(src.revokedHierarchyEmails)
+      ? [...new Set(src.revokedHierarchyEmails.map(e => String(e || "").trim().toLowerCase()).filter(Boolean))]
+      : [];
+    return {
+      dmCanEditPmPo: src.dmCanEditPmPo !== false,
+      pmCanEditPo: src.pmCanEditPo !== false,
+      revokedHierarchyEmails: emails
+    };
+  }
+
+  function loadLocalHierarchyConfig() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_HIERARCHY_CONFIG);
+      if (raw) hierarchyAccessConfig = normalizeHierarchyConfig(JSON.parse(raw));
+    } catch (e) {
+      console.warn("[TeamPerformance] Could not load hierarchy config:", e);
+    }
+  }
+
+  function saveLocalHierarchyConfig() {
+    try {
+      localStorage.setItem(STORAGE_KEY_HIERARCHY_CONFIG, JSON.stringify(hierarchyAccessConfig));
+    } catch (e) {
+      console.warn("[TeamPerformance] Could not save hierarchy config:", e);
+    }
+  }
+
+  async function syncFirestoreHierarchyConfig() {
+    if (window.SmartGoalsAccessConfig && typeof window.SmartGoalsAccessConfig.get === "function") {
+      try {
+        const cfg = await window.SmartGoalsAccessConfig.get();
+        hierarchyAccessConfig = normalizeHierarchyConfig(cfg);
+        saveLocalHierarchyConfig();
+        if (currentModalRoleId) updateModalEditControlsVisibility(currentModalRoleId);
+      } catch (e) {
+        console.warn("[TeamPerformance] Could not sync Firestore hierarchy config:", e);
+      }
+    }
+  }
 
   function loadLocalEditors() {
     try {
@@ -1619,7 +1668,7 @@
       if (raw) {
         const list = JSON.parse(raw);
         if (Array.isArray(list)) {
-          authorizedEditors = new Set(list.map(e => String(e).trim().toLowerCase()));
+          authorizedEditors = new Set(list.map(e => String(e).trim().toLowerCase()).filter(Boolean));
         }
       }
     } catch (e) {
@@ -1639,8 +1688,8 @@
     if (window.SmartGoalsEditors && typeof window.SmartGoalsEditors.list === "function") {
       try {
         const list = await window.SmartGoalsEditors.list();
-        if (Array.isArray(list) && list.length) {
-          list.forEach(e => authorizedEditors.add(String(e).trim().toLowerCase()));
+        if (Array.isArray(list)) {
+          authorizedEditors = new Set(list.map(e => String(e).trim().toLowerCase()).filter(Boolean));
           saveLocalEditors();
         }
       } catch (e) {
@@ -1649,7 +1698,7 @@
     }
   }
 
-  async function checkPermissions() {
+  function getCurrentSignedInUser() {
     let user = null;
     if (window.__olfUser && window.__olfUser.email) {
       user = {
@@ -1662,9 +1711,13 @@
         if (sim) user = JSON.parse(sim);
       } catch (e) {}
     }
-    if (!user) {
-      user = { email: "", role: "User" };
-    }
+    return user
+      ? { email: String(user.email || "").trim().toLowerCase(), role: user.role || "User" }
+      : { email: "", role: "User" };
+  }
+
+  async function checkPermissions() {
+    const user = getCurrentSignedInUser();
 
     // 1. Is IT Admin?
     if (user.role === "Admin") {
@@ -1679,8 +1732,8 @@
       isAdminUser = false;
     }
 
-    // 2. Can Edit? STRICTLY Admin only by default. Or in authorizedEditors list.
-    // Non-admin staff (including Vishvajit) are view-only by default unless explicitly granted.
+    // 2. Global Edit Access: IT Admin or listed in Manage Editors (Smart Goals Admin).
+    // Scoped Program Implementation hierarchy (DM -> PM/PO, PM -> PO) is evaluated per-target in canEditTarget().
     if (isAdminUser) {
       canEditUser = true;
     } else if (user.email && authorizedEditors.has(user.email)) {
@@ -1693,6 +1746,173 @@
     updateModalEditControlsVisibility();
   }
 
+  function stripDivisionSuffix(id) {
+    return String(id || "").trim().replace(/-(?:ch|mh|mp|br)-[a-z0-9_-]+$/i, "");
+  }
+
+  function isProgramManagerRole(emp) {
+    if (!emp || !isProgramImplementation(emp) || isActualDivisionManager(emp)) return false;
+    const desig = getEmpDesig(emp).toLowerCase();
+    return desig.includes("program manager") || /\bpm\b/i.test(desig);
+  }
+
+  function isDescendantInReportingChain(targetEmp, managerEmp, poolIdx) {
+    if (!targetEmp || !managerEmp) return false;
+    const mgrId = String(managerEmp.id || "").trim().toLowerCase();
+    const mgrEmail = getEmpEmail(managerEmp);
+    const mgrName = getEmpName(managerEmp).toLowerCase();
+    const visited = new Set();
+    let curr = targetEmp;
+    for (let depth = 0; depth < 10 && curr; depth++) {
+      const ref = getEmpMgrRef(curr);
+      if (!ref) return false;
+      if ((mgrEmail && ref === mgrEmail) || (mgrName && ref === mgrName) || (mgrId && ref === mgrId)) {
+        return true;
+      }
+      const nextMgr = poolIdx.activeByEmail.get(ref) || poolIdx.activeByName.get(ref) || null;
+      if (!nextMgr) return false;
+      const nextKey = nextMgr.id || getEmpEmail(nextMgr) || getEmpName(nextMgr).toLowerCase();
+      if (visited.has(nextKey)) return false;
+      visited.add(nextKey);
+      if ((mgrId && String(nextMgr.id || "").trim().toLowerCase() === mgrId) || (mgrEmail && getEmpEmail(nextMgr) === mgrEmail)) {
+        return true;
+      }
+      curr = nextMgr;
+    }
+    return false;
+  }
+
+  function canEditTarget(roleId) {
+    // Global editors (IT Admin + Manage Editors) can edit any card across the organization
+    if (isAdminUser || canEditUser) return true;
+
+    const rawTarget = String(roleId || "").trim();
+    if (!rawTarget) return false;
+
+    const user = getCurrentSignedInUser();
+    if (!user.email) return false;
+
+    const strippedTarget = stripDivisionSuffix(rawTarget);
+    const cleanTarget = rawTarget.toLowerCase();
+    const cleanStripped = strippedTarget.toLowerCase();
+
+    // Non-global users cannot edit Whole Org roles, State Lead, Vacant slots, DM structural IDs, or District cards
+    if (
+      OFFICIAL_ORGCHART_ROLE_IDS.has(cleanTarget) ||
+      OFFICIAL_ORGCHART_ROLE_IDS.has(cleanStripped) ||
+      cleanTarget === "statelead" ||
+      cleanTarget.startsWith("vacant-") ||
+      cleanTarget.startsWith("dm-") ||
+      cleanTarget.startsWith("d-")
+    ) {
+      return false;
+    }
+
+    const poolIdx = buildPoolIndex();
+    const currentEmp = poolIdx.activeByEmail.get(user.email) || null;
+    if (!currentEmp || !isProgramImplementation(currentEmp)) return false;
+
+    const currentEmpId = String(currentEmp.id || "").trim().toLowerCase();
+    const currentEmpName = getEmpName(currentEmp).toLowerCase();
+    const selfIds = new Set([currentEmpId, user.email].filter(Boolean));
+
+    // Never allow editing own card without global edit permission
+    if (selfIds.has(cleanTarget) || selfIds.has(cleanStripped)) return false;
+
+    const targetEmp = poolIdx.byId.get(rawTarget) ||
+      poolIdx.byId.get(strippedTarget) ||
+      poolIdx.activeByEmail.get(cleanTarget) ||
+      poolIdx.activeByEmail.get(cleanStripped) ||
+      null;
+    if (targetEmp && (!isActiveEmployee(targetEmp) || !isProgramImplementation(targetEmp))) return false;
+
+    const matchesCurrentId = (candidateId) => {
+      const c = String(candidateId || "").trim().toLowerCase();
+      const s = stripDivisionSuffix(c).toLowerCase();
+      return Boolean(c && (selfIds.has(c) || selfIds.has(s)));
+    };
+    const matchesTargetId = (candidateId) => {
+      const c = String(candidateId || "").trim().toLowerCase();
+      const s = stripDivisionSuffix(c).toLowerCase();
+      return Boolean(c && (c === cleanTarget || c === cleanStripped || s === cleanTarget || s === cleanStripped));
+    };
+
+    const tree = dynamicTree || window.TEAM_PERFORMANCE_TREE || {};
+    const allDivs = [
+      ...(tree.mhDivisions || []),
+      ...(tree.chDivisions || []),
+      ...(tree.mpDivisions || []),
+      ...(tree.brDivisions || [])
+    ];
+
+    const revokedSet = new Set((hierarchyAccessConfig.revokedHierarchyEmails || []).map(e => String(e || "").trim().toLowerCase()).filter(Boolean));
+
+    const ownedDivs = allDivs.filter(div => {
+      const divRoleId = String(div.divisionRoleId || "").trim();
+      if (!divRoleId || /^vacant-/i.test(divRoleId)) return false;
+      if (!isActualDivisionManager(currentEmp) && !/division\s*manager/i.test(div.divisionRole || "")) return false;
+      return matchesCurrentId(divRoleId) ||
+        (isActualDivisionManager(currentEmp) && currentEmpName && String(div.divisionLead || "").trim().toLowerCase() === currentEmpName);
+    });
+
+    const isDM = isActualDivisionManager(currentEmp) || ownedDivs.length > 0;
+    if (isDM) {
+      if (hierarchyAccessConfig.dmCanEditPmPo === false || revokedSet.has(user.email)) return false;
+      // A DM cannot edit another DM card
+      if (targetEmp && isActualDivisionManager(targetEmp)) return false;
+      if (allDivs.some(div => matchesTargetId(div.divisionRoleId))) return false;
+
+      for (const div of ownedDivs) {
+        for (const pm of (div.pmColumns || [])) {
+          if (matchesTargetId(pm.roleId) || matchesTargetId(pm.pmId)) return true;
+          for (const dst of (pm.districts || [])) {
+            for (const po of (dst.pos || [])) {
+              if (matchesTargetId(po.roleId)) return true;
+            }
+          }
+        }
+      }
+      if (targetEmp && isDescendantInReportingChain(targetEmp, currentEmp, poolIdx)) return true;
+      return false;
+    }
+
+    const ownedPmCols = [];
+    for (const div of allDivs) {
+      for (const pm of (div.pmColumns || [])) {
+        if (pm.isVacant) continue;
+        if (
+          matchesCurrentId(pm.roleId) ||
+          matchesCurrentId(pm.pmId) ||
+          (isProgramManagerRole(currentEmp) && currentEmpName && String(pm.name || "").trim().toLowerCase() === currentEmpName)
+        ) {
+          ownedPmCols.push(pm);
+        }
+      }
+    }
+
+    const isPM = isProgramManagerRole(currentEmp) || ownedPmCols.length > 0;
+    if (isPM) {
+      if (hierarchyAccessConfig.pmCanEditPo === false || revokedSet.has(user.email)) return false;
+      // A PM can only edit POs under them — never DMs or PMs (including themselves)
+      if (targetEmp && (isActualDivisionManager(targetEmp) || isProgramManagerRole(targetEmp))) return false;
+      if (allDivs.some(div => matchesTargetId(div.divisionRoleId) || (div.pmColumns || []).some(pm => matchesTargetId(pm.roleId) || matchesTargetId(pm.pmId)))) {
+        return false;
+      }
+
+      for (const pm of ownedPmCols) {
+        for (const dst of (pm.districts || [])) {
+          for (const po of (dst.pos || [])) {
+            if (matchesTargetId(po.roleId)) return true;
+          }
+        }
+      }
+      if (targetEmp && isDescendantInReportingChain(targetEmp, currentEmp, poolIdx)) return true;
+      return false;
+    }
+
+    return false;
+  }
+
   function updateToolbarAdminUI() {
     const btn = document.getElementById("tpManageEditorsBtn");
     if (btn) {
@@ -1700,8 +1920,9 @@
     }
   }
 
-  function updateModalEditControlsVisibility() {
-    const canEdit = canEditUser;
+  function updateModalEditControlsVisibility(roleIdOverride) {
+    const targetId = roleIdOverride !== undefined ? roleIdOverride : currentModalRoleId;
+    const canEdit = targetId ? canEditTarget(targetId) : canEditUser;
 
     const editGoalsBtn = document.getElementById("tpEditGoalsBtn");
     if (editGoalsBtn) editGoalsBtn.style.display = canEdit ? "inline-flex" : "none";
@@ -1726,7 +1947,305 @@
     }
   }
 
-  function openEditorsModal() {
+  function getHierarchyManagerEntries() {
+    const poolIdx = buildPoolIndex();
+    const activeProgStaff = poolIdx.active.filter(isProgramImplementation);
+    const revokedSet = new Set((hierarchyAccessConfig.revokedHierarchyEmails || []).map(e => String(e || "").trim().toLowerCase()).filter(Boolean));
+    const byEmail = new Map();
+
+    const toStateCode = (val) => {
+      const s = String(val || "").trim();
+      const l = s.toLowerCase();
+      if (l.includes("maha")) return "MH";
+      if (l.includes("chhatt")) return "CH";
+      if (l.includes("madhya")) return "MP";
+      if (l.includes("bihar")) return "BR";
+      return s;
+    };
+
+    const addEntry = (emp, roleBadge, scopeOverride) => {
+      if (!emp || !isActiveEmployee(emp)) return;
+      const email = getEmpEmail(emp);
+      if (!email) return;
+      const existing = byEmail.get(email);
+      if (existing && existing.roleBadge === "DM" && roleBadge !== "DM") return;
+      const stateCode = toStateCode(emp.State);
+      const scopeParts = [emp.Division, stateCode].map(v => String(v || "").trim()).filter(Boolean);
+      const scopeLabel = scopeOverride || scopeParts.join(" · ") || "Program Implementation";
+      const isIndividuallyRevoked = revokedSet.has(email);
+      const isTierDisabled = roleBadge === "DM"
+        ? hierarchyAccessConfig.dmCanEditPmPo === false
+        : hierarchyAccessConfig.pmCanEditPo === false;
+      byEmail.set(email, {
+        name: getEmpName(emp) || email,
+        email,
+        roleBadge,
+        scopeLabel,
+        stateFull: String(emp.State || "").trim(),
+        isIndividuallyRevoked,
+        isTierDisabled
+      });
+    };
+
+    activeProgStaff.forEach(emp => {
+      if (isActualDivisionManager(emp)) addEntry(emp, "DM");
+      else if (isProgramManagerRole(emp)) addEntry(emp, "PM");
+    });
+
+    const tree = dynamicTree || window.TEAM_PERFORMANCE_TREE || {};
+    const allDivs = [
+      ...(tree.mhDivisions || []),
+      ...(tree.chDivisions || []),
+      ...(tree.mpDivisions || []),
+      ...(tree.brDivisions || [])
+    ];
+    allDivs.forEach(div => {
+      const divScope = [div.divisionTitle, div.state].filter(Boolean).join(" · ");
+      const divId = String(div.divisionRoleId || "").trim();
+      if (divId && !/^vacant-/i.test(divId)) {
+        const dmEmp = poolIdx.byId.get(divId) ||
+          (div.divisionLead ? poolIdx.activeByName.get(String(div.divisionLead).trim().toLowerCase()) : null);
+        if (dmEmp && isActiveEmployee(dmEmp) && (/division\s*manager/i.test(div.divisionRole || "") || isActualDivisionManager(dmEmp))) {
+          addEntry(dmEmp, "DM", divScope);
+        }
+      }
+      (div.pmColumns || []).forEach(pm => {
+        if (!pm || pm.isVacant) return;
+        const rawPmId = stripDivisionSuffix(pm.roleId || pm.pmId);
+        const pmEmp = (rawPmId ? poolIdx.byId.get(rawPmId) : null) ||
+          (pm.name ? poolIdx.activeByName.get(String(pm.name).trim().toLowerCase()) : null);
+        if (pmEmp && isActiveEmployee(pmEmp) && !/\bcoo\b|state\s*lead/i.test(getEmpDesig(pmEmp))) {
+          addEntry(pmEmp, isActualDivisionManager(pmEmp) ? "DM" : "PM", divScope);
+        }
+      });
+    });
+
+    return [...byEmail.values()].sort((a, b) => {
+      if (a.roleBadge !== b.roleBadge) return a.roleBadge === "DM" ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+  }
+
+  function syncHierarchyFilterButtons() {
+    const map = [
+      ["tpHierFilterAll", "all"],
+      ["tpHierFilterDM", "DM"],
+      ["tpHierFilterPM", "PM"],
+      ["tpHierFilterRevoked", "revoked"]
+    ];
+    map.forEach(([id, key]) => {
+      const btn = document.getElementById(id);
+      if (!btn) return;
+      const active = hierarchyRoleFilter === key;
+      btn.classList.toggle("active", active);
+      if (typeof btn.setAttribute === "function") {
+        btn.setAttribute("aria-pressed", active ? "true" : "false");
+      }
+    });
+  }
+
+  function renderHierarchyEditorsList() {
+    const dmToggle = document.getElementById("tpToggleDmEdit");
+    if (dmToggle) dmToggle.checked = hierarchyAccessConfig.dmCanEditPmPo !== false;
+    const pmToggle = document.getElementById("tpTogglePmEdit");
+    if (pmToggle) pmToggle.checked = hierarchyAccessConfig.pmCanEditPo !== false;
+
+    const clearBtn = document.getElementById("tpHierarchySearchClear");
+    if (clearBtn) clearBtn.style.display = hierarchySearchQuery ? "inline-flex" : "none";
+    syncHierarchyFilterButtons();
+
+    const container = document.getElementById("tpHierarchyEditorsList");
+    const countEl = document.getElementById("tpHierarchyActiveCount");
+    const tabCountEl = document.getElementById("tpHierarchyTabCount");
+    const entries = getHierarchyManagerEntries();
+    const activeCount = entries.filter(e => !e.isIndividuallyRevoked && !e.isTierDisabled).length;
+    const revokedCount = entries.length - activeCount;
+
+    if (tabCountEl) tabCountEl.textContent = String(entries.length);
+    if (countEl) countEl.textContent = `${activeCount} active · ${revokedCount} revoked`;
+    if (!container) return;
+
+    const q = hierarchySearchQuery.toLowerCase();
+    const filtered = entries.filter(entry => {
+      if (hierarchyRoleFilter === "DM" && entry.roleBadge !== "DM") return false;
+      if (hierarchyRoleFilter === "PM" && entry.roleBadge !== "PM") return false;
+      if (hierarchyRoleFilter === "revoked" && !entry.isIndividuallyRevoked) return false;
+      if (q) {
+        const hay = `${entry.name} ${entry.email} ${entry.scopeLabel} ${entry.stateFull || ""} ${entry.roleBadge}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (filtered.length === 0) {
+      const emptyMsg = entries.length === 0
+        ? "No active Division Managers or Program Managers found."
+        : "No matching Division Managers or Program Managers found.";
+      container.innerHTML = `<div class="tp-empty-editors">${emptyMsg}</div>`;
+      return;
+    }
+
+    container.innerHTML = filtered.map(entry => {
+      const initials = (entry.name.split(/\s+/).map(p => p[0]).join("").substring(0, 2) || entry.roleBadge).toUpperCase();
+      const badgeClass = entry.roleBadge === "DM"
+        ? "tp-hierarchy-role-badge tp-hierarchy-role-badge--dm"
+        : "tp-hierarchy-role-badge tp-hierarchy-role-badge--pm";
+      const scopePrefix = entry.roleBadge === "DM" ? "Edits PMs & POs" : "Edits POs";
+      const scopeText = `${scopePrefix} · ${entry.scopeLabel}`;
+      let statusHtml = `<span class="tp-hierarchy-status tp-hierarchy-status-active">Active</span>`;
+      if (entry.isIndividuallyRevoked) {
+        statusHtml = `<span class="tp-hierarchy-status tp-hierarchy-status-revoked">Revoked</span>`;
+      } else if (entry.isTierDisabled) {
+        statusHtml = `<span class="tp-hierarchy-status tp-hierarchy-status-disabled">Disabled by tier rule</span>`;
+      }
+      const actionBtn = entry.isIndividuallyRevoked
+        ? `<button type="button" class="tp-btn-restore" onclick="window.TeamPerformance.restoreHierarchyAccess('${esc(entry.email)}')" title="Restore hierarchy edit access">Restore</button>`
+        : `<button type="button" class="tp-btn-revoke" onclick="window.TeamPerformance.revokeHierarchyAccess('${esc(entry.email)}')" title="Revoke hierarchy edit access">Revoke</button>`;
+      return `
+        <div class="tp-editor-item">
+          <div class="tp-editor-item-left">
+            <div class="tp-editor-avatar">${esc(initials)}</div>
+            <div class="tp-editor-info">
+              <div class="tp-editor-name">${esc(entry.name)} <span class="${badgeClass}">${esc(entry.roleBadge)}</span> <span style="font-size:11px; font-weight:normal; color:#64748B;">&middot; ${esc(scopeText)}</span></div>
+              <div class="tp-editor-email">${esc(entry.email)}</div>
+            </div>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px;">
+            ${statusHtml}
+            ${actionBtn}
+          </div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  function resetEditorsModalScrollTop() {
+    const bodyEl = document.querySelector("#tpEditorsModal .tp-modal-body");
+    if (bodyEl) bodyEl.scrollTop = 0;
+  }
+
+  function switchEditorsTab(tab) {
+    const nextTab = tab === "hierarchy" ? "hierarchy" : "global";
+    activeEditorsTab = nextTab;
+
+    const tabGlobal = document.getElementById("tpEditorsTabGlobal");
+    const tabHierarchy = document.getElementById("tpEditorsTabHierarchy");
+    const paneGlobal = document.getElementById("tpEditorsPaneGlobal");
+    const paneHierarchy = document.getElementById("tpEditorsPaneHierarchy");
+
+    if (tabGlobal) {
+      tabGlobal.classList.toggle("active", nextTab === "global");
+      if (typeof tabGlobal.setAttribute === "function") tabGlobal.setAttribute("aria-selected", nextTab === "global" ? "true" : "false");
+    }
+    if (tabHierarchy) {
+      tabHierarchy.classList.toggle("active", nextTab === "hierarchy");
+      if (typeof tabHierarchy.setAttribute === "function") tabHierarchy.setAttribute("aria-selected", nextTab === "hierarchy" ? "true" : "false");
+    }
+    if (paneGlobal) paneGlobal.style.display = nextTab === "global" ? "block" : "none";
+    if (paneHierarchy) paneHierarchy.style.display = nextTab === "hierarchy" ? "block" : "none";
+
+    resetEditorsModalScrollTop();
+    renderEditorsList();
+    renderHierarchyEditorsList();
+  }
+
+  function onGlobalEditorSearch(val) {
+    globalEditorSearchQuery = String(val || "").trim();
+    renderEditorsList();
+  }
+
+  function onHierarchySearch(val) {
+    hierarchySearchQuery = String(val || "").trim();
+    const clearBtn = document.getElementById("tpHierarchySearchClear");
+    if (clearBtn) clearBtn.style.display = hierarchySearchQuery ? "inline-flex" : "none";
+    renderHierarchyEditorsList();
+  }
+
+  function clearHierarchySearch() {
+    hierarchySearchQuery = "";
+    const input = document.getElementById("tpHierarchySearchInput");
+    if (input) input.value = "";
+    const clearBtn = document.getElementById("tpHierarchySearchClear");
+    if (clearBtn) clearBtn.style.display = "none";
+    renderHierarchyEditorsList();
+  }
+
+  function setHierarchyFilter(filter) {
+    const allowed = new Set(["all", "DM", "PM", "revoked"]);
+    hierarchyRoleFilter = allowed.has(filter) ? filter : "all";
+    syncHierarchyFilterButtons();
+    renderHierarchyEditorsList();
+  }
+
+  async function updateHierarchyAccessConfig(nextConfig, successMsg) {
+    if (!isAdminUser) {
+      toast("Access restricted: Only IT Administrators can manage hierarchy permissions.", "error");
+      return false;
+    }
+    const prevConfig = normalizeHierarchyConfig(hierarchyAccessConfig);
+    hierarchyAccessConfig = normalizeHierarchyConfig(nextConfig);
+    saveLocalHierarchyConfig();
+    renderHierarchyEditorsList();
+    updateModalEditControlsVisibility();
+
+    if (window.SmartGoalsAccessConfig && typeof window.SmartGoalsAccessConfig.save === "function") {
+      try {
+        await window.SmartGoalsAccessConfig.save(hierarchyAccessConfig);
+      } catch (e) {
+        console.error("[TeamPerformance] Failed to save hierarchy access config:", e);
+        hierarchyAccessConfig = prevConfig;
+        saveLocalHierarchyConfig();
+        renderHierarchyEditorsList();
+        updateModalEditControlsVisibility();
+        toast("Failed to save hierarchy access settings to cloud: " + ((e && e.message) || "Please try again."), "error");
+        return false;
+      }
+    }
+    if (successMsg) toast(successMsg);
+    return true;
+  }
+
+  async function toggleHierarchyRule(tier, enabled) {
+    const key = String(tier || "").trim().toLowerCase();
+    const isOn = Boolean(enabled);
+    if (key === "dm") {
+      return updateHierarchyAccessConfig(
+        { ...hierarchyAccessConfig, dmCanEditPmPo: isOn },
+        isOn ? "DM hierarchy edit access enabled." : "DM hierarchy edit access disabled."
+      );
+    }
+    if (key === "pm") {
+      return updateHierarchyAccessConfig(
+        { ...hierarchyAccessConfig, pmCanEditPo: isOn },
+        isOn ? "PM hierarchy edit access enabled." : "PM hierarchy edit access disabled."
+      );
+    }
+    return false;
+  }
+
+  async function revokeHierarchyAccess(email) {
+    const cleanEmail = String(email || "").trim().toLowerCase();
+    if (!cleanEmail) return false;
+    const set = new Set(hierarchyAccessConfig.revokedHierarchyEmails || []);
+    set.add(cleanEmail);
+    return updateHierarchyAccessConfig(
+      { ...hierarchyAccessConfig, revokedHierarchyEmails: [...set] },
+      `Revoked hierarchy edit access for ${cleanEmail}`
+    );
+  }
+
+  async function restoreHierarchyAccess(email) {
+    const cleanEmail = String(email || "").trim().toLowerCase();
+    if (!cleanEmail) return false;
+    const set = new Set(hierarchyAccessConfig.revokedHierarchyEmails || []);
+    set.delete(cleanEmail);
+    return updateHierarchyAccessConfig(
+      { ...hierarchyAccessConfig, revokedHierarchyEmails: [...set] },
+      `Restored hierarchy edit access for ${cleanEmail}`
+    );
+  }
+
+  async function openEditorsModal() {
     if (!isAdminUser) {
       toast("Access restricted: Only IT Administrators can manage editors.", "error");
       return;
@@ -1736,8 +2255,19 @@
       modal.style.display = "flex";
       modal.classList.add("open");
       lockBackgroundScroll();
-      renderEditorsList();
+      resetEditorsModalScrollTop();
+      switchEditorsTab(activeEditorsTab || "global");
       populateStaffEmailDropdown();
+      const focusTarget = activeEditorsTab === "hierarchy"
+        ? (document.getElementById("tpHierarchySearchInput") || document.getElementById("tpEditorsTabHierarchy"))
+        : document.getElementById("tpNewEditorEmail");
+      if (focusTarget && typeof focusTarget.focus === "function") {
+        setTimeout(() => focusTarget.focus(), 0);
+      }
+      await Promise.all([syncFirestoreEditors(), syncFirestoreHierarchyConfig()]);
+      await checkPermissions();
+      renderEditorsList();
+      renderHierarchyEditorsList();
     }
   }
 
@@ -1753,7 +2283,7 @@
   function populateStaffEmailDropdown() {
     const dl = document.getElementById("tpStaffEmailList");
     if (!dl) return;
-    const staff = liveEmployees && liveEmployees.length ? liveEmployees : CACHED_PROGRAM_STAFF;
+    const staff = (liveEmployees && liveEmployees.length ? liveEmployees : CACHED_PROGRAM_STAFF).filter(isActiveEmployee);
     let html = "";
     staff.forEach(s => {
       const email = String(s.Email || "").trim().toLowerCase();
@@ -1767,21 +2297,36 @@
   function renderEditorsList() {
     const container = document.getElementById("tpEditorsList");
     const countEl = document.getElementById("tpEditorsCount");
-    if (!container) return;
+    const tabCountEl = document.getElementById("tpGlobalTabCount");
 
     const list = [...authorizedEditors];
     if (countEl) countEl.textContent = list.length;
+    if (tabCountEl) tabCountEl.textContent = String(list.length);
+    if (!container) return;
 
     if (list.length === 0) {
       container.innerHTML = `<div class="tp-empty-editors">No custom editors assigned. Only IT Admins currently have edit access.</div>`;
       return;
     }
 
-    let html = "";
-    list.forEach(email => {
+    const q = globalEditorSearchQuery.toLowerCase();
+    const mapped = list.map(email => {
       const emp = (liveEmployees || []).find(e => (e.Email || "").trim().toLowerCase() === email);
       const name = emp ? emp.Name : email.split("@")[0].replace(/[._-]/g, " ").replace(/\b\w/g, c => c.toUpperCase());
       const roleText = emp ? (emp.Designation || "Editor") : "Authorized Editor";
+      return { email, name, roleText };
+    }).filter(item => {
+      if (!q) return true;
+      return `${item.name} ${item.roleText} ${item.email}`.toLowerCase().includes(q);
+    });
+
+    if (mapped.length === 0) {
+      container.innerHTML = `<div class="tp-empty-editors">No matching global editors found.</div>`;
+      return;
+    }
+
+    let html = "";
+    mapped.forEach(({ email, name, roleText }) => {
       const initials = (name.split(/\s+/).map(p => p[0]).join("").substring(0, 2) || "ED").toUpperCase();
 
       html += `
@@ -1794,7 +2339,7 @@
             </div>
           </div>
           <button type="button" class="tp-btn-revoke" onclick="window.TeamPerformance.revokeEditorAccess('${esc(email)}')" title="Revoke edit access">
-            ✕ Revoke
+            Revoke
           </button>
         </div>
       `;
@@ -1869,17 +2414,28 @@
   // Shape: { [roleId]: { goals?: [], role?: string, resp?: [], priority?: [], annexures?: [] } }
   let customData = {};
 
-  // Keep an immutable snapshot of original template data for instant clean reset
+  // Official 20 roles from OLF_OrgChart_03Aug_update.html (via window.OLF_ORGCHART_DATA.roles).
+  // All other roles/employees open blank unless saved in customData; TEAM_PERFORMANCE_ROLES is intentionally ignored.
+  const OFFICIAL_ORGCHART_ROLE_IDS = new Set([
+    "ceo", "cos", "coo", "state-head", "prog-mgr", "prog-gov",
+    "prod-enable", "prog-insights", "team-dev", "finance",
+    "platform", "itops", "head-partnership", "lead-partnership",
+    "partnership-mgr", "community", "events-mgr", "marketing-mgr",
+    "strategy", "software-dev"
+  ]);
+
+  let officialOrgRoles = {};
   let originalTemplateSnapshot = {};
   try {
-    if (window.OLF_ORGCHART_DATA && window.OLF_ORGCHART_DATA.roles) {
-      window.TEAM_PERFORMANCE_ROLES = Object.assign({}, window.TEAM_PERFORMANCE_ROLES || {}, window.OLF_ORGCHART_DATA.roles);
+    const srcRoles = (window.OLF_ORGCHART_DATA && window.OLF_ORGCHART_DATA.roles) || {};
+    for (const id of OFFICIAL_ORGCHART_ROLE_IDS) {
+      if (srcRoles[id]) {
+        officialOrgRoles[id] = JSON.parse(JSON.stringify(srcRoles[id]));
+      }
     }
-    if (window.TEAM_PERFORMANCE_ROLES) {
-      originalTemplateSnapshot = JSON.parse(JSON.stringify(window.TEAM_PERFORMANCE_ROLES));
-    }
+    originalTemplateSnapshot = JSON.parse(JSON.stringify(officialOrgRoles));
   } catch (e) {
-    console.warn("[TeamPerformance] Could not snapshot original roles:", e);
+    console.warn("[TeamPerformance] Could not snapshot official orgchart roles:", e);
   }
 
   try {
@@ -1937,60 +2493,131 @@
     return desig;
   }
 
+  function getPool() {
+    return (liveEmployees && liveEmployees.length) ? liveEmployees : (CACHED_PROGRAM_STAFF || []);
+  }
+
+  function getEmpEmail(emp) {
+    return normalizeEmail(emp && (emp.Email ?? emp.email));
+  }
+
+  function getEmpName(emp) {
+    return String((emp && (emp.Name ?? emp.name)) || "").trim();
+  }
+
+  function getEmpDesig(emp) {
+    return String((emp && (emp.Designation ?? emp.designation)) || "").trim();
+  }
+
+  function getEmpDept(emp) {
+    return String((emp && (emp.Dept ?? emp.Department ?? emp.department)) || "").trim();
+  }
+
+  function getEmpMgrRef(emp) {
+    return String(
+      (emp && (emp["Reporting manager"] ?? emp["Reporting Manager"] ?? emp.reportingManager ?? emp.ReportingManager)) || ""
+    ).trim().toLowerCase();
+  }
+
   function isActiveEmployee(emp) {
     if (!emp) return false;
+    if (emp.active === false || emp.isActive === false) return false;
     const s = String(
       emp.Status ?? emp["Employee status"] ?? emp.status ?? emp["Employee Status"] ?? emp.employeeStatus ?? ""
     ).trim().toLowerCase();
-    return s !== "inactive" && s !== "disabled" && s !== "resigned" && s !== "left" && s !== "terminated";
+    return s !== "inactive" && s !== "disabled" && s !== "resigned" && s !== "left" && s !== "terminated" && s !== "exited";
+  }
+
+  function buildPoolIndex(poolInput) {
+    const pool = poolInput || getPool();
+    const active = [];
+    const inactive = [];
+    const activeByEmail = new Map();
+    const activeByName = new Map();
+    const inactiveByEmail = new Map();
+    const inactiveByName = new Map();
+    const byId = new Map();
+
+    for (const emp of pool) {
+      if (!emp) continue;
+      if (emp.id) byId.set(emp.id, emp);
+      const em = getEmpEmail(emp);
+      const nm = getEmpName(emp).toLowerCase();
+      if (isActiveEmployee(emp)) {
+        active.push(emp);
+        if (em && !activeByEmail.has(em)) activeByEmail.set(em, emp);
+        if (nm && !activeByName.has(nm)) activeByName.set(nm, emp);
+      } else {
+        inactive.push(emp);
+        if (em && !inactiveByEmail.has(em)) inactiveByEmail.set(em, emp);
+        if (nm && !inactiveByName.has(nm)) inactiveByName.set(nm, emp);
+      }
+    }
+    return { pool, active, inactive, activeByEmail, activeByName, inactiveByEmail, inactiveByName, byId };
+  }
+
+  function getActiveReporteesFor(refs, idx) {
+    const poolIdx = idx || buildPoolIndex();
+    const refSet = new Set(
+      (Array.isArray(refs) ? refs : [refs])
+        .map(r => String(r || "").trim().toLowerCase())
+        .filter(Boolean)
+    );
+    if (!refSet.size) return [];
+    return poolIdx.active.filter(e => refSet.has(getEmpMgrRef(e)));
   }
 
   function isActualDivisionManager(emp) {
     if (!emp) return false;
-    const desig = String(emp.Designation || "").trim().toLowerCase();
-    const dept = String(emp.Dept || "").trim().toLowerCase();
+    const desig = getEmpDesig(emp).toLowerCase();
+    const dept = getEmpDept(emp).toLowerCase();
     return desig.includes("division manager") || (desig.includes("manager") && dept.includes("div"));
   }
 
   function isProgramImplementation(emp) {
-    return /program\s*implementation/i.test(String((emp || {})["Dept"] || ""));
+    return /program\s*implementation/i.test(getEmpDept(emp));
   }
 
   function resolveManagerName(staffMember, defaultManager) {
     if (!staffMember) return defaultManager || "Leadership";
-    const mgrVal = staffMember["Reporting manager"] || staffMember["Reporting Manager"] || staffMember.reportingManager;
+    const mgrVal = staffMember["Reporting manager"] || staffMember["Reporting Manager"] || staffMember.reportingManager || staffMember.ReportingManager;
     if (!mgrVal) return defaultManager || "Leadership";
 
     const sVal = String(mgrVal).trim();
     if (!sVal || sVal.toLowerCase() === "guest") return defaultManager || "Leadership";
 
+    const normRef = sVal.toLowerCase();
+    const pool = getPool();
+    const activeMatch = pool.find(e => isActiveEmployee(e) && (getEmpEmail(e) === normRef || getEmpName(e).toLowerCase() === normRef));
+    if (activeMatch) return getEmpName(activeMatch) || sVal;
+
+    const inactiveMatch = pool.find(e => !isActiveEmployee(e) && (getEmpEmail(e) === normRef || getEmpName(e).toLowerCase() === normRef));
+    if (inactiveMatch) return "Vacant (Interim)";
+
     if (!sVal.includes("@") && sVal.length > 1) {
       return sVal;
     }
 
-    const normEmail = normalizeEmail(sVal);
-    const pool = (liveEmployees && liveEmployees.length) ? liveEmployees : (CACHED_PROGRAM_STAFF || []);
-    const found = pool.find(e => normalizeEmail(e.Email) === normEmail);
-    if (found && found.Name) return found.Name.trim();
-
-    if (normEmail.includes("prashant")) return "Prashant Patil";
-    if (normEmail.includes("priyanshi")) return "Priyanshi Arora";
-    if (normEmail.includes("vaidehi")) return "Vaidehi M Shhalu";
-    if (normEmail.includes("sowmya")) return "Sowmya Srinivasan";
-    if (normEmail.includes("craig")) return "Craig H Dsouza";
-    if (normEmail.includes("bharat")) return "Bharat Sinha";
-    if (normEmail.includes("vishvajit")) return "Vishvajit G Pawar";
-    if (normEmail.includes("manoj")) return "Manoj C Girase";
-    if (normEmail.includes("vishal")) return "Vishal J Dahat";
-    if (normEmail.includes("amol.k")) return "Amol Kukade";
-    if (normEmail.includes("shrikant")) return "Shrikant S Sawant";
-    if (normEmail.includes("jeetendra")) return "Jeetendra Singh";
-    if (normEmail.includes("sanjay")) return "Sanjay Sharma";
-    if (normEmail.includes("rahul")) return "Rahul S Patil";
-    if (normEmail.includes("raghunath")) return "Raghunath Wankhade";
-    if (normEmail.includes("mohan")) return "Mohan Suralkar";
-    if (normEmail.includes("somnath")) return "Somnath Swami";
-    if (normEmail.includes("abhijeet")) return "Abhijeet L Vaidhay";
+    if (!hasLiveFirestoreEmployees) {
+      if (normRef.includes("prashant")) return "Prashant Patil";
+      if (normRef.includes("priyanshi")) return "Priyanshi Arora";
+      if (normRef.includes("vaidehi")) return "Vaidehi M Shhalu";
+      if (normRef.includes("sowmya")) return "Sowmya Srinivasan";
+      if (normRef.includes("craig")) return "Craig H Dsouza";
+      if (normRef.includes("bharat")) return "Bharat Sinha";
+      if (normRef.includes("vishvajit")) return "Vishvajit G Pawar";
+      if (normRef.includes("manoj")) return "Manoj C Girase";
+      if (normRef.includes("vishal")) return "Vishal J Dahat";
+      if (normRef.includes("amol.k")) return "Amol Kukade";
+      if (normRef.includes("shrikant")) return "Shrikant S Sawant";
+      if (normRef.includes("jeetendra")) return "Jeetendra Singh";
+      if (normRef.includes("sanjay")) return "Sanjay Sharma";
+      if (normRef.includes("rahul")) return "Rahul S Patil";
+      if (normRef.includes("raghunath")) return "Raghunath Wankhade";
+      if (normRef.includes("mohan")) return "Mohan Suralkar";
+      if (normRef.includes("somnath")) return "Somnath Swami";
+      if (normRef.includes("abhijeet")) return "Abhijeet L Vaidhay";
+    }
 
     return defaultManager || sVal;
   }
@@ -1998,17 +2625,29 @@
   // --- Dynamic Tree Construction (100% Data-Driven Hierarchy) ---
 
   function buildOperationalTree(staffList) {
-    const activeStaff = (staffList && staffList.length ? staffList : CACHED_PROGRAM_STAFF)
-      .filter(isActiveEmployee)
-      .filter(isProgramImplementation);
+    const fullPool = (staffList && staffList.length ? staffList : CACHED_PROGRAM_STAFF);
+    const poolIdx = buildPoolIndex(fullPool);
+    const activeStaff = poolIdx.active.filter(isProgramImplementation);
 
     const byEmail = new Map();
+    const byName = new Map();
     const byId = new Map();
     activeStaff.forEach(s => {
-      const em = normalizeEmail(s.Email);
+      const em = getEmpEmail(s);
+      const nm = getEmpName(s).toLowerCase();
       if (em) byEmail.set(em, s);
+      if (nm && !byName.has(nm)) byName.set(nm, s);
       if (s.id) byId.set(s.id, s);
     });
+
+    function findMgrEntry(mgrRef) {
+      if (!mgrRef) return null;
+      const activeMgr = byEmail.get(mgrRef) || byName.get(mgrRef) || poolIdx.activeByEmail.get(mgrRef) || poolIdx.activeByName.get(mgrRef);
+      if (activeMgr) return { emp: activeMgr, isVacant: false };
+      const inactiveMgr = poolIdx.inactiveByEmail.get(mgrRef) || poolIdx.inactiveByName.get(mgrRef);
+      if (inactiveMgr) return { emp: inactiveMgr, isVacant: true };
+      return null;
+    }
 
     const placedStaffIds = new Set();
 
@@ -2033,8 +2672,8 @@
           reportingManager: pmManagerName || "Program Manager",
           pos: poList.map(po => ({
             roleId: po.id,
-            cleanName: po.Name,
-            name: `${po.Name} · ${shortDesignation(po.Designation)}`,
+            cleanName: getEmpName(po),
+            name: `${getEmpName(po)} · ${shortDesignation(po.Designation)}`,
             designation: po.Designation || "Project Officer",
             reportingManager: resolveManagerName(po, pmManagerName || "Program Manager")
           }))
@@ -2054,7 +2693,7 @@
       if (geoCheck.includes("sambhajinagar") || geoCheck.includes("aurangabad") || geoCheck.includes("csn")) return "csn";
       if (geoCheck.includes("nashik") || geoCheck.includes("konkan")) return "nashik-konkan";
 
-      const mgrEmail = normalizeEmail(emp["Reporting manager"] || emp["Reporting Manager"]);
+      const mgrEmail = getEmpMgrRef(emp);
       if (mgrEmail === "manoj@openlinksfoundation.org" || mgrEmail === "rahul@openlinksfoundation.org") return "pune";
       if (mgrEmail === "vishal@openlinksfoundation.org" || mgrEmail === "nitesh.olf@gmail.com") return "nagpur";
       if (mgrEmail === "amol.k@openlinksfoundation.org" || mgrEmail === "raghunath@openlinksfoundation.org" || mgrEmail === "mohan@openlinksfoundation.org") return "amravati";
@@ -2074,21 +2713,22 @@
     // --- 1. MAHARASHTRA (MH) ---
     const mhStaff = activeStaff.filter(s => {
       const st = String(s.State || "").trim().toLowerCase();
-      return st.includes("maha") || (!st && normalizeEmail(s["Reporting manager"] || "").includes("openlinks") && !st.includes("chhatt") && !st.includes("madhya") && !st.includes("bihar"));
+      return st.includes("maha") || (!st && getEmpMgrRef(s).includes("openlinks") && !st.includes("chhatt") && !st.includes("madhya") && !st.includes("bihar"));
     });
 
-    const coo = mhStaff.find(e => /coo/i.test(e.Dept) || /coo/i.test(e.Designation)) || {
-      Name: "Vishvajit G Pawar",
-      Designation: "COO",
-      id: "OLF-23-010"
-    };
-    placedStaffIds.add(coo.id);
+    const activeCoo = mhStaff.find(e => /coo|state\s*lead/i.test(getEmpDesig(e)) || /coo/i.test(getEmpDept(e))) ||
+      poolIdx.active.find(e => matchesRoleHolder(e, "coo"));
+    const hasInactiveCoo = poolIdx.inactive.some(e => matchesRoleHolder(e, "coo") || /coo|state\s*lead/i.test(getEmpDesig(e)) || /coo/i.test(getEmpDept(e)));
+    const coo = activeCoo || ((hasInactiveCoo || hasLiveFirestoreEmployees)
+      ? { Name: "Vacant (Interim)", Designation: "State Lead (Vacant / Interim)", id: "vacant-statelead", isVacant: true }
+      : { Name: "Vishvajit G Pawar", Designation: "COO", id: "OLF-23-010" });
+    if (coo.id && !coo.isVacant) placedStaffIds.add(coo.id);
 
     const mhDivConfigs = [
       { id: "pune", title: "Pune Division", leadEmail: "manoj@openlinksfoundation.org", defaultLeadName: "Manoj C Girase", roleId: "dm-pune", role: "Associate Division Manager" },
       { id: "nagpur", title: "Nagpur Division", leadEmail: "vishal@openlinksfoundation.org", defaultLeadName: "Vishal J Dahat", roleId: "dm-nagpur", role: "Sr. Program Manager & Division Manager" },
       { id: "amravati", title: "Amravati Division", leadEmail: "amol.k@openlinksfoundation.org", defaultLeadName: "Amol Kukade", roleId: "dm-amravati", role: "Division Manager" },
-      { id: "csn", title: "Chhatrapati Sambhajinagar Division", leadEmail: null, defaultLeadName: "Vacant", roleId: "dm-csn", role: "Division Manager (Vacant)" },
+      { id: "csn", title: "Chhatrapati Sambhajinagar Division", leadEmail: null, defaultLeadName: "Vacant (Interim)", roleId: "dm-csn", role: "Division Manager (Vacant)" },
       { id: "nashik-konkan", title: "Nashik & Konkan Division", leadEmail: "shrikant@openlinksfoundation.org", defaultLeadName: "Shrikant S Sawant", roleId: "dm-nashik", role: "Division Manager" }
     ];
 
@@ -2100,58 +2740,68 @@
 
     mhStaff.forEach(e => {
       if (e.id === coo.id) return;
-      const mgrEmail = normalizeEmail(e["Reporting manager"] || e["Reporting Manager"]);
-      const mgr = byEmail.get(mgrEmail);
-      if (!mgr) {
+      const mgrRef = getEmpMgrRef(e);
+      const mgrInfo = findMgrEntry(mgrRef);
+      if (!mgrInfo) {
         mhUnassigned.push(e);
         return;
       }
 
-      // If reporting to Manoj Girase from CSN division, align under CSN Associate PM Somnath Swami
-      if (mgrEmail === "manoj@openlinksfoundation.org" && String(e.Division || "").includes("Sambhajinagar") && e.Email !== "somnathswami.olf@gmail.com") {
+      // If reporting to Manoj Girase from CSN division, align under CSN Associate PM Somnath Swami if active
+      if (mgrRef === "manoj@openlinksfoundation.org" && String(e.Division || "").includes("Sambhajinagar") && getEmpEmail(e) !== "somnathswami.olf@gmail.com") {
         const swami = byEmail.get("somnathswami.olf@gmail.com");
         if (swami) {
-          if (!mhManagersMap.has("somnathswami.olf@gmail.com")) mhManagersMap.set("somnathswami.olf@gmail.com", { mgr: swami, subs: [] });
+          if (!mhManagersMap.has("somnathswami.olf@gmail.com")) mhManagersMap.set("somnathswami.olf@gmail.com", { mgr: swami, isVacant: false, subs: [] });
           mhManagersMap.get("somnathswami.olf@gmail.com").subs.push(e);
           return;
         }
       }
 
-      if (!mhManagersMap.has(mgrEmail)) {
-        mhManagersMap.set(mgrEmail, { mgr: mgr, subs: [] });
+      const mgrKey = mgrInfo.isVacant
+        ? `vacant:${getEmpEmail(mgrInfo.emp) || slugify(getEmpName(mgrInfo.emp)) || mgrInfo.emp.id}`
+        : (getEmpEmail(mgrInfo.emp) || mgrInfo.emp.id);
+
+      if (!mhManagersMap.has(mgrKey)) {
+        mhManagersMap.set(mgrKey, { mgr: mgrInfo.emp, isVacant: mgrInfo.isVacant, subs: [] });
       }
-      mhManagersMap.get(mgrEmail).subs.push(e);
+      mhManagersMap.get(mgrKey).subs.push(e);
     });
 
     const swami = byEmail.get("somnathswami.olf@gmail.com");
     if (swami && !mhManagersMap.has("somnathswami.olf@gmail.com")) {
-      mhManagersMap.set("somnathswami.olf@gmail.com", { mgr: swami, subs: [] });
+      mhManagersMap.set("somnathswami.olf@gmail.com", { mgr: swami, isVacant: false, subs: [] });
     }
 
-    for (const [mgrEmail, entry] of mhManagersMap.entries()) {
+    for (const [mgrKey, entry] of mhManagersMap.entries()) {
       const mgr = entry.mgr;
-      placedStaffIds.add(mgr.id);
+      if (!entry.isVacant && mgr.id) placedStaffIds.add(mgr.id);
 
-      const directStaff = entry.subs.filter(s => !mhManagersMap.has(normalizeEmail(s.Email)));
+      const directStaff = entry.subs.filter(s => {
+        const sEm = getEmpEmail(s);
+        return !mhManagersMap.has(sEm) && !mhManagersMap.has(s.id);
+      });
       if (directStaff.length === 0 && entry.subs.length > 0) continue;
+      if (entry.isVacant && directStaff.length === 0) continue;
 
-      const divId = getDivId(mgr);
+      const divId = entry.isVacant && directStaff.length ? getDivId(directStaff[0]) : getDivId(mgr);
       let label = mgr.Designation ? mgr.Designation.replace(/\s+Track$/i, "") : "Program Manager";
-      if (/div/i.test(mgr.Dept) || /division\s*manager/i.test(mgr.Designation)) {
+      if (/div/i.test(getEmpDept(mgr)) || /division\s*manager/i.test(label)) {
         label = "Division Manager";
       }
 
-      const mgrLeadName = mgr.Name;
-      const mgrDesignation = mgr.Designation || "Program Manager";
+      const mgrLeadName = entry.isVacant ? "Vacant (Interim)" : getEmpName(mgr);
+      const mgrDesignation = entry.isVacant ? `${label} (Vacant / Interim)` : (mgr.Designation || "Program Manager");
       const mgrReportingManager = resolveManagerName(mgr, "Manoj C Girase");
-      const districts = buildDistrictCards(directStaff, mgr.id || mgrEmail, mgrLeadName);
+      const pmKeyId = entry.isVacant ? `vacant-${slugify(mgr.id || mgrKey)}` : (mgr.id || `pm-${slugify(mgrLeadName)}`);
+      const districts = buildDistrictCards(directStaff, pmKeyId, mgrLeadName);
       const pmCol = {
-        pmId: mgr.id || `pm-${slugify(mgr.Name)}`,
-        roleId: mgr.id || `pm-${slugify(mgr.Name)}`,
-        label: label,
+        pmId: pmKeyId,
+        roleId: pmKeyId,
+        label: entry.isVacant ? `${label} (Vacant)` : label,
         name: mgrLeadName,
         designation: mgrDesignation,
         reportingManager: mgrReportingManager,
+        isVacant: entry.isVacant,
         badge: `${directStaff.length} POs`,
         districts: districts
       };
@@ -2177,12 +2827,12 @@
         placedStaffIds.add(lead.id);
         const remaining = group.filter(s => s.id !== lead.id);
         const leadReporting = resolveManagerName(lead, "Division Manager");
-        const districts = buildDistrictCards(remaining.length ? remaining : [lead], lead.id, lead.Name);
+        const districts = buildDistrictCards(remaining.length ? remaining : [lead], lead.id, getEmpName(lead));
         const pmCol = {
           pmId: lead.id,
           roleId: lead.id,
           label: lead.Designation || "Program Operations",
-          name: lead.Name,
+          name: getEmpName(lead),
           designation: lead.Designation || "Program Operations",
           reportingManager: leadReporting,
           badge: "Support",
@@ -2214,27 +2864,29 @@
         }) || null;
       }
       if (leadEmp) placedStaffIds.add(leadEmp.id);
-      const isVacant = !leadEmp || String(leadEmp.Name).toLowerCase() === "vacant";
+      const isVacant = !leadEmp || getEmpName(leadEmp).toLowerCase() === "vacant";
+      const cols = divColumnsMap.get(cfg.id) || [];
+      if (hasLiveFirestoreEmployees && isVacant && cols.length === 0) return null;
       return {
         divisionId: cfg.id,
         state: "MH",
         divisionTitle: cfg.title,
-        divisionLead: isVacant ? "Interim Lead" : leadEmp.Name,
+        divisionLead: isVacant ? "Vacant (Interim)" : getEmpName(leadEmp),
         divisionRoleId: isVacant ? cfg.roleId : (leadEmp.id || cfg.roleId),
-        divisionRole: isVacant ? "Division Manager (Interim)" : (leadEmp.Designation || "Division Manager"),
-        reportingManager: leadEmp ? resolveManagerName(leadEmp, "Vishvajit G Pawar") : "Vishvajit G Pawar",
-        pmColumns: divColumnsMap.get(cfg.id) || []
+        divisionRole: isVacant ? "Division Manager (Vacant / Interim)" : (leadEmp.Designation || "Division Manager"),
+        reportingManager: leadEmp ? resolveManagerName(leadEmp, "Vishvajit G Pawar") : resolveManagerName(coo, "Vishvajit G Pawar"),
+        pmColumns: cols
       };
-    });
+    }).filter(Boolean);
 
     const mhDistCount = mhDivisions.reduce((acc, div) => acc + div.pmColumns.reduce((pa, pm) => pa + pm.districts.length, 0), 0);
     const mhPoCount = mhDivisions.reduce((acc, div) => acc + div.pmColumns.reduce((pa, pm) => pa + pm.districts.reduce((da, d) => da + d.pos.length, 0), 0), 0);
 
     const stateLead = {
-      roleId: "statelead",
-      name: coo.Name || "Vishvajit G Pawar",
+      roleId: coo.isVacant ? "vacant-statelead" : "statelead",
+      name: getEmpName(coo) || "Vacant (Interim)",
       designation: coo.Designation || "State Lead",
-      reportingManager: resolveManagerName(coo, "Prashant Patil"),
+      reportingManager: coo.isVacant ? "Leadership" : resolveManagerName(coo, "Prashant Patil"),
       title: "State Lead — Maharashtra",
       divisionsCount: mhDivisions.length,
       pmsCount: mhDivisions.reduce((acc, div) => acc + div.pmColumns.length, 0),
@@ -2255,7 +2907,7 @@
       return 10;
     }
 
-    function buildStateDivisions(stateCode, stateStaff, stateLead, preferredDivNames) {
+    function buildStateDivisions(stateCode, stateStaff, stateLeadInfo, preferredDivNames) {
       const divGroups = new Map();
       const interimStaff = [];
 
@@ -2303,45 +2955,51 @@
         const sortedByRank = [...divStaff].sort((a, b) => rankLead(b.Designation) - rankLead(a.Designation));
         let leadEmp = sortedByRank[0] || null;
 
-        let leadName = "Interim Lead";
-        let leadRole = "Division Manager (Interim)";
+        let leadName = "Vacant (Interim)";
+        let leadRole = "Division Manager (Vacant / Interim)";
         let roleId = `dm-${divId}`;
+
+        const stateLeadIsVacant = !stateLeadInfo || stateLeadInfo.isVacant;
+        const stateLeadName = stateLeadInfo ? (getEmpName(stateLeadInfo) || "Vacant (Interim)") : "Vacant (Interim)";
 
         if (leadEmp) {
           const isFormalDM = /division\s*manager/i.test(leadEmp.Designation) && !/associate/i.test(leadEmp.Designation);
           if (isFormalDM) {
-            leadName = leadEmp.Name;
+            leadName = getEmpName(leadEmp);
             leadRole = leadEmp.Designation || "Division Manager";
             roleId = leadEmp.id || `dm-${divId}`;
-          } else if (stateLead && stateLead.Name && /division\s*manager/i.test(stateLead.Designation || stateLead.designation || "")) {
-            leadName = stateLead.Name;
-            leadRole = stateLead.Designation || stateLead.designation || "Division Manager";
-            roleId = stateLead.roleId || "dm-cg";
+          } else if (!stateLeadIsVacant && stateLeadInfo && /division\s*manager/i.test(stateLeadInfo.Designation || stateLeadInfo.designation || "")) {
+            leadName = stateLeadName;
+            leadRole = stateLeadInfo.Designation || stateLeadInfo.designation || "Division Manager";
+            roleId = stateLeadInfo.id || stateLeadInfo.roleId || `dm-${divId}`;
           } else {
-            leadName = leadEmp.Name;
+            leadName = getEmpName(leadEmp);
             leadRole = `${leadEmp.Designation} / Interim Lead`;
             roleId = leadEmp.id || `dm-${divId}`;
           }
           placedStaffIds.add(leadEmp.id);
-        } else if (stateLead && stateLead.Name && /division\s*manager/i.test(stateLead.Designation || stateLead.designation || "")) {
-          leadName = stateLead.Name;
-          leadRole = stateLead.Designation || stateLead.designation || "Division Manager";
-          roleId = stateLead.roleId || "dm-cg";
+        } else if (!stateLeadIsVacant && stateLeadInfo && /division\s*manager/i.test(stateLeadInfo.Designation || stateLeadInfo.designation || "")) {
+          leadName = stateLeadName;
+          leadRole = stateLeadInfo.Designation || stateLeadInfo.designation || "Division Manager";
+          roleId = stateLeadInfo.id || stateLeadInfo.roleId || `dm-${divId}`;
         }
 
         const mgrMap = new Map();
         const unassigned = [];
 
         divStaff.forEach(emp => {
-          if (stateLead && emp.id === stateLead.id && divStaff.length > 1) {
+          if (stateLeadInfo && !stateLeadIsVacant && emp.id === stateLeadInfo.id && divStaff.length > 1) {
             return;
           }
 
-          const mgrEmail = normalizeEmail(emp["Reporting manager"] || emp["Reporting Manager"]);
-          const mgr = byEmail.get(mgrEmail);
-          if (mgr) {
-            if (!mgrMap.has(mgrEmail)) mgrMap.set(mgrEmail, { mgr, subs: [] });
-            mgrMap.get(mgrEmail).subs.push(emp);
+          const mgrRef = getEmpMgrRef(emp);
+          const mgrInfo = findMgrEntry(mgrRef);
+          if (mgrInfo) {
+            const mgrKey = mgrInfo.isVacant
+              ? `vacant:${getEmpEmail(mgrInfo.emp) || slugify(getEmpName(mgrInfo.emp)) || mgrInfo.emp.id}`
+              : (getEmpEmail(mgrInfo.emp) || mgrInfo.emp.id);
+            if (!mgrMap.has(mgrKey)) mgrMap.set(mgrKey, { mgr: mgrInfo.emp, isVacant: mgrInfo.isVacant, subs: [] });
+            mgrMap.get(mgrKey).subs.push(emp);
           } else {
             unassigned.push(emp);
           }
@@ -2350,56 +3008,53 @@
         const pmColumns = [];
         const placedInThisDiv = new Set();
 
-        for (const [mgrEmail, entry] of mgrMap.entries()) {
+        for (const [mgrKey, entry] of mgrMap.entries()) {
           const mgr = entry.mgr;
-          const directStaff = entry.subs.filter(s => !mgrMap.has(normalizeEmail(s.Email)));
+          const directStaff = entry.subs.filter(s => !mgrMap.has(getEmpEmail(s)) && !mgrMap.has(s.id));
           if (directStaff.length === 0) continue;
 
           directStaff.forEach(s => placedInThisDiv.add(s.id));
 
           let label = mgr.Designation ? mgr.Designation.replace(/\s+Track$/i, "") : "Program Manager";
-          if (/division\s*manager/i.test(mgr.Designation)) {
+          if (/division\s*manager/i.test(label)) {
             label = "Division Manager";
           }
 
-          let roleId = mgr.id || `pm-${slugify(mgr.Name)}`;
-          if (/jeetendra/i.test(mgr.Name) || mgr.id === "OLF-24-046" || (mgr.Email && mgr.Email.toLowerCase().includes("jeetendra"))) {
-            roleId = "dm-cg";
-          }
+          const mgrDisplayName = entry.isVacant ? "Vacant (Interim)" : getEmpName(mgr);
+          const pmRoleId = entry.isVacant ? `vacant-${slugify(mgr.id || mgrKey)}-${divId}` : (mgr.id || `pm-${slugify(mgrDisplayName)}`);
 
-          const districts = buildDistrictCards(directStaff, `${mgr.id || slugify(mgr.Name)}-${divId}`, mgr.Name);
+          const districts = buildDistrictCards(directStaff, `${pmRoleId}-${divId}`, mgrDisplayName);
           pmColumns.push({
-            pmId: `${mgr.id || 'pm-' + slugify(mgr.Name)}-${divId}`,
-            roleId: roleId,
-            label: label,
-            name: mgr.Name,
-            designation: mgr.Designation || "Program Manager",
+            pmId: `${pmRoleId}-${divId}`,
+            roleId: pmRoleId,
+            label: entry.isVacant ? `${label} (Vacant)` : label,
+            name: mgrDisplayName,
+            designation: entry.isVacant ? `${label} (Vacant / Interim)` : (mgr.Designation || "Program Manager"),
             reportingManager: resolveManagerName(mgr, leadName || "Division Manager"),
+            isVacant: entry.isVacant,
             badge: `${districts.length} Districts · ${directStaff.length} POs`,
             districts: districts
           });
         }
 
-        const remainingStaff = divStaff.filter(s => !placedInThisDiv.has(s.id) && (!stateLead || s.id !== stateLead.id));
+        const remainingStaff = divStaff.filter(s => !placedInThisDiv.has(s.id) && (!stateLeadInfo || stateLeadIsVacant || s.id !== stateLeadInfo.id));
         if (remainingStaff.length > 0) {
           const unplacedMgrs = remainingStaff.filter(s => rankLead(s.Designation) >= 60);
           const unplacedOthers = remainingStaff.filter(s => rankLead(s.Designation) < 60);
 
           if (unplacedOthers.length > 0) {
-            const leadForTrack = unplacedMgrs[0] || leadEmp || stateLead;
-            const leadTrackName = leadForTrack ? leadForTrack.Name : "Interim Support";
+            const leadForTrack = unplacedMgrs[0] || leadEmp || (!stateLeadIsVacant ? stateLeadInfo : null);
+            const leadTrackName = leadForTrack ? getEmpName(leadForTrack) : "Vacant (Interim)";
             const districts = buildDistrictCards(unplacedOthers, `${divId}-support`, leadTrackName);
-            let roleId = leadForTrack ? (leadForTrack.id || `pm-${slugify(leadForTrack.Name)}`) : `pm-${divId}-support`;
-            if (leadForTrack && (/jeetendra/i.test(leadForTrack.Name) || leadForTrack.id === "OLF-24-046")) {
-              roleId = "dm-cg";
-            }
+            const pmRoleId = leadForTrack ? (leadForTrack.id || `pm-${slugify(leadTrackName)}`) : `pm-${divId}-support`;
             pmColumns.push({
               pmId: `pm-${divId}-support`,
-              roleId: roleId,
-              label: leadForTrack ? `${leadForTrack.Designation || 'Support'} / Interim Support` : "Interim Support",
+              roleId: pmRoleId,
+              label: leadForTrack ? `${leadForTrack.Designation || 'Support'} / Interim Support` : "Vacant (Interim)",
               name: leadTrackName,
-              designation: leadForTrack ? (leadForTrack.Designation || "Program Operations") : "Program Operations",
-              reportingManager: resolveManagerName(leadForTrack, leadName || "Division Manager"),
+              designation: leadForTrack ? (leadForTrack.Designation || "Program Operations") : "Program Operations (Vacant / Interim)",
+              reportingManager: leadForTrack ? resolveManagerName(leadForTrack, leadName || "Division Manager") : (leadName || "Division Manager"),
+              isVacant: !leadForTrack,
               badge: `Interim Support · ${unplacedOthers.length} Staff`,
               districts: districts
             });
@@ -2407,16 +3062,13 @@
 
           if (pmColumns.length === 0 && unplacedMgrs.length > 0) {
             unplacedMgrs.forEach(pm => {
-              const districts = buildDistrictCards([pm], pm.id, pm.Name);
-              let roleId = pm.id || `pm-${slugify(pm.Name)}`;
-              if (/jeetendra/i.test(pm.Name) || pm.id === "OLF-24-046") {
-                roleId = "dm-cg";
-              }
+              const districts = buildDistrictCards([pm], pm.id, getEmpName(pm));
+              const pmRoleId = pm.id || `pm-${slugify(getEmpName(pm))}`;
               pmColumns.push({
                 pmId: pm.id,
-                roleId: roleId,
+                roleId: pmRoleId,
                 label: pm.Designation ? pm.Designation.replace(/\s+Track$/i, "") : "Program Manager",
-                name: pm.Name,
+                name: getEmpName(pm),
                 designation: pm.Designation || "Program Manager",
                 reportingManager: resolveManagerName(pm, leadName || "Division Manager"),
                 badge: `${districts.length} Districts · 1 Staff`,
@@ -2428,20 +3080,21 @@
 
         if (pmColumns.length === 0 && divStaff.length > 0) {
           const districts = buildDistrictCards(divStaff, `${divId}-all`, leadName);
-          let roleId = leadEmp ? leadEmp.id : `pm-${divId}`;
-          if (leadEmp && (/jeetendra/i.test(leadEmp.Name) || leadEmp.id === "OLF-24-046")) {
-            roleId = "dm-cg";
-          }
+          const pmRoleId = leadEmp ? leadEmp.id : `pm-${divId}`;
           pmColumns.push({
             pmId: leadEmp ? leadEmp.id : `pm-${divId}`,
-            roleId: roleId,
+            roleId: pmRoleId,
             label: leadRole,
             name: leadName,
             designation: leadRole,
-            reportingManager: leadEmp ? resolveManagerName(leadEmp, leadName) : (stateLead.Name || stateLead.name || "State Lead"),
+            reportingManager: leadEmp ? resolveManagerName(leadEmp, leadName) : stateLeadName,
             badge: `${districts.length} Districts · ${divStaff.length} Staff`,
             districts: districts
           });
+        }
+
+        if (hasLiveFirestoreEmployees && !leadEmp && divStaff.length === 0 && pmColumns.length === 0) {
+          continue;
         }
 
         divisions.push({
@@ -2451,7 +3104,7 @@
           divisionLead: leadName,
           divisionRoleId: roleId,
           divisionRole: leadRole,
-          reportingManager: leadEmp ? resolveManagerName(leadEmp, stateLead.Name || stateLead.name || "State Lead") : (stateLead.Name || stateLead.name || "State Lead"),
+          reportingManager: leadEmp ? resolveManagerName(leadEmp, stateLeadName) : stateLeadName,
           pmColumns: pmColumns
         });
       }
@@ -2461,12 +3114,12 @@
 
     // --- 2. CHHATTISGARH (CH) ---
     const chStaff = activeStaff.filter(s => String(s.State || "").trim().toLowerCase().includes("chhatt"));
-    const chLead = chStaff.find(e => /div/i.test(e.Dept) || /division\s*manager/i.test(e.Designation)) || {
-      Name: "Jeetendra Singh",
-      Designation: "Division Manager",
-      id: "OLF-24-046"
-    };
-    placedStaffIds.add(chLead.id);
+    const activeChLead = chStaff.find(e => /div/i.test(getEmpDept(e)) || /division\s*manager/i.test(getEmpDesig(e)));
+    const inactiveChLead = !activeChLead && poolIdx.inactive.find(e => String(e.State || "").trim().toLowerCase().includes("chhatt") && (/div/i.test(getEmpDept(e)) || /division\s*manager/i.test(getEmpDesig(e))));
+    const chLead = activeChLead || ((inactiveChLead || hasLiveFirestoreEmployees)
+      ? { Name: "Vacant (Interim)", Designation: "Division Manager (Vacant / Interim)", id: "vacant-dm-cg", isVacant: true }
+      : { Name: "Jeetendra Singh", Designation: "Division Manager", id: "OLF-24-046" });
+    if (chLead.id && !chLead.isVacant) placedStaffIds.add(chLead.id);
 
     const chDivisions = buildStateDivisions("CH", chStaff, chLead, ["Raipur", "Durg", "Bastar", "Bilaspur", "Surguja"]);
     const chDistCount = chDivisions.reduce((acc, div) => acc + div.pmColumns.reduce((pa, pm) => pa + pm.districts.length, 0), 0);
@@ -2474,10 +3127,10 @@
     const chPmsCount = chDivisions.reduce((acc, div) => acc + div.pmColumns.length, 0);
 
     const chRoot = {
-      roleId: "dm-cg",
-      name: chLead.Name || "Jeetendra Singh",
+      roleId: chLead.id || "dm-cg",
+      name: getEmpName(chLead) || "Vacant (Interim)",
       designation: chLead.Designation || "Division Manager",
-      reportingManager: resolveManagerName(chLead, "Vishvajit G Pawar"),
+      reportingManager: chLead.isVacant ? resolveManagerName(coo, "Vishvajit G Pawar") : resolveManagerName(chLead, "Vishvajit G Pawar"),
       title: "State Lead — Chhattisgarh",
       divisionsCount: chDivisions.length,
       pmsCount: chPmsCount,
@@ -2488,15 +3141,15 @@
 
     // --- 3. MADHYA PRADESH (MP) ---
     const mpStaff = activeStaff.filter(s => String(s.State || "").trim().toLowerCase().includes("madhya"));
-    const mpLead = mpStaff.find(e => /pm/i.test(e.Dept) || /program\s*manager/i.test(e.Designation)) || {
-      Name: "Abhijeet L Vaidhay",
-      Designation: "Program Manager",
-      id: "OLF-26-262"
-    };
-    placedStaffIds.add(mpLead.id);
+    const activeMpLead = mpStaff.find(e => /pm/i.test(getEmpDept(e)) || /program\s*manager/i.test(getEmpDesig(e)));
+    const inactiveMpLead = !activeMpLead && poolIdx.inactive.find(e => String(e.State || "").trim().toLowerCase().includes("madhya") && (/pm/i.test(getEmpDept(e)) || /program\s*manager/i.test(getEmpDesig(e))));
+    const mpLead = activeMpLead || ((inactiveMpLead || hasLiveFirestoreEmployees)
+      ? { Name: "Vacant (Interim)", Designation: "Program Manager (Vacant / Interim)", id: "vacant-pm-mp", isVacant: true }
+      : { Name: "Abhijeet L Vaidhay", Designation: "Program Manager", id: "OLF-26-262" });
+    if (mpLead.id && !mpLead.isVacant) placedStaffIds.add(mpLead.id);
 
     const mpDivisions = buildStateDivisions("MP", mpStaff, mpLead, ["Jabalpur"]);
-    if (mpDivisions.length && mpDivisions[0].divisionLead === mpLead.Name) {
+    if (mpDivisions.length && !mpLead.isVacant && mpDivisions[0].divisionLead === getEmpName(mpLead)) {
       mpDivisions[0].divisionRole = "Program Manager / Interim";
     }
     const mpDistCount = mpDivisions.reduce((acc, div) => acc + div.pmColumns.reduce((pa, pm) => pa + pm.districts.length, 0), 0);
@@ -2504,10 +3157,10 @@
     const mpPmsCount = mpDivisions.reduce((acc, div) => acc + div.pmColumns.length, 0);
 
     const mpRoot = {
-      roleId: "pm-v2",
-      name: mpLead.Name || "Abhijeet L Vaidhay",
-      designation: "Program Manager / Interim",
-      reportingManager: resolveManagerName(mpLead, "Vishvajit G Pawar"),
+      roleId: mpLead.id || "pm-v2",
+      name: getEmpName(mpLead) || "Vacant (Interim)",
+      designation: mpLead.isVacant ? "Program Manager (Vacant / Interim)" : "Program Manager / Interim",
+      reportingManager: mpLead.isVacant ? resolveManagerName(coo, "Vishvajit G Pawar") : resolveManagerName(mpLead, "Vishvajit G Pawar"),
       title: "State Operations — Madhya Pradesh",
       divisionsCount: mpDivisions.length,
       pmsCount: mpPmsCount,
@@ -2518,27 +3171,27 @@
 
     // --- 4. BIHAR (BR) ---
     const brStaff = activeStaff.filter(s => String(s.State || "").trim().toLowerCase().includes("bihar"));
-    const brLead = byEmail.get("manoj@openlinksfoundation.org") || {
-      Name: "Manoj C Girase",
-      Designation: "Associate Division Manager",
-      id: "OLF-23-017"
-    };
+    const activeBrLead = byEmail.get("manoj@openlinksfoundation.org") || brStaff.find(e => /div|pm/i.test(getEmpDept(e)) || /manager/i.test(getEmpDesig(e)));
+    const inactiveBrLead = !activeBrLead && poolIdx.inactiveByEmail.get("manoj@openlinksfoundation.org");
+    const brLead = activeBrLead || ((inactiveBrLead || hasLiveFirestoreEmployees)
+      ? { Name: "Vacant (Interim)", Designation: "Associate Division Manager (Vacant / Interim)", id: "vacant-dm-br", isVacant: true }
+      : { Name: "Manoj C Girase", Designation: "Associate Division Manager", id: "OLF-23-017" });
 
     const brDivisions = buildStateDivisions("BR", brStaff, brLead, ["Munger"]);
     if (brDivisions.length) {
-      brDivisions[0].divisionLead = brLead.Name;
-      brDivisions[0].divisionRole = "Associate Division Manager / Interim";
-      brDivisions[0].divisionRoleId = "dm-pune";
+      brDivisions[0].divisionLead = getEmpName(brLead) || "Vacant (Interim)";
+      brDivisions[0].divisionRole = brLead.isVacant ? "Associate Division Manager (Vacant / Interim)" : "Associate Division Manager / Interim";
+      brDivisions[0].divisionRoleId = brLead.id || "dm-pune";
     }
     const brDistCount = brDivisions.reduce((acc, div) => acc + div.pmColumns.reduce((pa, pm) => pa + pm.districts.length, 0), 0);
     const brPoCount = brDivisions.reduce((acc, div) => acc + div.pmColumns.reduce((pa, pm) => pa + pm.districts.reduce((da, d) => da + d.pos.length, 0), 0), 0);
     const brPmsCount = brDivisions.reduce((acc, div) => acc + div.pmColumns.length, 0);
 
     const brRoot = {
-      roleId: "dm-pune",
-      name: brLead.Name,
-      designation: "Associate Division Manager / Interim",
-      reportingManager: resolveManagerName(brLead, "Vishvajit G Pawar"),
+      roleId: brLead.id || "dm-pune",
+      name: getEmpName(brLead) || "Vacant (Interim)",
+      designation: brLead.isVacant ? "Associate Division Manager (Vacant / Interim)" : "Associate Division Manager / Interim",
+      reportingManager: brLead.isVacant ? resolveManagerName(coo, "Vishvajit G Pawar") : resolveManagerName(brLead, "Vishvajit G Pawar"),
       title: "State Operations — Bihar",
       divisionsCount: brDivisions.length,
       pmsCount: brPmsCount,
@@ -2565,45 +3218,83 @@
 
   // --- Live Data Loader ---
 
-  async function fetchLiveEmployees() {
-    // 1. Try StaffConnect in-app reader
-    if (typeof window.olfGetEmployees === "function") {
+  function fetchLiveEmployees() {
+    return (async function () {
+      // 1. Try StaffConnect in-app reader
+      if (typeof window.olfGetEmployees === "function") {
+        try {
+          const emps = await window.olfGetEmployees();
+          if (Array.isArray(emps) && emps.length > 0) {
+            hasLiveFirestoreEmployees = true;
+            console.log("[TeamPerformance] Loaded " + emps.length + " employees via window.olfGetEmployees");
+            return emps;
+          }
+        } catch (err) {
+          console.warn("[TeamPerformance] olfGetEmployees error, falling back to REST API:", err);
+        }
+      }
+
+      // 2. Try Firestore REST API directly (100% read-only)
       try {
-        const emps = await window.olfGetEmployees();
-        if (Array.isArray(emps) && emps.length > 0) {
-          console.log("[TeamPerformance] Loaded " + emps.length + " employees via window.olfGetEmployees");
-          return emps;
+        const resp = await fetch("https://firestore.googleapis.com/v1/projects/olf-staff-connect-b1d54/databases/(default)/documents/Employees?pageSize=300");
+        if (resp.ok) {
+          const json = await resp.json();
+          const docs = json.documents || [];
+          const parsed = docs.map(d => {
+            const id = d.name.split("/").pop();
+            const fields = {};
+            for (const [k, v] of Object.entries(d.fields || {})) {
+              fields[k] = v.stringValue ?? v.integerValue ?? v.booleanValue ?? (v.nullValue !== undefined ? null : JSON.stringify(v));
+            }
+            return { id, ...fields };
+          });
+          if (parsed.length > 0) {
+            hasLiveFirestoreEmployees = true;
+            console.log("[TeamPerformance] Loaded " + parsed.length + " employees via Firestore REST API");
+            return parsed;
+          }
         }
       } catch (err) {
-        console.warn("[TeamPerformance] olfGetEmployees error, falling back to REST API:", err);
+        console.warn("[TeamPerformance] Firestore REST API fetch failed, falling back to snapshot:", err);
       }
-    }
 
-    // 2. Try Firestore REST API directly (100% read-only)
+      // 3. Fallback to cached snapshot
+      return CACHED_PROGRAM_STAFF;
+    })();
+  }
+
+  const SCORECARD_FIELDS = ["goals", "role", "resp", "priority", "annexures", "updatedBy", "updatedAt"];
+
+  function persistCustomDataLocally() {
     try {
-      const resp = await fetch("https://firestore.googleapis.com/v1/projects/olf-staff-connect-b1d54/databases/(default)/documents/Employees?pageSize=300");
-      if (resp.ok) {
-        const json = await resp.json();
-        const docs = json.documents || [];
-        const parsed = docs.map(d => {
-          const id = d.name.split("/").pop();
-          const fields = {};
-          for (const [k, v] of Object.entries(d.fields || {})) {
-            fields[k] = v.stringValue ?? v.integerValue ?? v.booleanValue ?? (v.nullValue !== undefined ? null : JSON.stringify(v));
-          }
-          return { id, ...fields };
-        });
-        if (parsed.length > 0) {
-          console.log("[TeamPerformance] Loaded " + parsed.length + " employees via Firestore REST API");
-          return parsed;
-        }
-      }
-    } catch (err) {
-      console.warn("[TeamPerformance] Firestore REST API fetch failed, falling back to snapshot:", err);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(customData));
+    } catch (e) {
+      console.warn("[TeamPerformance] localStorage save failed:", e);
     }
+  }
 
-    // 3. Fallback to cached snapshot
-    return CACHED_PROGRAM_STAFF;
+  async function syncFirestoreScorecards() {
+    if (!window.SmartGoalsScorecards || typeof window.SmartGoalsScorecards.listAll !== "function") {
+      return false;
+    }
+    try {
+      const cloudMap = await window.SmartGoalsScorecards.listAll();
+      if (cloudMap && typeof cloudMap === "object") {
+        for (const [roleId, entry] of Object.entries(cloudMap)) {
+          if (!roleId || !entry || typeof entry !== "object") continue;
+          const merged = Object.assign({}, customData[roleId] || {});
+          for (const key of SCORECARD_FIELDS) {
+            if (entry[key] !== undefined) merged[key] = entry[key];
+          }
+          customData[roleId] = merged;
+        }
+        persistCustomDataLocally();
+      }
+      return true;
+    } catch (e) {
+      console.warn("[TeamPerformance] Could not sync Firestore scorecards:", e);
+      return false;
+    }
   }
 
   async function initLiveData() {
@@ -2611,214 +3302,43 @@
       const emps = await fetchLiveEmployees();
       if (Array.isArray(emps) && emps.length) {
         liveEmployees = emps;
+        if (emps !== CACHED_PROGRAM_STAFF) {
+          hasLiveFirestoreEmployees = true;
+        }
       }
     } catch (e) {
       console.warn("[TeamPerformance] Error in initLiveData:", e);
     }
     dynamicTree = buildOperationalTree(liveEmployees);
     window.TEAM_PERFORMANCE_TREE = dynamicTree;
+    await Promise.all([syncFirestoreScorecards(), syncFirestoreHierarchyConfig()]);
   }
 
-  // Role resolver fallback: ensures ANY employee or district role has rich scorecards & annexures
+  // Only the 20 official roles from OLF_OrgChart_03Aug_update.html retain pre-populated scorecards.
+  // All other roles/employees open completely blank unless saved in customData.
   function resolveRoleFromStaff(roleId) {
     if (!roleId) return null;
-
-    const cleanRoleId = String(roleId).trim().toLowerCase();
-    const stripped = roleId.replace(/-(?:ch|mh|mp|br)-[a-z0-9_-]+$/i, "");
-    const cleanStripped = stripped.toLowerCase();
-
-    const orgRoles = (window.OLF_ORGCHART_DATA && window.OLF_ORGCHART_DATA.roles) || {};
-    if (orgRoles[roleId]) return orgRoles[roleId];
-    if (orgRoles[stripped]) return orgRoles[stripped];
-
-    if (cleanRoleId.includes("analyst") || cleanRoleId.includes("shrisai") || cleanRoleId.includes("bhandwalkar") || cleanRoleId.includes("padhen") || cleanRoleId.includes("sinare") || cleanRoleId.includes("ghule")) {
-      if (orgRoles["prog-insights-analyst"]) return orgRoles["prog-insights-analyst"];
+    const cleanId = String(roleId).trim();
+    if (OFFICIAL_ORGCHART_ROLE_IDS.has(cleanId)) {
+      return officialOrgRoles[cleanId] || originalTemplateSnapshot[cleanId] || null;
     }
-    if (cleanRoleId.includes("aryan") || cleanRoleId.includes("alisha") || cleanRoleId.includes("it-ops-associate") || cleanRoleId.includes("vaishnavi") || cleanRoleId.includes("tupkar") || cleanRoleId.includes("sapkal")) {
-      if (orgRoles["it-ops-associate"]) return orgRoles["it-ops-associate"];
-    }
-    if (cleanRoleId.includes("curation") || cleanRoleId.includes("gitanjali") || cleanRoleId.includes("sagar") || cleanRoleId.includes("shivprasad") || cleanRoleId.includes("sadhna") || cleanRoleId.includes("yuvraj")) {
-      if (orgRoles["curation-associate"]) return orgRoles["curation-associate"];
-    }
-    if (cleanRoleId.includes("content") || cleanRoleId.includes("chandana") || cleanRoleId.includes("nikita") || cleanRoleId.includes("bhimrao") || cleanRoleId.includes("sakshi") || cleanRoleId.includes("bhushan")) {
-      if (orgRoles["content-associate"]) return orgRoles["content-associate"];
-    }
-
-    if (cleanRoleId.includes("jeetendra") || cleanRoleId.includes("olf-24-046") || cleanRoleId === "dm-cg") {
-      const dmCg = (window.TEAM_PERFORMANCE_ROLES || {})["dm-cg"] || originalTemplateSnapshot["dm-cg"];
-      if (dmCg) return dmCg;
-    }
-    if (cleanRoleId.includes("kukade") || cleanRoleId.includes("olf-24-004") || cleanRoleId === "dm-amravati") {
-      const dmAmr = (window.TEAM_PERFORMANCE_ROLES || {})["dm-amravati"] || originalTemplateSnapshot["dm-amravati"];
-      if (dmAmr && dmAmr.hasData) return dmAmr;
-    }
-
-    if (cleanStripped.includes("jeetendra") || cleanStripped.includes("olf-24-046") || cleanStripped === "dm-cg") {
-      const dmCg = (window.TEAM_PERFORMANCE_ROLES || {})["dm-cg"] || originalTemplateSnapshot["dm-cg"];
-      if (dmCg) return dmCg;
-    }
-    if (cleanStripped.includes("kukade") || cleanStripped.includes("olf-24-004") || cleanStripped === "dm-amravati") {
-      const dmAmr = (window.TEAM_PERFORMANCE_ROLES || {})["dm-amravati"] || originalTemplateSnapshot["dm-amravati"];
-      if (dmAmr && dmAmr.hasData) return dmAmr;
-    }
-
-    // Check by employee ID or normalized email
-    const emp = (liveEmployees || []).find(e => e.id === roleId || e.id === stripped || (e.Email && (e.Email.trim().toLowerCase() === cleanRoleId || e.Email.trim().toLowerCase() === cleanStripped)));
-    if (emp) {
-      if (/jeetendra/i.test(emp.Name) || emp.id === "OLF-24-046") {
-        const dmCg = (window.TEAM_PERFORMANCE_ROLES || {})["dm-cg"] || originalTemplateSnapshot["dm-cg"];
-        if (dmCg) return dmCg;
-      }
-      // Look for match by first name in roles
-      const nameParts = (emp.Name || "").toLowerCase().trim().split(/\s+/);
-      const firstName = nameParts[0];
-      const lastName = nameParts.length > 1 ? nameParts[nameParts.length - 1] : "";
-      const roles = window.TEAM_PERFORMANCE_ROLES || {};
-
-      for (const [k, v] of Object.entries(roles)) {
-        const title = (v.title || "").toLowerCase();
-        const person = (v.person || "").toLowerCase();
-        if ((title.includes(firstName) && (lastName ? title.includes(lastName) : true)) ||
-            (person.includes(firstName) && (lastName ? person.includes(lastName) : true))) {
-          const matched = JSON.parse(JSON.stringify(v));
-          const mgrName = resolveManagerName(emp, "Vishvajit G Pawar");
-          matched.person = emp.Name;
-          matched.name = emp.Name;
-          matched.level = emp.Designation || matched.level || "Role";
-          matched.reportingManager = mgrName;
-          return matched;
-        }
-      }
-
-      // Check if PO in a known district
-      const dists = splitMulti(emp.District).map(tidyDistrict);
-      const distName = dists[0] || "Assigned District";
-      const isLead = /coo|div|pm/i.test(emp.Dept);
-
-      if (isLead) {
-        return {
-          level: emp.Designation || "Program Manager",
-          title: emp.Name,
-          name: emp.Name,
-          person: emp.Name,
-          reportingManager: resolveManagerName(emp, "Operations Lead"),
-          hasData: true,
-          role: "Lead educational program execution, stakeholder engagement, team mentorship, and operational excellence across appointed districts.",
-          resp: [
-            "Drive comprehensive outcome improvements across academic, life skills, and teacher community initiatives.",
-            "Recruit, train, align, and support dedicated Project Officers across assigned districts.",
-            "Liaise with district educational authorities, block education officers, and school heads.",
-            "Monitor progress, field visit compliance, and data governance on a weekly basis."
-          ],
-          goals: [
-            { n: "A", title: "Drive improvement in outcomes — academic, life skills & vibrant teacher community", weight: "70%", measure: "Achieve planned monthly curriculum targets and high teacher community engagement." },
-            { n: "B", title: "Build and support a dedicated, mission-aligned team", weight: "10%", measure: "Ensure zero unmanaged attrition, weekly 1-on-1s, and continuous capability building." },
-            { n: "C", title: "Identify and pursue partnership opportunities", weight: "10%", measure: "Coordinate with district administration and secure institutional support." },
-            { n: "D", title: "Self Development & Governance", weight: "10%", measure: "Maintain 100% attendance, daily updates, and professional development." }
-          ],
-          priority: [
-            { n: 1, goal: "Academic & Life Skills Quality", focus: "Conduct district walkthroughs and review school observation data." },
-            { n: 2, goal: "Team Coaching", focus: "Conduct bi-weekly performance check-ins with all supervised POs." },
-            { n: 3, goal: "Governance & Review", focus: "Ensure 100% timely submission of weekly operational trackers and monthly scorecards." }
-          ],
-          annexures: [
-            {
-              title: "Annexure A — Operational Target & Rollup",
-              type: "table",
-              content: "<table class='annex-table'><thead><tr><th>Domain</th><th>Target</th><th>Weight</th></tr></thead><tbody><tr><td>Academic Implementation</td><td>100% Delivery</td><td>70%</td></tr><tr><td>Team Mentorship & Visits</td><td>Weekly SOP compliance</td><td>10%</td></tr><tr><td>District Partnerships</td><td>Active Collaboration</td><td>10%</td></tr><tr><td>Governance & Compliance</td><td>100% timely reports</td><td>10%</td></tr></tbody></table>"
-            }
-          ]
-        };
-      }
-
-      // Standard PO Role Card
-      return {
-        level: emp.Designation || "Project Officer",
-        title: emp.Name + " — " + distName,
-        name: emp.Name,
-        person: emp.Name,
-        reportingManager: resolveManagerName(emp, "Operations Lead"),
-        hasData: true,
-        role: "Drive improvement in outcomes across primary and secondary schools in assigned clusters and blocks.",
-        resp: [
-          "Execute core academic and life skills programs across assigned schools and blocks.",
-          "Activate and engage teacher communities through digital platforms and recognition events.",
-          "Conduct weekly field visits, school observations, and stakeholder meetings.",
-          "Ensure 100% timely compliance with attendance, weekly ops, and reporting protocols."
-        ],
-        goals: [
-          { n: "A", title: "Drive improvement in outcomes — academic, life skills & vibrant teacher community", weight: "60%", measure: "Achieve planned monthly curriculum targets and teacher community engagement." },
-          { n: "B", title: "Field Visits, Compliance & Governance", weight: "20%", measure: "Complete mandatory weekly school visits and submit verified field reports." },
-          { n: "C", title: "Self Development & Capacity Building", weight: "20%", measure: "Participate in OLF training workshops, assessments, and mentorship." }
-        ],
-        priority: [
-          { n: 1, goal: "School Implementations", focus: "Complete scheduled classroom visits and support teachers with teaching learning materials." },
-          { n: 2, goal: "Community Engagement", focus: "Organize cluster meetings and celebrate teacher contributions on the OLF platform." },
-          { n: 3, goal: "Reporting & Visits", focus: "Submit weekly visit logs and compliance notes without delay." }
-        ],
-        annexures: [
-          {
-            title: "Annexure A — PO Scorecard & Target",
-            type: "table",
-            content: "<table class='annex-table'><thead><tr><th>Domain</th><th>Monthly Target</th><th>Weight</th></tr></thead><tbody><tr><td>Academic & Life Skills Delivery</td><td>100% Planned Schools</td><td>60%</td></tr><tr><td>Field Visits & School Observations</td><td>18-20 Visits / Month</td><td>20%</td></tr><tr><td>Self Development & Timely Reporting</td><td>100% Compliance</td><td>20%</td></tr></tbody></table>"
-          }
-        ]
-      };
-    }
-
-    // Dynamic District Card fallback
-    if (cleanRoleId.startsWith("d-")) {
-      const distName = roleId.replace(/^d-/, "").replace(/-/g, " ").replace(/\b\w/g, c => c.toUpperCase());
-      return {
-        level: "District Operations",
-        title: distName + " District Operational Card",
-        person: "District",
-        hasData: true,
-        role: `Coordinate educational program execution, school walkthroughs, and teacher community engagement across ${distName} District.`,
-        resp: [
-          `Deliver academic interventions across primary and secondary schools in ${distName}.`,
-          "Conduct school observations, teacher capability assessments, and monthly cluster reviews.",
-          "Liaise with Block Education Officers and district education officials."
-        ],
-        goals: [
-          { n: "A", title: "District Curriculum Delivery & Teacher Community", weight: "60%", measure: "100% target school coverage and active monthly teacher participation." },
-          { n: "B", title: "Walkthroughs & Compliance", weight: "20%", measure: "Maintain verified weekly visit logs across all designated blocks." },
-          { n: "C", title: "Capacity Building & Governance", weight: "20%", measure: "Timely submission of district trackers and reviews." }
-        ],
-        priority: [
-          { n: 1, goal: "District Quality Assurance", focus: `Conduct comprehensive classroom visits across ${distName}.` },
-          { n: 2, goal: "Stakeholder Engagement", focus: "Organize district level showcase and review meetings with education officers." }
-        ],
-        annexures: [
-          {
-            title: "Annexure A — District Targets",
-            type: "table",
-            content: `<table class='annex-table'><thead><tr><th>Domain</th><th>Target</th><th>Weight</th></tr></thead><tbody><tr><td>Academic Implementation</td><td>100% Coverage</td><td>60%</td></tr><tr><td>Field Walks</td><td>Target Block Walkthroughs</td><td>20%</td></tr><tr><td>Governance</td><td>Timely Logs</td><td>20%</td></tr></tbody></table>`
-          }
-        ]
-      };
-    }
-
     return null;
   }
 
   function getRoleData(roleId) {
-    let lookupId = roleId;
-    const cleanLookup = String(lookupId || "").trim().toLowerCase();
-    if (cleanLookup.includes("jeetendra") || cleanLookup.includes("olf-24-046") || cleanLookup === "dm-cg") {
-      lookupId = "dm-cg";
-    } else if (!((window.TEAM_PERFORMANCE_ROLES || {})[lookupId]) && /-([a-z]{2}-[a-z0-9_-]+)$/i.test(lookupId)) {
+    const rawId = String(roleId || "").trim();
+    let lookupId = rawId;
+    if (!OFFICIAL_ORGCHART_ROLE_IDS.has(lookupId) && /-([a-z]{2}-[a-z0-9_-]+)$/i.test(lookupId)) {
       const stripped = lookupId.replace(/-([a-z]{2}-[a-z0-9_-]+)$/i, "");
-      if ((window.TEAM_PERFORMANCE_ROLES || {})[stripped] || (liveEmployees || []).some(e => e.id === stripped)) {
+      if (OFFICIAL_ORGCHART_ROLE_IDS.has(stripped) || (liveEmployees || []).some(e => e.id === stripped)) {
         lookupId = stripped;
       }
     }
 
-    let original = (window.TEAM_PERFORMANCE_ROLES || {})[lookupId] || (window.OLF_ORGCHART_DATA && window.OLF_ORGCHART_DATA.roles && window.OLF_ORGCHART_DATA.roles[lookupId]) || originalTemplateSnapshot[lookupId];
-    if (!original) {
-      original = resolveRoleFromStaff(lookupId) || {};
-    }
-    const custom = customData[lookupId] || {};
+    const original = OFFICIAL_ORGCHART_ROLE_IDS.has(lookupId)
+      ? (officialOrgRoles[lookupId] || originalTemplateSnapshot[lookupId] || {})
+      : {};
+    const custom = customData[lookupId] || (rawId !== lookupId ? customData[rawId] : null) || {};
 
     let goals = custom.goals != null ? JSON.parse(JSON.stringify(custom.goals)) : JSON.parse(JSON.stringify(original.goals || []));
     if (custom.goals && custom.goals.length > 0 && original.goals && original.goals.length > 0) {
@@ -2828,39 +3348,80 @@
       }
     }
 
+    const resp = custom.resp != null ? JSON.parse(JSON.stringify(custom.resp)) : JSON.parse(JSON.stringify(original.resp || []));
+    const priority = custom.priority != null ? JSON.parse(JSON.stringify(custom.priority)) : JSON.parse(JSON.stringify(original.priority || []));
+    const annexures = custom.annexures != null ? JSON.parse(JSON.stringify(custom.annexures)) : JSON.parse(JSON.stringify(original.annexures || []));
+    const roleText = custom.role != null ? custom.role : (original.role || "");
+
     return {
       name: custom.name || original.name || "",
       level: custom.level || original.level || "Role Details",
       title: custom.title || original.title || "Designation",
       person: custom.person || original.person || "",
       reportingManager: custom.reportingManager || original.reportingManager || resolveManagerName(original, ""),
-      hasData: original.hasData !== false,
-      role: custom.role != null ? custom.role : (original.role || ""),
-      resp: custom.resp != null ? JSON.parse(JSON.stringify(custom.resp)) : JSON.parse(JSON.stringify(original.resp || [])),
+      hasData: Boolean(original.hasData || roleText || resp.length || goals.length || priority.length || annexures.length),
+      role: roleText,
+      resp: resp,
       goals: goals,
-      priority: custom.priority != null ? JSON.parse(JSON.stringify(custom.priority)) : JSON.parse(JSON.stringify(original.priority || [])),
-      annexures: custom.annexures != null ? JSON.parse(JSON.stringify(custom.annexures)) : JSON.parse(JSON.stringify(original.annexures || []))
+      priority: priority,
+      annexures: annexures
     };
   }
 
-  function saveRoleField(roleId, fieldName, value) {
-    if (!customData[roleId]) customData[roleId] = {};
-    customData[roleId][fieldName] = value;
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(customData));
-    } catch (e) {
-      console.warn("[TeamPerformance] localStorage save failed:", e);
+  async function saveRolePatch(roleId, patch) {
+    const cleanId = String(roleId || "").trim();
+    if (!cleanId || !patch || typeof patch !== "object") return false;
+    if (!customData[cleanId]) customData[cleanId] = {};
+    for (const [k, v] of Object.entries(patch)) {
+      if (v !== undefined) customData[cleanId][k] = v;
     }
+    persistCustomDataLocally();
+
+    if (window.SmartGoalsScorecards) {
+      try {
+        const entries = Object.entries(patch).filter(([, v]) => v !== undefined);
+        if (entries.length > 1 && typeof window.SmartGoalsScorecards.saveRole === "function") {
+          await window.SmartGoalsScorecards.saveRole(cleanId, Object.fromEntries(entries));
+        } else if (typeof window.SmartGoalsScorecards.saveField === "function") {
+          for (const [k, v] of entries) {
+            await window.SmartGoalsScorecards.saveField(cleanId, k, v);
+          }
+        } else if (typeof window.SmartGoalsScorecards.saveRole === "function") {
+          await window.SmartGoalsScorecards.saveRole(cleanId, Object.fromEntries(entries));
+        }
+        return true;
+      } catch (e) {
+        console.error("[TeamPerformance] Firestore scorecard save failed:", e);
+        toast("Failed to save scorecard to cloud: " + ((e && e.message) || "Please try again."), "error");
+        return false;
+      }
+    }
+    return true;
   }
 
-  function resetRoleToTemplate(roleId) {
-    delete customData[roleId];
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(customData));
-    } catch (e) {}
-    if (originalTemplateSnapshot[roleId] && window.TEAM_PERFORMANCE_ROLES) {
-      window.TEAM_PERFORMANCE_ROLES[roleId] = JSON.parse(JSON.stringify(originalTemplateSnapshot[roleId]));
+  async function saveRoleField(roleId, fieldName, value) {
+    return saveRolePatch(roleId, { [fieldName]: value });
+  }
+
+  async function resetRoleToTemplate(roleId) {
+    const cleanId = String(roleId || "").trim();
+    if (!cleanId) return false;
+    delete customData[cleanId];
+    persistCustomDataLocally();
+    if (OFFICIAL_ORGCHART_ROLE_IDS.has(cleanId) && originalTemplateSnapshot[cleanId]) {
+      officialOrgRoles[cleanId] = JSON.parse(JSON.stringify(originalTemplateSnapshot[cleanId]));
     }
+    if (window.SmartGoalsScorecards && typeof window.SmartGoalsScorecards.resetRole === "function") {
+      try {
+        await window.SmartGoalsScorecards.resetRole(cleanId);
+        return true;
+      } catch (e) {
+        console.error("[TeamPerformance] Firestore scorecard reset failed:", e);
+        toast("Failed to reset scorecard in cloud: " + ((e && e.message) || "Please try again."), "error");
+        return false;
+      }
+    }
+    return true;
   }
 
   // HTML escape helper
@@ -2937,112 +3498,303 @@
   }
 
 
+  function matchesRoleHolder(e, cleanRole) {
+    const eName = getEmpName(e).toLowerCase();
+    const eDesig = getEmpDesig(e).toLowerCase();
+    const eEmail = getEmpEmail(e);
+
+    if (cleanRole === "ceo" && (eDesig === "ceo" || eEmail.startsWith("sanjay") || (eName.startsWith("sanjay") && eName.includes("dalmia")))) return true;
+    if (cleanRole === "cos" && (eEmail.startsWith("reena") || (eName.startsWith("reena") && eName.includes("dalmia")))) return true;
+    if (cleanRole === "coo" && (eDesig === "coo" || eEmail.startsWith("vishvajit") || (eName.startsWith("vishvajit") && eName.includes("pawar")))) return true;
+    if (cleanRole === "strategy" && (eEmail.startsWith("rajeev") || eName.includes("rajeev"))) return true;
+    if (cleanRole === "platform" && (eEmail.startsWith("craig") || eName.includes("craig") || (eDesig.includes("head") && eDesig.includes("platform")))) return true;
+    if (cleanRole === "head-partnership" && (eEmail.startsWith("sanjay") || (eName.startsWith("sanjay") && eName.includes("dalmia")))) return true;
+    if (cleanRole === "lead-partnership" && (eEmail.startsWith("sheeba") || eName.includes("sheeba"))) return true;
+    if (cleanRole === "partnership-mgr" && (eEmail.startsWith("sowmya") || eName.includes("sowmya"))) return true;
+    if (cleanRole === "finance" && (eEmail.startsWith("accounts") || eEmail.startsWith("anjali.dandile") || (eName.includes("anjali") && eName.includes("dandile")))) return true;
+    if (cleanRole === "office-admin" && (eEmail.startsWith("vishal.nagawade") || (eName.includes("vishal") && eName.includes("nagawade")) || (eDesig.includes("admin") && eDesig.includes("officer")))) return true;
+    if (cleanRole === "talent-acquisition" && (eEmail.startsWith("talent") || eName.includes("raghav"))) return true;
+    if (cleanRole === "prog-gov" && (eEmail.startsWith("hemant") || (eName.includes("hemant") && eName.includes("sahu")))) return true;
+    if (cleanRole === "itops" && (eEmail.startsWith("omkar") || eEmail.startsWith("itadmin") || (eName.includes("omkar") && eName.includes("yelgandalkar")))) return true;
+    if (cleanRole === "prog-insights" && (eEmail.startsWith("prashant@") || (eName.includes("prashant") && (eName.includes("bhondve") || eName.includes("bondve"))) || (eDesig.includes("lead") && eDesig.includes("insight")))) return true;
+    if (cleanRole === "prod-enable" && (eEmail.startsWith("bharat") || eName.includes("bharat"))) return true;
+    if (cleanRole === "community" && (eEmail.startsWith("tejal@") || eEmail.startsWith("lifeskills@") || (eName.includes("tejal") && eName.includes("hande")))) return true;
+    if (cleanRole === "marketing-mgr" && (eEmail.startsWith("vaibhavi") || eName.includes("vaibhavi"))) return true;
+    if (cleanRole === "events-mgr" && (eEmail.startsWith("anjali@") || eEmail.includes("anjalibisht") || (eName.includes("anjali") && eName.includes("bisht")))) return true;
+    if (cleanRole === "team-dev" && (eEmail.startsWith("aditee") || eName.includes("aditee"))) return true;
+    if (cleanRole === "curation-lead" && (eEmail.startsWith("vaidehi") || eName.includes("vaidehi"))) return true;
+    if (cleanRole === "advisory-george" && (eEmail.startsWith("george") || eName.includes("george"))) return true;
+    if (cleanRole === "advisory-shalini" && (eEmail.startsWith("shalini") || eName.includes("shalini"))) return true;
+
+    return false;
+  }
+
   function getLiveRoleHolder(roleId) {
-    if (!liveEmployees || !liveEmployees.length) return null;
+    const pool = getPool();
+    if (!pool.length) return null;
     const cleanRole = String(roleId || "").toLowerCase();
+    return pool.find(e => isActiveEmployee(e) && matchesRoleHolder(e, cleanRole)) || null;
+  }
 
-    return liveEmployees.find(e => {
-      if (!isActiveEmployee(e)) return false;
-      const eName = String(e.Name || e.name || "").toLowerCase();
-      const eDesig = String(e.Designation || e.designation || "").toLowerCase();
-      const eEmail = String(e.Email || e.email || "").toLowerCase();
-
-      if (cleanRole === "ceo" && (eDesig === "ceo" || eEmail.startsWith("sanjay") || (eName.startsWith("sanjay") && eName.includes("dalmia")))) return true;
-      if (cleanRole === "cos" && (eEmail.startsWith("reena") || (eName.startsWith("reena") && eName.includes("dalmia")))) return true;
-      if (cleanRole === "coo" && (eDesig === "coo" || eEmail.startsWith("vishvajit") || (eName.startsWith("vishvajit") && eName.includes("pawar")))) return true;
-      if (cleanRole === "strategy" && (eEmail.startsWith("rajeev") || eName.includes("rajeev"))) return true;
-      if (cleanRole === "platform" && (eEmail.startsWith("craig") || eName.includes("craig") || (eDesig.includes("head") && eDesig.includes("platform")))) return true;
-      if (cleanRole === "head-partnership" && (eEmail.startsWith("sanjay") || (eName.startsWith("sanjay") && eName.includes("dalmia")))) return true;
-      if (cleanRole === "lead-partnership" && (eEmail.startsWith("sheeba") || eName.includes("sheeba"))) return true;
-      if (cleanRole === "partnership-mgr" && (eEmail.startsWith("sowmya") || eName.includes("sowmya"))) return true;
-      if (cleanRole === "finance" && (eEmail.startsWith("accounts") || eEmail.startsWith("anjali.dandile") || (eName.includes("anjali") && eName.includes("dandile")))) return true;
-      if (cleanRole === "office-admin" && (eEmail.startsWith("vishal.nagawade") || (eName.includes("vishal") && eName.includes("nagawade")) || (eDesig.includes("admin") && eDesig.includes("officer")))) return true;
-      if (cleanRole === "talent-acquisition" && (eEmail.startsWith("talent") || eName.includes("raghav"))) return true;
-      if (cleanRole === "prog-gov" && (eEmail.startsWith("hemant") || (eName.includes("hemant") && eName.includes("sahu")))) return true;
-      if (cleanRole === "itops" && (eEmail.startsWith("omkar") || eEmail.startsWith("itadmin") || (eName.startsWith("omkar") && eName.includes("yelgandalkar")))) return true;
-      if (cleanRole === "prog-insights" && (eEmail.startsWith("prashant@") || (eName.startsWith("prashant") && (eName.includes("bhondve") || eName.includes("bondve"))) || (eDesig.includes("lead") && eDesig.includes("insight")))) return true;
-      if (cleanRole === "prod-enable" && (eEmail.startsWith("bharat") || eName.includes("bharat"))) return true;
-      if (cleanRole === "community" && (eEmail.startsWith("tejal@") || (eName.includes("tejal") && eName.includes("hande")))) return true;
-      if (cleanRole === "marketing-mgr" && (eEmail.startsWith("vaibhavi") || eName.includes("vaibhavi"))) return true;
-      if (cleanRole === "events-mgr" && (eEmail.startsWith("anjali@") || eEmail.includes("anjalibisht") || (eName.includes("anjali") && eName.includes("bisht")))) return true;
-      if (cleanRole === "team-dev" && (eEmail.startsWith("aditee") || eName.includes("aditee"))) return true;
-      if (cleanRole === "curation-lead" && (eEmail.startsWith("vaidehi") || eName.includes("vaidehi"))) return true;
-      if (cleanRole === "advisory-george" && (eEmail.startsWith("george") || eName.includes("george"))) return true;
-      if (cleanRole === "advisory-shalini" && (eEmail.startsWith("shalini") || eName.includes("shalini"))) return true;
-
-      return false;
-    }) || null;
+  function getInactiveRoleHolder(roleId) {
+    const pool = getPool();
+    if (!pool.length) return null;
+    const cleanRole = String(roleId || "").toLowerCase();
+    return pool.find(e => !isActiveEmployee(e) && matchesRoleHolder(e, cleanRole)) || null;
   }
 
   function resolveLiveEmployeeName(roleId, fallbackName) {
     if (!liveEmployees || !liveEmployees.length) return fallbackName;
     const match = getLiveRoleHolder(roleId);
-    return match ? (match.Name || match.name || fallbackName) : fallbackName;
+    return match ? (getEmpName(match) || fallbackName) : fallbackName;
   }
 
-  function resolveLiveMember(email, fallbackName, fallbackTitle, returnFallback = false) {
-    if (!liveEmployees || !liveEmployees.length) {
-      return { name: fallbackName, title: fallbackTitle, email: email || "", active: true };
+  function toMemberObj(emp, fallbackMgr) {
+    const desig = getEmpDesig(emp) || "Associate";
+    return {
+      id: emp.id || (getEmpEmail(emp) ? getEmpEmail(emp).split("@")[0] : slugify(getEmpName(emp))),
+      name: getEmpName(emp) || "Team Member",
+      email: getEmpEmail(emp),
+      title: desig,
+      dept: getEmpDept(emp),
+      reportingManager: resolveManagerName(emp, fallbackMgr || ""),
+      mgrRef: getEmpMgrRef(emp),
+      tag: /intern/i.test(desig) ? "Intern" : (/lead|sr|senior|manager/i.test(desig) ? "Senior" : "Associate"),
+      raw: emp
+    };
+  }
+
+  function getSubDeptConfigs() {
+    const subDepts = (window.OLF_ORGCHART_DATA && window.OLF_ORGCHART_DATA.subDepts) || {};
+    return {
+      "itops": {
+        leadRoleId: "itops",
+        leadEmail: "omkar@openlinksfoundation.org",
+        leadFallback: { id: "omkar", name: "Omkar Yelgandalkar", title: "IT Operations Manager", reportingManager: "Craig H Dsouza" },
+        leadMatcher: e => matchesRoleHolder(e, "itops"),
+        memberMatcher: e => {
+          const dept = getEmpDept(e).toLowerCase(), desig = getEmpDesig(e).toLowerCase(), mgr = getEmpMgrRef(e);
+          if (dept.includes("product") || dept.includes("insight") || dept.includes("content") || dept.includes("curat")) return false;
+          if (matchesRoleHolder(e, "prod-enable") || matchesRoleHolder(e, "prog-insights") || matchesRoleHolder(e, "prog-gov")) return false;
+          return dept.includes("it ops") || dept.includes("it-ops") || dept.includes("information technology") ||
+                 desig.includes("it ops") || desig.includes("it operation") || mgr.startsWith("omkar@") ||
+                 (desig.includes("technical lead") && (dept === "" || dept.includes("it") || dept.includes("tech")));
+        },
+        fallbackMembers: [
+          { id: "hritik", email: "hritik@openlinksfoundation.org", name: "Hritik Takawale", title: "Technical Lead", tag: "Lead" },
+          { id: "ishwari", email: "ishwari@openlinksfoundation.org", name: "Ishwari Potekar", title: "Technical Lead", tag: "Lead" },
+          { id: "vaishnavi", email: "vaishnavi@openlinksfoundation.org", name: "Vaishnavi Patil", title: "IT Ops Associate", tag: "Associate" },
+          { id: "vishal", email: "vishaltupkar@openlinksfoundation.org", name: "Vishal Tupkar", title: "IT Ops Associate", tag: "Associate" },
+          { id: "sanket", email: "sanket@openlinksfoundation.org", name: "Sanket Sapkal", title: "IT Ops Associate", tag: "Associate" },
+          { id: "aryan", email: "aryan@openlinksfoundation.org", name: "Aryan J Kadhikhaye", title: "IT Operations Associate", tag: "Associate" },
+          { id: "riya", email: "riya@openlinksfoundation.org", name: "Riya Demapure", title: "IT Ops Associate", tag: "Associate" },
+          { id: "prajakta", email: "prajakta@openlinksfoundation.org", name: "Prajakta Nakade", title: "IT Ops Associate", tag: "Associate" },
+          { id: "alisha", email: "alisha@openlinksfoundation.org", name: "Alisha R Khandare", title: "Associate - IT Ops", tag: "Associate" },
+          { id: "ishwari-g", email: "ishwari.02.olf@gmail.com", name: "Ishwari Gaikwad", title: "IT Ops Intern", tag: "Intern" },
+          { id: "trupti", email: "trupti@openlinksfoundation.org", name: "Trupti Salve", title: "IT Ops Intern", tag: "Intern" }
+        ]
+      },
+      "prog-insights": {
+        leadRoleId: "prog-insights",
+        leadEmail: "prashant@openlinksfoundation.org",
+        leadFallback: { id: "prashant", name: "Prashant Bhondve", title: "Manager — Program Insights", reportingManager: "Vishvajit G Pawar" },
+        leadMatcher: e => matchesRoleHolder(e, "prog-insights"),
+        memberMatcher: e => {
+          const dept = getEmpDept(e).toLowerCase(), desig = getEmpDesig(e).toLowerCase(), mgr = getEmpMgrRef(e);
+          if (dept === "admin" || dept === "accounts" || dept === "finance" || dept.includes("governance") || dept.includes("it ops") || dept.includes("product")) return false;
+          if (matchesRoleHolder(e, "finance") || matchesRoleHolder(e, "office-admin") || matchesRoleHolder(e, "prog-gov")) return false;
+          return dept.includes("insight") || desig.includes("insight") || mgr.startsWith("prashant@") ||
+                 (desig.includes("analyst") && (dept === "" || dept.includes("data") || dept.includes("research") || dept.includes("m&e")));
+        },
+        excludeMember: e => matchesRoleHolder(e, "finance") || matchesRoleHolder(e, "office-admin"),
+        fallbackMembers: (subDepts["prog-insights"] && subDepts["prog-insights"].analysts) || []
+      },
+      "prod-enable": {
+        leadRoleId: "prod-enable",
+        leadEmail: "bharat@openlinksfoundation.org",
+        leadFallback: { id: "bharat", name: "Bharat Sinha", title: "Department Head — Product Enablement", reportingManager: "Vishvajit G Pawar" },
+        leadMatcher: e => matchesRoleHolder(e, "prod-enable"),
+        memberMatcher: e => {
+          const dept = getEmpDept(e).toLowerCase(), desig = getEmpDesig(e).toLowerCase(), mgr = getEmpMgrRef(e);
+          return dept.includes("product enablement") || desig.includes("product enablement") || mgr.startsWith("bharat@") || mgr.startsWith("rameshwar@");
+        },
+        fallbackMembers: []
+      },
+      "curations": {
+        leadRoleId: null,
+        leadEmail: "vaidehi@openlinksfoundation.org",
+        leadFallback: { id: "curation-lead", name: "Vaidehi M Shhalu", title: "Curations Manager", reportingManager: "Vishvajit G Pawar" },
+        leadMatcher: e => matchesRoleHolder(e, "curation-lead"),
+        memberMatcher: e => {
+          const dept = getEmpDept(e).toLowerCase(), desig = getEmpDesig(e).toLowerCase(), mgr = getEmpMgrRef(e);
+          if (mgr.startsWith("rameshwar@") || mgr.startsWith("bharat@")) return false;
+          return dept.includes("content") || dept.includes("curation") || desig.includes("content") || desig.includes("curation") || mgr.startsWith("vaidehi@");
+        },
+        excludeMember: e => getEmpMgrRef(e).startsWith("rameshwar@") || getEmpMgrRef(e).startsWith("bharat@"),
+        fallbackMembers: [
+          ...((subDepts.curations && subDepts.curations.contentTeam) || []),
+          ...((subDepts.curations && subDepts.curations.curationTeam) || [])
+        ]
+      },
+      "partnerships": {
+        leadRoleId: "partnership-mgr",
+        leadEmail: "sowmya@openlinksfoundation.org",
+        leadFallback: { id: "sowmya", name: "Sowmya Srinivasan", title: "Partnerships Manager", reportingManager: "Sanjay Dalmia" },
+        leadMatcher: e => matchesRoleHolder(e, "partnership-mgr"),
+        memberMatcher: e => {
+          const dept = getEmpDept(e).toLowerCase(), desig = getEmpDesig(e).toLowerCase(), mgr = getEmpMgrRef(e);
+          if (dept.includes("content") || dept.includes("curation")) return false;
+          return dept.includes("fundrais") || dept.includes("partnership") || dept.includes("reporting & research") ||
+                 desig.includes("partnership") || desig.includes("founder's office") || desig.includes("grant") ||
+                 mgr.startsWith("sowmya@");
+        },
+        excludeMember: e => {
+          const dept = getEmpDept(e).toLowerCase();
+          return dept.includes("content") || dept.includes("curation");
+        },
+        fallbackMembers: (subDepts.partnerships && subDepts.partnerships.members) || []
+      },
+      "community-marketing": {
+        leadRoleId: "marketing-mgr",
+        leadEmail: "vaibhavi@openlinksfoundation.org",
+        leadFallback: { id: "vaibhavi", name: "Vaibhavi Ratish Kumar", title: "Manager — Community Marketing", reportingManager: "Reena Dalmia" },
+        leadMatcher: e => matchesRoleHolder(e, "marketing-mgr"),
+        memberMatcher: e => {
+          const dept = getEmpDept(e).toLowerCase(), desig = getEmpDesig(e).toLowerCase(), mgr = getEmpMgrRef(e);
+          return dept.includes("marketing") || dept.includes("communications") || desig.includes("communications") || mgr.startsWith("vaibhavi@");
+        },
+        fallbackMembers: (subDepts["community-marketing"] && subDepts["community-marketing"].members) || []
+      }
+    };
+  }
+
+  function isExecutiveOrPillarHead(emp) {
+    return ["ceo", "cos", "coo", "strategy", "platform", "community", "head-partnership"].some(r => matchesRoleHolder(emp, r));
+  }
+
+  function discoverSubDeptData(subDeptId) {
+    const configs = getSubDeptConfigs();
+    const cfg = configs[subDeptId];
+    if (!cfg) return { lead: null, members: [], activeCount: 0, inactiveWithReportees: [] };
+
+    const poolIdx = buildPoolIndex();
+    if (!hasLiveFirestoreEmployees) {
+      const lead = {
+        status: "active",
+        id: cfg.leadFallback.id,
+        roleId: cfg.leadRoleId || cfg.leadFallback.id,
+        name: cfg.leadFallback.name,
+        title: cfg.leadFallback.title,
+        email: cfg.leadEmail,
+        reportingManager: cfg.leadFallback.reportingManager
+      };
+      const members = (cfg.fallbackMembers || []).map(m => ({
+        id: m.id,
+        name: m.name,
+        email: m.email || "",
+        title: m.title || "Associate",
+        dept: m.dept || "",
+        reportingManager: m.reportingManager || lead.name,
+        mgrRef: String(m.reportingManager || cfg.leadEmail || "").trim().toLowerCase(),
+        tag: m.tag || "Associate"
+      }));
+      return { lead, members, activeCount: 1 + members.length, inactiveWithReportees: [] };
     }
-    const cleanEmail = String(email || "").trim().toLowerCase();
-    const cleanFallback = String(fallbackName || "").trim().toLowerCase();
-    const match = liveEmployees.find(e => {
-      if (!isActiveEmployee(e)) return false;
-      const eEmail = String(e.Email || e.email || "").trim().toLowerCase();
-      const eName = String(e.Name || e.name || "").trim().toLowerCase();
-      if (cleanEmail && eEmail === cleanEmail) return true;
-      if (cleanFallback && (eName === cleanFallback || (cleanFallback.length > 5 && eName.includes(cleanFallback)))) return true;
-      return false;
-    });
-    if (match) {
-      return {
-        name: match.Name || match.name || fallbackName,
-        title: match.Designation || match.designation || fallbackTitle,
-        email: match.Email || match.email || email || "",
-        id: match.id || "",
-        active: true,
-        reportingManager: resolveManagerName(match, ""),
-        dept: match.Dept || ""
+
+    const activeLead = poolIdx.active.find(cfg.leadMatcher) || null;
+    const inactiveLead = !activeLead ? (poolIdx.inactive.find(cfg.leadMatcher) || null) : null;
+
+    const memberMap = new Map();
+    const mgrRefs = new Set([cfg.leadEmail.toLowerCase()]);
+    if (activeLead) {
+      if (getEmpEmail(activeLead)) mgrRefs.add(getEmpEmail(activeLead));
+      if (getEmpName(activeLead)) mgrRefs.add(getEmpName(activeLead).toLowerCase());
+    }
+    if (inactiveLead) {
+      if (getEmpEmail(inactiveLead)) mgrRefs.add(getEmpEmail(inactiveLead));
+      if (getEmpName(inactiveLead)) mgrRefs.add(getEmpName(inactiveLead).toLowerCase());
+    }
+
+    const addMember = (emp) => {
+      if (!emp || !isActiveEmployee(emp)) return false;
+      if (activeLead && emp.id === activeLead.id) return false;
+      if (isExecutiveOrPillarHead(emp) && (!activeLead || emp.id !== activeLead.id)) return false;
+      if (cfg.excludeMember && cfg.excludeMember(emp)) return false;
+      const key = emp.id || getEmpEmail(emp) || getEmpName(emp);
+      if (memberMap.has(key)) return false;
+      memberMap.set(key, emp);
+      if (getEmpEmail(emp)) mgrRefs.add(getEmpEmail(emp));
+      if (getEmpName(emp)) mgrRefs.add(getEmpName(emp).toLowerCase());
+      return true;
+    };
+
+    for (const e of poolIdx.active) {
+      if (cfg.memberMatcher(e)) addMember(e);
+    }
+
+    const inactiveDeptManagers = poolIdx.inactive.filter(e =>
+      (!inactiveLead || e.id !== inactiveLead.id) &&
+      !isExecutiveOrPillarHead(e) &&
+      (!cfg.excludeMember || !cfg.excludeMember(e)) &&
+      (cfg.memberMatcher(e) || mgrRefs.has(getEmpMgrRef(e)))
+    );
+    for (const im of inactiveDeptManagers) {
+      if (getEmpEmail(im)) mgrRefs.add(getEmpEmail(im));
+      if (getEmpName(im)) mgrRefs.add(getEmpName(im).toLowerCase());
+    }
+
+    let changed = true;
+    let guard = 0;
+    while (changed && guard < 10) {
+      changed = false;
+      guard++;
+      for (const e of poolIdx.active) {
+        if (mgrRefs.has(getEmpMgrRef(e))) {
+          if (addMember(e)) changed = true;
+        }
+      }
+    }
+
+    const activeMembersList = [...memberMap.values()];
+    const fallbackMgrName = activeLead ? getEmpName(activeLead) : "Vacant (Interim)";
+    const members = activeMembersList.map(e => toMemberObj(e, fallbackMgrName));
+
+    const inactiveWithReportees = [];
+    for (const im of inactiveDeptManagers) {
+      const imEmail = getEmpEmail(im);
+      const imName = getEmpName(im).toLowerCase();
+      const kids = members.filter(m => m.mgrRef === imEmail || (imName && m.mgrRef === imName));
+      if (kids.length > 0) {
+        inactiveWithReportees.push({ inactiveEmp: im, reportees: kids });
+      }
+    }
+
+    let lead = null;
+    if (activeLead) {
+      lead = {
+        status: "active",
+        id: activeLead.id,
+        roleId: cfg.leadRoleId || activeLead.id,
+        name: getEmpName(activeLead),
+        title: getEmpDesig(activeLead) || cfg.leadFallback.title,
+        email: getEmpEmail(activeLead),
+        reportingManager: resolveManagerName(activeLead, cfg.leadFallback.reportingManager),
+        raw: activeLead
+      };
+    } else if (members.length > 0) {
+      lead = {
+        status: "vacant-interim",
+        id: `vacant-${subDeptId}`,
+        roleId: `vacant-${subDeptId}`,
+        name: "Vacant (Interim)",
+        title: (inactiveLead && getEmpDesig(inactiveLead)) || cfg.leadFallback.title,
+        email: cfg.leadEmail,
+        reportingManager: inactiveLead ? resolveManagerName(inactiveLead, cfg.leadFallback.reportingManager) : cfg.leadFallback.reportingManager
       };
     }
-    if (returnFallback) {
-      return { name: fallbackName, title: fallbackTitle, email: email || "", active: false };
-    }
-    return null;
-  }
 
-  function getLiveReportees(managerEmail, fallbackMembers) {
-    const cleanMgr = String(managerEmail || "").trim().toLowerCase();
-    if (liveEmployees && liveEmployees.length) {
-      const matches = liveEmployees.filter(e => {
-        if (!isActiveEmployee(e)) return false;
-        const mgr = String(e["Reporting manager"] || e.reportingManager || e.ReportingManager || "").trim().toLowerCase();
-        return mgr === cleanMgr;
-      });
-
-      if (matches.length > 0) {
-        return matches.map(e => ({
-          id: e.id || e.idDocument || (e.Email ? e.Email.split("@")[0] : ""),
-          name: e.Name || e.name || "Team Member",
-          email: e.Email || e.email || "",
-          title: e.Designation || e.designation || "Associate",
-          dept: e.Dept || e.Department || e.department || "",
-          reportingManager: resolveManagerName(e, ""),
-          tag: e.Designation && /lead|sr|senior/i.test(e.Designation) ? "Senior" : "Associate"
-        }));
-      }
-
-      if (fallbackMembers && fallbackMembers.length) {
-        return fallbackMembers
-          .map(m => {
-            const live = resolveLiveMember(m.email, m.name, m.title);
-            return live ? { ...m, name: live.name, title: live.title } : null;
-          })
-          .filter(Boolean);
-      }
-      return [];
-    }
-    return fallbackMembers || [];
+    const activeCount = (lead && lead.status === "active" ? 1 : 0) + members.length;
+    return { lead, members, activeCount, inactiveWithReportees };
   }
 
   function switchOrgView(view) {
@@ -3079,24 +3831,27 @@
     if (isRootOrg) {
       if (totalBadge) {
         const renderedCards = document.querySelectorAll("#tpOrgRootWrap .tp-card-org");
-        const count = renderedCards.length || 22;
+        const count = renderedCards.length || 0;
         totalBadge.textContent = `Whole Organization · ${count} Key Roles`;
       }
       if (subtitle) subtitle.textContent = "Executive leadership, 5 organization pillars, and department scorecards";
     } else if (activeOrgView === "itops") {
-      if (totalBadge) totalBadge.textContent = "IT Operations · 11 Staff";
+      if (totalBadge) totalBadge.textContent = `IT Operations · ${discoverSubDeptData("itops").activeCount} Staff`;
       if (subtitle) subtitle.textContent = "IT Operations hierarchy, technical leads, associates, and interns";
     } else if (activeOrgView === "prog-insights") {
-      if (totalBadge) totalBadge.textContent = "Program Insights · 6 Staff";
+      if (totalBadge) totalBadge.textContent = `Program Insights · ${discoverSubDeptData("prog-insights").activeCount} Staff`;
       if (subtitle) subtitle.textContent = "Program Insights leadership, data analysts, and scorecards";
+    } else if (activeOrgView === "prod-enable") {
+      if (totalBadge) totalBadge.textContent = `Product Enablement · ${discoverSubDeptData("prod-enable").activeCount} Staff`;
+      if (subtitle) subtitle.textContent = "Product enablement leadership, content operations, and scorecards";
     } else if (activeOrgView === "curations") {
-      if (totalBadge) totalBadge.textContent = "Content & Curations · 10 Staff";
+      if (totalBadge) totalBadge.textContent = `Content & Curations · ${discoverSubDeptData("curations").activeCount} Staff`;
       if (subtitle) subtitle.textContent = "Content production, educational taxonomy, and pedagogical curation";
     } else if (activeOrgView === "partnerships") {
-      if (totalBadge) totalBadge.textContent = "Partnerships & Founder's Office · 5 Staff";
+      if (totalBadge) totalBadge.textContent = `Partnerships & Founder's Office · ${discoverSubDeptData("partnerships").activeCount} Staff`;
       if (subtitle) subtitle.textContent = "Donor engagement, grant servicing, proposal development, and executive initiatives";
     } else if (activeOrgView === "community-marketing") {
-      if (totalBadge) totalBadge.textContent = "Community Marketing & Communications · 3 Staff";
+      if (totalBadge) totalBadge.textContent = `Community Marketing & Communications · ${discoverSubDeptData("community-marketing").activeCount} Staff`;
       if (subtitle) subtitle.textContent = "Field impact storytelling, digital communications, research briefs, and campaigns";
     } else if (activeOrgView === "program-impl") {
       updateCounts();
@@ -3112,68 +3867,233 @@
     const ceo = tree.ceo || { name: "Sanjay Dalmia", title: "CEO", roleId: "ceo" };
     const strategy = tree.strategy || { name: "Rajeev Kumar", title: "Strategy & Network", roleId: "strategy" };
     const pillars = tree.pillars || [];
+    const poolIdx = buildPoolIndex();
+    const placedActiveIds = new Set();
+    const roleToPillar = new Map();
+    const empRefToPillar = new Map();
 
-    const ceoName = resolveLiveEmployeeName("ceo", ceo.name);
-    const strategyName = resolveLiveEmployeeName("strategy", strategy.name);
+    function markPlaced(emp, pillarId) {
+      if (!emp) return;
+      if (emp.id) placedActiveIds.add(emp.id);
+      if (pillarId) {
+        if (getEmpEmail(emp)) empRefToPillar.set(getEmpEmail(emp), pillarId);
+        if (getEmpName(emp)) empRefToPillar.set(getEmpName(emp).toLowerCase(), pillarId);
+      }
+    }
+
+    for (const e of poolIdx.active) {
+      if (isProgramImplementation(e)) markPlaced(e, "col-coo");
+    }
+
+    const subDeptCache = {};
+    for (const p of pillars) {
+      if (p.head && p.head.roleId) roleToPillar.set(p.head.roleId, p.id);
+      for (const node of (p.nodes || [])) {
+        if (node.roleId) roleToPillar.set(node.roleId, p.id);
+        if (node.isSubDept && node.subDeptId) {
+          const sub = discoverSubDeptData(node.subDeptId);
+          subDeptCache[node.subDeptId] = sub;
+          if (sub.lead && sub.lead.raw) markPlaced(sub.lead.raw, p.id);
+          sub.members.forEach(m => { if (m.raw) markPlaced(m.raw, p.id); });
+        }
+      }
+    }
+
+    const ceoActive = getLiveRoleHolder("ceo");
+    const stratActive = getLiveRoleHolder("strategy");
+    if (ceoActive) markPlaced(ceoActive, null);
+    if (stratActive) markPlaced(stratActive, null);
+
+    const pillarResolved = pillars.map(p => {
+      const head = p.head || {};
+      const headActive = getLiveRoleHolder(head.roleId);
+      const headInactive = !headActive ? getInactiveRoleHolder(head.roleId) : null;
+      if (headActive) markPlaced(headActive, p.id);
+
+      const resolvedNodes = [];
+      for (const node of (p.nodes || [])) {
+        if (node.isProgramTree) {
+          resolvedNodes.push({ kind: "program-tree", node });
+        } else if (node.isSubDept) {
+          const sub = subDeptCache[node.subDeptId] || discoverSubDeptData(node.subDeptId);
+          if (hasLiveFirestoreEmployees && !sub.lead && sub.members.length === 0) continue;
+          resolvedNodes.push({ kind: "sub-dept", node, sub });
+        } else {
+          const liveEmp = getLiveRoleHolder(node.roleId);
+          if (liveEmp) {
+            markPlaced(liveEmp, p.id);
+            resolvedNodes.push({ kind: "role-active", node, emp: liveEmp });
+          } else if (hasLiveFirestoreEmployees) {
+            const inactEmp = getInactiveRoleHolder(node.roleId);
+            const refs = inactEmp ? [getEmpEmail(inactEmp), getEmpName(inactEmp)] : [node.name];
+            const reportees = getActiveReporteesFor(refs, poolIdx);
+            if (reportees.length > 0) {
+              resolvedNodes.push({ kind: "role-vacant", node, inactEmp });
+            }
+          } else {
+            resolvedNodes.push({ kind: "role-fallback", node });
+          }
+        }
+      }
+
+      return { pillar: p, head, headActive, headInactive, resolvedNodes, extraCards: [] };
+    });
+
+    if (hasLiveFirestoreEmployees) {
+      function inferPillarForEmp(emp) {
+        let curr = emp;
+        const seen = new Set();
+        let depth = 0;
+        while (curr && depth < 10) {
+          const idKey = curr.id || getEmpEmail(curr) || getEmpName(curr);
+          if (seen.has(idKey)) break;
+          seen.add(idKey);
+
+          const mgrRef = getEmpMgrRef(curr);
+          if (!mgrRef) break;
+          if (empRefToPillar.has(mgrRef)) return empRefToPillar.get(mgrRef);
+
+          const mgrEmp = poolIdx.activeByEmail.get(mgrRef) || poolIdx.activeByName.get(mgrRef) ||
+                         poolIdx.inactiveByEmail.get(mgrRef) || poolIdx.inactiveByName.get(mgrRef);
+          if (!mgrEmp) break;
+          for (const [rId, pId] of roleToPillar.entries()) {
+            if (matchesRoleHolder(mgrEmp, rId)) return pId;
+          }
+          curr = mgrEmp;
+          depth++;
+        }
+        const dept = `${getEmpDept(emp)} ${getEmpDesig(emp)}`.toLowerCase();
+        if (/fundrais|partner|donor/.test(dept)) return "col-fundraising";
+        if (/finance|account|admin|cos|chief of staff/.test(dept)) return "col-cos";
+        if (/platform|tech|software|product|it\s*ops/.test(dept)) return "col-platform";
+        if (/community|lifeskill|event|market|communicat/.test(dept)) return "col-community";
+        return "col-coo";
+      }
+
+      const pillarById = new Map(pillarResolved.map(pr => [pr.pillar.id, pr]));
+      const vacantMgrRendered = new Set();
+
+      for (const emp of poolIdx.active) {
+        if (placedActiveIds.has(emp.id)) continue;
+        const targetPillarId = inferPillarForEmp(emp);
+        const targetPr = pillarById.get(targetPillarId) || pillarResolved[2] || pillarResolved[0];
+        if (!targetPr) continue;
+
+        const mgrRef = getEmpMgrRef(emp);
+        const inactMgr = mgrRef ? (poolIdx.inactiveByEmail.get(mgrRef) || poolIdx.inactiveByName.get(mgrRef)) : null;
+        if (inactMgr) {
+          const vKey = `${targetPr.pillar.id}:${inactMgr.id || mgrRef}`;
+          if (!vacantMgrRendered.has(vKey)) {
+            vacantMgrRendered.add(vKey);
+            targetPr.extraCards.push({
+              isVacant: true,
+              roleId: `vacant-${slugify(inactMgr.id || mgrRef)}`,
+              name: "Vacant (Interim)",
+              title: getEmpDesig(inactMgr) || "Manager (Vacant / Interim)",
+              reportingManager: resolveManagerName(inactMgr, targetPr.headActive ? getEmpName(targetPr.headActive) : "")
+            });
+          }
+        }
+
+        const fallbackMgr = targetPr.headActive ? getEmpName(targetPr.headActive) : "Leadership";
+        targetPr.extraCards.push({
+          isVacant: false,
+          roleId: emp.id || slugify(getEmpName(emp)),
+          name: getEmpName(emp),
+          title: getEmpDesig(emp) || getEmpDept(emp) || "Staff",
+          reportingManager: resolveManagerName(emp, fallbackMgr)
+        });
+        markPlaced(emp, targetPr.pillar.id);
+      }
+    }
+
+    const strategyReportees = stratActive ? [] : (hasLiveFirestoreEmployees ? getActiveReporteesFor([strategy.name, "rajeev@openlinksfoundation.org"], poolIdx) : []);
+    const showStrategy = stratActive || !hasLiveFirestoreEmployees || strategyReportees.length > 0;
+    const strategyName = stratActive ? getEmpName(stratActive) : (hasLiveFirestoreEmployees ? "Vacant (Interim)" : strategy.name);
+    const strategyRoleId = (!stratActive && hasLiveFirestoreEmployees) ? "vacant-strategy" : "strategy";
+
+    const ceoReportees = ceoActive ? [] : (hasLiveFirestoreEmployees ? getActiveReporteesFor([ceo.name, "sanjay@openlinksfoundation.org"], poolIdx) : []);
+    const showCeo = ceoActive || !hasLiveFirestoreEmployees || ceoReportees.length > 0;
+    const ceoName = ceoActive ? getEmpName(ceoActive) : (hasLiveFirestoreEmployees ? "Vacant (Interim)" : ceo.name);
+    const ceoRoleId = (!ceoActive && hasLiveFirestoreEmployees) ? "vacant-ceo" : "ceo";
+
+    const opTree = window.TEAM_PERFORMANCE_TREE || dynamicTree || {};
+    const progStates = [opTree.stateLead, opTree.chRoot, opTree.mpRoot, opTree.brRoot].filter(Boolean);
+    const progPMs = progStates.reduce((acc, s) => acc + (s.pmsCount || 0), 0);
+    const progPOs = progStates.reduce((acc, s) => acc + (s.posCount || 0), 0);
+    const progLabel = progStates.length ? `${progStates.length} States · ${progPMs} PMs · ${progPOs} POs` : "4 States · Program Hierarchy";
 
     let html = `
       <div class="tp-org-root-wrap" id="tpOrgRootWrap">
         <!-- L0: Strategy & Network + CEO -->
         <div class="tp-org-l0-row">
-          <div class="tp-card tp-card-org tp-card-strategy" id="n-strategy" onclick="window.TeamPerformance.openModal('strategy')">
+          ${showStrategy ? `
+          <div class="tp-card tp-card-org tp-card-strategy ${!stratActive && hasLiveFirestoreEmployees ? "tp-card-interim" : ""}" id="n-strategy" onclick="window.TeamPerformance.openModal('${strategyRoleId}', '${esc(strategy.title)}', '${esc(strategyName)}', '')">
             <div class="tp-card-header">
               <span class="tp-org-pill-tag" style="background:rgba(26,133,119,0.12);color:#0D6B5E;">Strategic Partner</span>
-              <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('strategy')">Details →</button>
+              <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${strategyRoleId}', '${esc(strategy.title)}', '${esc(strategyName)}', '')">Details →</button>
             </div>
             <div class="tp-card-name">${esc(strategyName)}</div>
             <div class="tp-card-role-label">${esc(strategy.title)}</div>
             <div class="tp-card-sub">Adviser &amp; Network Development</div>
-          </div>
+          </div>` : ""}
 
-          <div class="tp-card tp-card-org tp-card-ceo" id="n-ceo" onclick="window.TeamPerformance.openModal('ceo')">
+          ${showCeo ? `
+          <div class="tp-card tp-card-org tp-card-ceo ${!ceoActive && hasLiveFirestoreEmployees ? "tp-card-interim" : ""}" id="n-ceo" onclick="window.TeamPerformance.openModal('${ceoRoleId}', '${esc(ceo.title)}', '${esc(ceoName)}', '')">
             <div class="tp-card-header">
               <span class="tp-org-pill-tag" style="background:rgba(217,119,6,0.14);color:#B45309;">Executive Lead</span>
-              <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('ceo')">Details →</button>
+              <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${ceoRoleId}', '${esc(ceo.title)}', '${esc(ceoName)}', '')">Details →</button>
             </div>
             <div class="tp-card-name">${esc(ceoName)}</div>
             <div class="tp-card-role-label">${esc(ceo.title)}</div>
             <div class="tp-card-sub">Open Links Foundation</div>
-          </div>
+          </div>` : ""}
         </div>
 
         <!-- L1: 5 Pillars Row -->
         <div class="tp-org-l1-row" id="tpOrgL1Row">
     `;
 
-    for (const p of pillars) {
-      const head = p.head || {};
-      const headEmp = getLiveRoleHolder(head.roleId);
-      const headName = headEmp ? (headEmp.Name || headEmp.name) : resolveLiveEmployeeName(head.roleId, head.name);
-      const interimTag = head.interim ? `<span class="tp-badge-interim">Interim</span>` : "";
-      const headMgr = headEmp ? resolveManagerName(headEmp, "") : (head.reportingManager || "");
+    for (const pr of pillarResolved) {
+      const p = pr.pillar;
+      const head = pr.head;
+      const headEmp = pr.headActive;
+      const hasChildren = pr.resolvedNodes.length > 0 || pr.extraCards.length > 0;
+      const headVacant = !headEmp && hasLiveFirestoreEmployees;
+      const headReportees = headVacant && pr.headInactive
+        ? getActiveReporteesFor([getEmpEmail(pr.headInactive), getEmpName(pr.headInactive)], poolIdx)
+        : [];
+      const showHead = Boolean(headEmp) || !hasLiveFirestoreEmployees || hasChildren || headReportees.length > 0;
+
+      const headName = headEmp ? getEmpName(headEmp) : (hasLiveFirestoreEmployees ? "Vacant (Interim)" : head.name);
+      const headRoleId = headVacant ? `vacant-${head.roleId}` : head.roleId;
+      const interimTag = (head.interim || headVacant) ? `<span class="tp-badge-interim">Interim</span>` : "";
+      const headMgr = headEmp ? resolveManagerName(headEmp, "") : (pr.headInactive ? resolveManagerName(pr.headInactive, "") : (head.reportingManager || ""));
       const headMgrHtml = headMgr ? `<div class="tp-card-sub" style="font-size:11px;color:#64748B;margin-top:2px;">Reports to: ${esc(headMgr)}</div>` : "";
 
       html += `
         <div class="tp-org-col" id="${esc(p.id)}">
           <div class="tp-org-col-title">${esc(p.title)}</div>
 
+          ${showHead ? `
           <!-- Pillar Head Card -->
-          <div class="tp-card tp-card-org tp-card-head" id="${esc(head.id)}" onclick="window.TeamPerformance.openModal('${esc(head.roleId)}', '${esc(head.title)}', '${esc(headName)}', '${esc(headMgr)}')">
+          <div class="tp-card tp-card-org tp-card-head ${headVacant ? "tp-card-interim" : ""}" id="${esc(head.id)}" onclick="window.TeamPerformance.openModal('${esc(headRoleId)}', '${esc(head.title)}', '${esc(headName)}', '${esc(headMgr)}')">
             <div class="tp-card-header">
               <span class="tp-org-pillar-badge">Pillar Lead</span>
-              <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${esc(head.roleId)}', '${esc(head.title)}', '${esc(headName)}', '${esc(headMgr)}')">Details →</button>
+              <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${esc(headRoleId)}', '${esc(head.title)}', '${esc(headName)}', '${esc(headMgr)}')">Details →</button>
             </div>
             <div class="tp-card-name">${esc(headName)} ${interimTag}</div>
             <div class="tp-card-role-label">${esc(head.title)}</div>
             ${headMgrHtml}
-          </div>
+          </div>` : ""}
 
           <!-- Subordinate Nodes -->
           <div class="tp-org-subnodes-wrap">
       `;
 
-      for (const node of (p.nodes || [])) {
-        if (node.isProgramTree) {
+      for (const item of pr.resolvedNodes) {
+        const node = item.node;
+        if (item.kind === "program-tree") {
           html += `
             <div class="tp-card tp-card-org tp-card-drilldown tp-card-prog-impl" id="${esc(node.id)}" onclick="window.TeamPerformance.switchOrgView('program-impl')">
               <div class="tp-card-header">
@@ -3181,60 +4101,72 @@
                 <span style="font-size:11px;font-weight:700;color:#2563EB;">Hierarchy ➔</span>
               </div>
               <div class="tp-card-name">${esc(node.title)}</div>
-              <div class="tp-card-role-label">4 States · 16 PMs · 57 POs</div>
+              <div class="tp-card-role-label">${esc(progLabel)}</div>
               <div class="tp-card-sub" style="margin-bottom:8px;">Maharashtra, Chhattisgarh, MP, Bihar</div>
               <button type="button" class="tp-btn-drilldown" onclick="event.stopPropagation();window.TeamPerformance.switchOrgView('program-impl')">
-                🌳 View Field Hierarchy →
+                View Field Hierarchy →
               </button>
             </div>
           `;
-        } else if (node.isSubDept) {
-          const liveEmp = getLiveRoleHolder(node.roleId);
-          if (liveEmployees && liveEmployees.length > 0 && !liveEmp) {
-            continue;
-          }
-          const nodeName = liveEmp ? (liveEmp.Name || liveEmp.name) : resolveLiveEmployeeName(node.roleId, node.name);
-          const nodeInterim = node.interim ? `<span class="tp-badge-interim">Interim</span>` : "";
-          const nodeVacant = node.vacant ? `<span class="tp-badge-vacant">Vacant</span>` : "";
+        } else if (item.kind === "sub-dept") {
+          const sub = item.sub;
+          const subLead = sub.lead;
+          const isSubVacant = !subLead || subLead.status !== "active";
+          const nodeName = subLead ? subLead.name : "Vacant (Interim)";
+          const nodeRoleId = subLead ? subLead.roleId : `vacant-${node.subDeptId}`;
+          const nodeInterim = (node.interim || isSubVacant) ? `<span class="tp-badge-interim">Interim</span>` : "";
 
           html += `
-            <div class="tp-card tp-card-org tp-card-drilldown" id="${esc(node.id)}" onclick="window.TeamPerformance.switchOrgView('${esc(node.subDeptId)}')">
+            <div class="tp-card tp-card-org tp-card-drilldown ${isSubVacant ? "tp-card-interim" : ""}" id="${esc(node.id)}" onclick="window.TeamPerformance.switchOrgView('${esc(node.subDeptId)}')">
               <div class="tp-card-header">
                 <span class="tp-org-pill-tag" style="background:#F0FDF4;color:#15803D;">Department</span>
-                <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${esc(node.roleId)}')">Details →</button>
+                <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${esc(nodeRoleId)}', '${esc(node.title)}', '${esc(nodeName)}', '${esc((subLead && subLead.reportingManager) || "")}')">Details →</button>
               </div>
-              <div class="tp-card-name">${esc(nodeName)} ${nodeInterim} ${nodeVacant}</div>
-              <div class="tp-card-role-label">${esc(node.title)}</div>
+              <div class="tp-card-name">${esc(nodeName)} ${nodeInterim}</div>
+              <div class="tp-card-role-label">${esc(node.title)} (${sub.activeCount} Staff)</div>
               <div style="margin-top:8px;">
                 <button type="button" class="tp-btn-drilldown" onclick="event.stopPropagation();window.TeamPerformance.switchOrgView('${esc(node.subDeptId)}')">
-                  👥 View Team →
+                  View Team →
                 </button>
               </div>
             </div>
           `;
         } else {
-          const liveEmp = getLiveRoleHolder(node.roleId);
-          if (liveEmployees && liveEmployees.length > 0 && !liveEmp) {
-            continue;
-          }
-          const nodeName = liveEmp ? (liveEmp.Name || liveEmp.name) : resolveLiveEmployeeName(node.roleId, node.name);
-          const nodeInterim = node.interim ? `<span class="tp-badge-interim">Interim</span>` : "";
-          const nodeVacant = node.vacant ? `<span class="tp-badge-vacant">Vacant</span>` : "";
-          const liveMgr = liveEmp ? resolveManagerName(liveEmp, "") : (node.reportingManager || "");
+          const isVacant = item.kind === "role-vacant";
+          const liveEmp = item.emp;
+          const nodeName = isVacant ? "Vacant (Interim)" : (liveEmp ? getEmpName(liveEmp) : resolveLiveEmployeeName(node.roleId, node.name));
+          const cardRoleId = isVacant ? `vacant-${node.roleId}` : node.roleId;
+          const nodeInterim = (node.interim || isVacant) ? `<span class="tp-badge-interim">Interim</span>` : "";
+          const liveMgr = liveEmp ? resolveManagerName(liveEmp, "") : (item.inactEmp ? resolveManagerName(item.inactEmp, "") : (node.reportingManager || ""));
           const mgrHtml = liveMgr ? `<div class="tp-card-sub" style="font-size:11px;color:#64748B;margin-top:2px;">Reports to: ${esc(liveMgr)}</div>` : "";
 
           html += `
-            <div class="tp-card tp-card-org tp-card-subnode" id="${esc(node.id)}" onclick="window.TeamPerformance.openModal('${esc(node.roleId)}', '${esc(node.title)}', '${esc(nodeName)}', '${esc(liveMgr)}')">
+            <div class="tp-card tp-card-org tp-card-subnode ${isVacant ? "tp-card-interim" : ""}" id="${esc(node.id)}" onclick="window.TeamPerformance.openModal('${esc(cardRoleId)}', '${esc(node.title)}', '${esc(nodeName)}', '${esc(liveMgr)}')">
               <div class="tp-card-header">
                 <span class="tp-org-pill-tag">Role</span>
-                <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${esc(node.roleId)}', '${esc(node.title)}', '${esc(nodeName)}', '${esc(liveMgr)}')">Details →</button>
+                <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${esc(cardRoleId)}', '${esc(node.title)}', '${esc(nodeName)}', '${esc(liveMgr)}')">Details →</button>
               </div>
-              <div class="tp-card-name">${esc(nodeName)} ${nodeInterim} ${nodeVacant}</div>
+              <div class="tp-card-name">${esc(nodeName)} ${nodeInterim}</div>
               <div class="tp-card-role-label">${esc(node.title)}</div>
               ${mgrHtml}
             </div>
           `;
         }
+      }
+
+      for (const ex of pr.extraCards) {
+        const mgrHtml = ex.reportingManager ? `<div class="tp-card-sub" style="font-size:11px;color:#64748B;margin-top:2px;">Reports to: ${esc(ex.reportingManager)}</div>` : "";
+        html += `
+          <div class="tp-card tp-card-org tp-card-subnode ${ex.isVacant ? "tp-card-interim" : ""}" onclick="window.TeamPerformance.openModal('${esc(ex.roleId)}', '${esc(ex.title)}', '${esc(ex.name)}', '${esc(ex.reportingManager)}')">
+            <div class="tp-card-header">
+              <span class="tp-org-pill-tag">${ex.isVacant ? "Interim" : "Staff"}</span>
+              <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${esc(ex.roleId)}', '${esc(ex.title)}', '${esc(ex.name)}', '${esc(ex.reportingManager)}')">Details →</button>
+            </div>
+            <div class="tp-card-name">${esc(ex.name)} ${ex.isVacant ? `<span class="tp-badge-interim">Interim</span>` : ""}</div>
+            <div class="tp-card-role-label">${esc(ex.title)}</div>
+            ${mgrHtml}
+          </div>
+        `;
       }
 
       html += `
@@ -3251,53 +4183,91 @@
     return html;
   }
 
+  function renderSubDeptLeadCard(lead, borderHex, shadowRgba, badgeStyle, badgeLabel, fallbackParent) {
+    if (!lead) return "";
+    const isVacant = lead.status !== "active";
+    const mgr = lead.reportingManager || fallbackParent;
+    return `
+      <div style="display:flex;justify-content:center;margin-bottom:32px;width:100%;">
+        <div class="tp-card tp-card-org ${isVacant ? "tp-card-interim" : ""}" style="width:320px;border-color:${borderHex};box-shadow:0 6px 20px -2px ${shadowRgba};" onclick="window.TeamPerformance.openModal('${esc(lead.roleId)}', '${esc(lead.title)}', '${esc(lead.name)}', '${esc(mgr)}')">
+          <div class="tp-card-header">
+            <span class="tp-org-pillar-badge" style="${badgeStyle}">${esc(badgeLabel)}</span>
+            <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${esc(lead.roleId)}', '${esc(lead.title)}', '${esc(lead.name)}', '${esc(mgr)}')">Details →</button>
+          </div>
+          <div class="tp-card-name">${esc(lead.name)} ${isVacant ? `<span class="tp-badge-interim">Interim</span>` : ""}</div>
+          <div class="tp-card-role-label">${esc(lead.title)}</div>
+          <div class="tp-card-sub" style="font-size:11.5px;color:#0D9488;margin-top:6px;font-weight:600;">Reports to: ${esc(mgr)}</div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderSubDeptMemberCard(m, defaultMgrName) {
+    const mgr = m.reportingManager || defaultMgrName;
+    const roleId = m.id || slugify(m.name);
+    return `
+      <div class="tp-card tp-card-org" style="cursor:pointer;" onclick="window.TeamPerformance.openModal('${esc(roleId)}', '${esc(m.title)}', '${esc(m.name)}', '${esc(mgr)}')">
+        <div class="tp-card-header">
+          <span class="tp-org-pill-tag">${esc(m.tag || "Associate")}</span>
+          <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${esc(roleId)}', '${esc(m.title)}', '${esc(m.name)}', '${esc(mgr)}')">Details →</button>
+        </div>
+        <div class="tp-card-name">${esc(m.name)}</div>
+        <div class="tp-card-role-label">${esc(m.title)}</div>
+        <div class="tp-card-sub" style="font-size:11px;color:#64748B;margin-top:4px;">Reports to: ${esc(mgr)}</div>
+      </div>
+    `;
+  }
+
   function renderItOpsTree() {
-    const omkar = resolveLiveMember("omkar@openlinksfoundation.org", "Omkar Yelgandalkar", "IT Operations Manager", true);
-    const hritik = resolveLiveMember("hritik@openlinksfoundation.org", "Hritik Takawale", "Technical Lead", true);
-    const ishwari = resolveLiveMember("ishwari@openlinksfoundation.org", "Ishwari Potekar", "Technical Lead", true);
+    const sub = discoverSubDeptData("itops");
+    const lead = sub.lead;
+    const leadName = lead ? lead.name : "Vacant (Interim)";
+    const members = sub.members || [];
 
-    const rawHritik = [
-      { id: "vaishnavi", email: "vaishnavi@openlinksfoundation.org", name: "Vaishnavi Patil", title: "IT Ops Associate", tag: "Associate" },
-      { id: "vishal", email: "vishal.tupkar@openlinksfoundation.org", name: "Vishal Tupkar", title: "IT Ops Associate", tag: "Associate" },
-      { id: "sanket", email: "sanket@openlinksfoundation.org", name: "Sanket Sapkal", title: "IT Ops Associate", tag: "Associate" },
-      { id: "aryan", email: "aryan@openlinksfoundation.org", name: "Aryan J Kadhikhaye", title: "IT Operations Associate", tag: "Associate" }
-    ];
-    function resolveItTrack(fallbackList, leadMgrName) {
-      if (!liveEmployees || !liveEmployees.length) return fallbackList;
-      return fallbackList.map(item => {
-        const cleanEmail = String(item.email || "").trim().toLowerCase();
-        const cleanName = String(item.name || "").trim().toLowerCase();
-        const emp = liveEmployees.find(e => {
-          if (!isActiveEmployee(e)) return false;
-          const eEmail = String(e.Email || e.email || "").trim().toLowerCase();
-          const eName = String(e.Name || e.name || "").trim().toLowerCase();
-          if (cleanEmail && eEmail === cleanEmail) return true;
-          if (cleanName && (eName === cleanName || (cleanName.length > 5 && eName.includes(cleanName)))) return true;
-          return false;
-        });
-        if (!emp) return null;
-        const liveMgr = resolveManagerName(emp, leadMgrName);
-        return {
-          id: item.id || emp.id || cleanEmail.split("@")[0],
-          name: emp.Name || emp.name || item.name,
-          title: emp.Designation || emp.designation || item.title,
-          email: emp.Email || emp.email || item.email,
-          tag: item.tag || (emp.Designation && /senior|sr|lead/i.test(emp.Designation) ? "Senior" : "Associate"),
-          reportingManager: liveMgr
-        };
-      }).filter(Boolean);
+    const hasSubReportees = new Set(members.map(m => m.mgrRef).filter(Boolean));
+    const activeTrackLeads = members.filter(m => {
+      const isLeadTitle = /technical\s*lead|team\s*lead/i.test(m.title);
+      const hasKids = (m.email && hasSubReportees.has(m.email)) || hasSubReportees.has(m.name.toLowerCase());
+      return isLeadTitle || hasKids;
+    });
+
+    const tracks = [];
+    const placedMemberIds = new Set();
+
+    activeTrackLeads.forEach((tl, idx) => {
+      placedMemberIds.add(tl.id);
+      const tlEm = tl.email;
+      const tlNm = tl.name.toLowerCase();
+      const kids = members.filter(m => m.id !== tl.id && (m.mgrRef === tlEm || m.mgrRef === tlNm));
+      kids.forEach(k => placedMemberIds.add(k.id));
+      tracks.push({
+        color: idx % 2 === 0 ? "#2563EB" : "#8B5CF6",
+        lead: { status: "active", roleId: tl.id, name: tl.name, title: tl.title, reportingManager: tl.reportingManager || leadName },
+        members: kids
+      });
+    });
+
+    (sub.inactiveWithReportees || []).forEach(inactEntry => {
+      const im = inactEntry.inactiveEmp;
+      const kids = inactEntry.reportees.filter(k => !placedMemberIds.has(k.id));
+      if (!kids.length) return;
+      kids.forEach(k => placedMemberIds.add(k.id));
+      tracks.push({
+        color: "#F59E0B",
+        lead: { status: "vacant-interim", roleId: `vacant-${slugify(im.id || getEmpEmail(im))}`, name: "Vacant (Interim)", title: getEmpDesig(im) || "Technical Lead (Vacant / Interim)", reportingManager: leadName },
+        members: kids
+      });
+    });
+
+    const directTeam = members.filter(m => !placedMemberIds.has(m.id));
+    if (directTeam.length > 0) {
+      tracks.push({
+        color: "#0D9488",
+        lead: null,
+        groupTitle: `IT Operations Team (${directTeam.length})`,
+        members: directTeam
+      });
     }
-
-    const hritikTeam = resolveItTrack(rawHritik, hritik.name);
-
-    const rawIshwari = [
-      { id: "riya", email: "riya@openlinksfoundation.org", name: "Riya Demapure", title: "IT Ops Associate", tag: "Associate" },
-      { id: "prajakta", email: "prajakta@openlinksfoundation.org", name: "Prajakta Nakade", title: "IT Ops Associate", tag: "Associate" },
-      { id: "alisha", email: "alisha@openlinksfoundation.org", name: "Alisha R Khandare", title: "Associate - IT Ops", tag: "Associate" },
-      { id: "ishwari-g", email: "ishwari.g@openlinksfoundation.org", name: "Ishwari Gaikwad", title: "IT Ops Intern", tag: "Intern" },
-      { id: "trupti", email: "trupti@openlinksfoundation.org", name: "Trupti Salve", title: "IT Ops Intern", tag: "Intern" }
-    ];
-    const ishwariTeam = resolveItTrack(rawIshwari, ishwari.name);
 
     return `
       <div class="tp-subdept-container">
@@ -3306,100 +4276,41 @@
             ← Entire Organization
           </button>
           <span class="tp-org-breadcrumb-sep">/</span>
-          <span class="tp-org-breadcrumb-current">IT Operations — ${esc(omkar.name)}</span>
+          <span class="tp-org-breadcrumb-current">IT Operations — ${esc(leadName)}</span>
         </div>
 
-        <!-- Manager Card -->
-        <div style="display:flex;justify-content:center;margin-bottom:32px;width:100%;">
-          <div class="tp-card tp-card-org" style="width:300px;border-color:#38BDF8;box-shadow:0 6px 20px -2px rgba(56,189,248,0.15);" onclick="window.TeamPerformance.openModal('itops', 'IT Operations Manager', '${esc(omkar.name)}', 'Craig H Dsouza')">
-            <div class="tp-card-header">
-              <span class="tp-org-pillar-badge">IT Ops Head</span>
-              <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('itops', 'IT Operations Manager', '${esc(omkar.name)}', 'Craig H Dsouza')">Details →</button>
-            </div>
-            <div class="tp-card-name">${esc(omkar.name)}</div>
-            <div class="tp-card-role-label">${esc(omkar.title)}</div>
-            <div class="tp-card-sub" style="font-size:11.5px;color:#0D9488;margin-top:6px;font-weight:600;">Reports to: ${esc(omkar.reportingManager || "Craig H Dsouza")}</div>
-          </div>
-        </div>
+        ${renderSubDeptLeadCard(lead, "#38BDF8", "rgba(56,189,248,0.15)", "", "IT Ops Head", "Craig H Dsouza")}
 
-        <!-- Technical Lead Tracks -->
         <div class="tp-subdept-grid">
-          <!-- Track 1: Hritik -->
-          <div class="tp-subdept-group">
-            <div class="tp-subdept-group-title">
-              <span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#2563EB;"></span>
-              Technical Lead: ${esc(hritik.name)}
-            </div>
-            <div class="tp-org-subnodes-wrap">
-              <div class="tp-card tp-card-org" onclick="window.TeamPerformance.openModal('itops', 'Technical Lead', '${esc(hritik.name)}', '${esc(omkar.name)}')">
-                <div class="tp-card-header"><span class="tp-org-pill-tag">Lead</span><button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('itops', 'Technical Lead', '${esc(hritik.name)}', '${esc(omkar.name)}')">Details →</button></div>
-                <div class="tp-card-name">${esc(hritik.name)}</div>
-                <div class="tp-card-role-label">${esc(hritik.title)}</div>
+          ${tracks.length ? tracks.map(tr => `
+            <div class="tp-subdept-group">
+              <div class="tp-subdept-group-title">
+                <span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${tr.color};"></span>
+                ${tr.lead ? `Technical Lead: ${esc(tr.lead.name)}` : esc(tr.groupTitle)}
               </div>
-              ${hritikTeam.map(m => {
-                const mMgr = m.reportingManager || hritik.name;
-                return `
-                <div class="tp-card tp-card-org" onclick="window.TeamPerformance.openModal('${m.id}', '${esc(m.title)}', '${esc(m.name)}', '${esc(mMgr)}')">
-                  <div class="tp-card-header">
-                    <span class="tp-org-pill-tag">${esc(m.tag)}</span>
-                    <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${m.id}', '${esc(m.title)}', '${esc(m.name)}', '${esc(mMgr)}')">Details →</button>
+              <div class="tp-org-subnodes-wrap">
+                ${tr.lead ? `
+                  <div class="tp-card tp-card-org ${tr.lead.status !== "active" ? "tp-card-interim" : ""}" onclick="window.TeamPerformance.openModal('${esc(tr.lead.roleId)}', '${esc(tr.lead.title)}', '${esc(tr.lead.name)}', '${esc(tr.lead.reportingManager)}')">
+                    <div class="tp-card-header"><span class="tp-org-pill-tag">${tr.lead.status !== "active" ? "Interim" : "Lead"}</span><button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${esc(tr.lead.roleId)}', '${esc(tr.lead.title)}', '${esc(tr.lead.name)}', '${esc(tr.lead.reportingManager)}')">Details →</button></div>
+                    <div class="tp-card-name">${esc(tr.lead.name)} ${tr.lead.status !== "active" ? `<span class="tp-badge-interim">Interim</span>` : ""}</div>
+                    <div class="tp-card-role-label">${esc(tr.lead.title)}</div>
+                    <div class="tp-card-sub" style="font-size:11px;color:#64748B;margin-top:2px;">Reports to: ${esc(tr.lead.reportingManager)}</div>
                   </div>
-                  <div class="tp-card-name">${esc(m.name)}</div>
-                  <div class="tp-card-role-label">${esc(m.title)}</div>
-                  <div class="tp-card-sub" style="font-size:11px;color:#64748B;margin-top:2px;">Reports to: ${esc(mMgr)}</div>
-                </div>
-              `;
-              }).join("")}
-            </div>
-          </div>
-
-          <!-- Track 2: Ishwari -->
-          <div class="tp-subdept-group">
-            <div class="tp-subdept-group-title">
-              <span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#8B5CF6;"></span>
-              Technical Lead: ${esc(ishwari.name)}
-            </div>
-            <div class="tp-org-subnodes-wrap">
-              <div class="tp-card tp-card-org" onclick="window.TeamPerformance.openModal('itops', 'Technical Lead', '${esc(ishwari.name)}', '${esc(omkar.name)}')">
-                <div class="tp-card-header"><span class="tp-org-pill-tag">Lead</span><button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('itops', 'Technical Lead', '${esc(ishwari.name)}', '${esc(omkar.name)}')">Details →</button></div>
-                <div class="tp-card-name">${esc(ishwari.name)}</div>
-                <div class="tp-card-role-label">${esc(ishwari.title)}</div>
-                <div class="tp-card-sub" style="font-size:11px;color:#64748B;margin-top:2px;">Reports to: ${esc(omkar.name)}</div>
+                ` : ""}
+                ${tr.members.map(m => renderSubDeptMemberCard(m, tr.lead ? tr.lead.name : leadName)).join("")}
               </div>
-              ${ishwariTeam.map(m => {
-                const mMgr = m.reportingManager || ishwari.name;
-                return `
-                <div class="tp-card tp-card-org" onclick="window.TeamPerformance.openModal('${m.id}', '${esc(m.title)}', '${esc(m.name)}', '${esc(mMgr)}')">
-                  <div class="tp-card-header">
-                    <span class="tp-org-pill-tag">${esc(m.tag)}</span>
-                    <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${m.id}', '${esc(m.title)}', '${esc(m.name)}', '${esc(mMgr)}')">Details →</button>
-                  </div>
-                  <div class="tp-card-name">${esc(m.name)}</div>
-                  <div class="tp-card-role-label">${esc(m.title)}</div>
-                  <div class="tp-card-sub" style="font-size:11px;color:#64748B;margin-top:2px;">Reports to: ${esc(mMgr)}</div>
-                </div>
-              `;
-              }).join("")}
             </div>
-          </div>
+          `).join("") : `<div class="tp-empty-msg">No active IT Operations team members found.</div>`}
         </div>
       </div>
     `;
   }
 
   function renderProgInsightsTree() {
-    const data = (window.OLF_ORGCHART_DATA && window.OLF_ORGCHART_DATA.subDepts && window.OLF_ORGCHART_DATA.subDepts["prog-insights"]) || {};
-    const prashantLead = resolveLiveMember("prashant@openlinksfoundation.org", "Prashant Bhondve", "Manager — Program Insights", true);
-
-    const rawAnalysts = data.analysts || [
-      { id: "omkar-sinare", email: "omkarsinare@openlinksfoundation.org", name: "Omkar Sinare", title: "Analyst — Program Insights" },
-      { id: "akash-ghule", email: "akash.g@openlinksfoundation.org", name: "Akash Ghule", title: "Analyst — Program Insights" },
-      { id: "shrisai-bandal", email: "shrisai.olf@gmail.com", name: "Shrisai Vijaykant Bandal", title: "Analyst — Program Insights" },
-      { id: "om-bhandwalkar", email: "ombhandwalkar.olf@gmail.com", name: "Om S Bhandwalkar", title: "Analyst — Program Insights" },
-      { id: "amit-padhen", email: "amit@openlinksfoundation.org", name: "Amit D Padhen", title: "Analyst — Program Insights" }
-    ];
-
-    const analysts = getLiveReportees("prashant@openlinksfoundation.org", rawAnalysts);
+    const sub = discoverSubDeptData("prog-insights");
+    const prashantLead = sub.lead;
+    const leadName = prashantLead ? prashantLead.name : "Vacant (Interim)";
+    const analysts = sub.members || [];
 
     return `
       <div class="tp-subdept-container">
@@ -3408,36 +4319,15 @@
             ← Entire Organization
           </button>
           <span class="tp-org-breadcrumb-sep">/</span>
-          <span class="tp-org-breadcrumb-current">Program Insights — ${esc(prashantLead.name)}</span>
+          <span class="tp-org-breadcrumb-current">Program Insights — ${esc(leadName)}</span>
         </div>
 
-        <!-- Manager Card -->
-        <div style="display:flex;justify-content:center;margin-bottom:32px;width:100%;">
-          <div class="tp-card tp-card-org" style="width:320px;border-color:#10B981;box-shadow:0 6px 20px -2px rgba(16,185,129,0.15);" onclick="window.TeamPerformance.openModal('prog-insights', 'Manager — Program Insights', '${esc(prashantLead.name)}', 'Vishvajit G Pawar')">
-            <div class="tp-card-header">
-              <span class="tp-org-pillar-badge" style="background:#ECFDF5;color:#047857;border-color:#A7F3D0;">Insights Lead</span>
-              <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('prog-insights', 'Manager — Program Insights', '${esc(prashantLead.name)}', 'Vishvajit G Pawar')">Details →</button>
-            </div>
-            <div class="tp-card-name">${esc(prashantLead.name)}</div>
-            <div class="tp-card-role-label">${esc(prashantLead.title)}</div>
-            <div class="tp-card-sub" style="font-size:11.5px;color:#0D9488;margin-top:6px;font-weight:600;">Reports to: ${esc(prashantLead.reportingManager || "Vishvajit G Pawar")}</div>
-          </div>
-        </div>
+        ${renderSubDeptLeadCard(prashantLead, "#10B981", "rgba(16,185,129,0.15)", "background:#ECFDF5;color:#047857;border-color:#A7F3D0;", "Insights Lead", "Vishvajit G Pawar")}
 
         <div class="tp-subdept-group" style="width:100%;max-width:960px;">
           <div class="tp-subdept-group-title">Data Analysts &amp; Research Associates (${analysts.length})</div>
           <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(240px, 1fr));gap:14px;">
-            ${analysts.map(an => `
-              <div class="tp-card tp-card-org" style="cursor:pointer;" onclick="window.TeamPerformance.openModal('${an.id}', '${esc(an.title)}', '${esc(an.name)}', '${esc(prashantLead.name)}')">
-                <div class="tp-card-header">
-                  <span class="tp-org-pill-tag">Analyst</span>
-                  <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${an.id}', '${esc(an.title)}', '${esc(an.name)}', '${esc(prashantLead.name)}')">Details →</button>
-                </div>
-                <div class="tp-card-name">${esc(an.name)}</div>
-                <div class="tp-card-role-label">${esc(an.title)}</div>
-                <div class="tp-card-sub" style="font-size:11px;color:#64748B;margin-top:4px;">Reporting to ${esc(prashantLead.name)}</div>
-              </div>
-            `).join("")}
+            ${analysts.length ? analysts.map(an => renderSubDeptMemberCard(an, leadName)).join("") : `<div class="tp-empty-msg">No active analysts found.</div>`}
           </div>
         </div>
       </div>
@@ -3445,22 +4335,11 @@
   }
 
   function renderProdEnableTree() {
-    const bharat = resolveLiveMember("bharat@openlinksfoundation.org", "Bharat Sinha", "Department Head — Product Enablement", true);
-    const rameshwar = resolveLiveMember("rameshwar@openlinksfoundation.org", "Rameshwar Walkikar", "Content Lead", true);
-
-    const rawContentFallback = [
-      { id: "bhimrao", email: "bhimrao@openlinksfoundation.org", name: "Bhimrao Dhondu Suralkar", title: "Senior Content Associate", tag: "Senior" },
-      { id: "nikita", email: "nikita@openlinksfoundation.org", name: "Nikita Mahadev Patre", title: "Pune HO - Content", tag: "Associate" }
-    ];
-    const contentTeam = rawContentFallback.map(m => {
-      const live = resolveLiveMember(m.email, m.name, m.title);
-      return live ? { ...m, name: live.name, title: live.title } : null;
-    }).filter(Boolean);
-
-    const isRameshwarInactive = liveEmployees && liveEmployees.some(e => 
-      (e.Email && e.Email.toLowerCase().startsWith("rameshwar")) && !isActiveEmployee(e)
-    );
-    const rameshwarName = isRameshwarInactive ? "Vacant · Interim" : rameshwar.name;
+    const sub = discoverSubDeptData("prod-enable");
+    const bharat = sub.lead;
+    const leadName = bharat ? bharat.name : "Vacant (Interim)";
+    const members = sub.members || [];
+    const inactiveEntries = sub.inactiveWithReportees || [];
 
     return `
       <div class="tp-subdept-container">
@@ -3469,154 +4348,78 @@
             ← Entire Organization
           </button>
           <span class="tp-org-breadcrumb-sep">/</span>
-          <span class="tp-org-breadcrumb-current">Product Enablement — ${esc(bharat.name)}</span>
+          <span class="tp-org-breadcrumb-current">Product Enablement — ${esc(leadName)}</span>
         </div>
 
-        <!-- Head Card -->
-        <div style="display:flex;justify-content:center;margin-bottom:32px;width:100%;">
-          <div class="tp-card tp-card-org" style="width:320px;border-color:#F59E0B;box-shadow:0 6px 20px -2px rgba(245,158,11,0.15);" onclick="window.TeamPerformance.openModal('prod-enable', 'Department Head — Product Enablement', '${esc(bharat.name)}', 'Vishvajit G Pawar')">
-            <div class="tp-card-header">
-              <span class="tp-org-pillar-badge" style="background:#FFFBEB;color:#B45309;border-color:#FDE68A;">Department Lead</span>
-              <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('prod-enable', 'Department Head — Product Enablement', '${esc(bharat.name)}', 'Vishvajit G Pawar')">Details →</button>
-            </div>
-            <div class="tp-card-name">${esc(bharat.name)}</div>
-            <div class="tp-card-role-label">${esc(bharat.title)}</div>
-            <div class="tp-card-sub" style="font-size:11.5px;color:#0D9488;margin-top:6px;font-weight:600;">Reports to: ${esc(bharat.reportingManager || "Vishvajit G Pawar")}</div>
-          </div>
-        </div>
+        ${renderSubDeptLeadCard(bharat, "#F59E0B", "rgba(245,158,11,0.15)", "background:#FFFBEB;color:#B45309;border-color:#FDE68A;", "Department Lead", "Vishvajit G Pawar")}
 
         <div class="tp-subdept-grid" style="justify-content:center;">
-          <!-- Content Team -->
-          <div class="tp-subdept-group" style="max-width:480px;width:100%;">
-            <div class="tp-subdept-group-title">
-              <span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#F59E0B;"></span>
-              Content Team (Lead: ${esc(rameshwarName)})
-            </div>
-            <div class="tp-org-subnodes-wrap">
-              <div class="tp-card tp-card-org" onclick="window.TeamPerformance.openModal('prod-enable', 'Content Lead', '${esc(rameshwarName)}', '${esc(bharat.name)}')">
-                <div class="tp-card-header"><span class="tp-org-pill-tag">Lead</span><button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('prod-enable', 'Content Lead', '${esc(rameshwarName)}', '${esc(bharat.name)}')">Details →</button></div>
-                <div class="tp-card-name">${esc(rameshwarName)}</div>
-                <div class="tp-card-role-label">${esc(rameshwar.title)}</div>
+          ${inactiveEntries.map(entry => {
+            const im = entry.inactiveEmp;
+            const vacId = `vacant-${slugify(im.id || getEmpEmail(im))}`;
+            return `
+            <div class="tp-subdept-group" style="max-width:480px;width:100%;">
+              <div class="tp-subdept-group-title">
+                <span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#F59E0B;"></span>
+                Team Lead: Vacant (Interim)
               </div>
-              ${contentTeam.map(m => `
-                <div class="tp-card tp-card-org" onclick="window.TeamPerformance.openModal('${m.id}', '${esc(m.title)}', '${esc(m.name)}', '${esc(rameshwar.name)}')">
-                  <div class="tp-card-header">
-                    <span class="tp-org-pill-tag">${esc(m.tag)}</span>
-                    <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${m.id}', '${esc(m.title)}', '${esc(m.name)}', '${esc(rameshwar.name)}')">Details →</button>
-                  </div>
-                  <div class="tp-card-name">${esc(m.name)}</div>
-                  <div class="tp-card-role-label">${esc(m.title)}</div>
+              <div class="tp-org-subnodes-wrap">
+                <div class="tp-card tp-card-org tp-card-interim" onclick="window.TeamPerformance.openModal('${esc(vacId)}', '${esc(getEmpDesig(im) || "Team Lead")}', 'Vacant (Interim)', '${esc(leadName)}')">
+                  <div class="tp-card-header"><span class="tp-org-pill-tag">Interim</span><button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${esc(vacId)}', '${esc(getEmpDesig(im) || "Team Lead")}', 'Vacant (Interim)', '${esc(leadName)}')">Details →</button></div>
+                  <div class="tp-card-name">Vacant (Interim) <span class="tp-badge-interim">Interim</span></div>
+                  <div class="tp-card-role-label">${esc(getEmpDesig(im) || "Team Lead")}</div>
                 </div>
-              `).join("")}
-            </div>
-          </div>
+                ${entry.reportees.map(m => renderSubDeptMemberCard(m, "Vacant (Interim)")).join("")}
+              </div>
+            </div>`;
+          }).join("")}
+          ${(() => {
+            const placedIds = new Set(inactiveEntries.flatMap(e => e.reportees.map(r => r.id)));
+            const directMembers = members.filter(m => !placedIds.has(m.id));
+            if (!directMembers.length && !inactiveEntries.length) {
+              return `<div class="tp-empty-msg">No additional active Product Enablement team members.</div>`;
+            }
+            if (!directMembers.length) return "";
+            return `
+            <div class="tp-subdept-group" style="max-width:480px;width:100%;">
+              <div class="tp-subdept-group-title">
+                <span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#F59E0B;"></span>
+                Product Enablement Team (${directMembers.length})
+              </div>
+              <div class="tp-org-subnodes-wrap">
+                ${directMembers.map(m => renderSubDeptMemberCard(m, leadName)).join("")}
+              </div>
+            </div>`;
+          })()}
         </div>
       </div>
     `;
   }
 
   function renderCurationsTree() {
-    const pool = (liveEmployees && liveEmployees.length) ? liveEmployees : CACHED_PROGRAM_STAFF;
-    const activeStaff = pool.filter(isActiveEmployee);
+    const sub = discoverSubDeptData("curations");
+    const vaidehiLead = sub.lead;
+    const vaidehiName = vaidehiLead ? vaidehiLead.name : "Vacant (Interim)";
+    const members = sub.members || [];
 
-    // 1. Department Lead (Vaidehi M Shhalu)
-    const vaidehiEmp = activeStaff.find(e => {
-      const email = String(e.Email || "").toLowerCase();
-      const name = String(e.Name || "").toLowerCase();
-      return email.startsWith("vaidehi") || name.includes("vaidehi");
-    });
-    const vaidehiName = vaidehiEmp ? (vaidehiEmp.Name || "Vaidehi M Shhalu") : "Vaidehi M Shhalu";
-    const vaidehiTitle = vaidehiEmp ? (vaidehiEmp.Designation || "Curations Manager") : "Curations Manager";
-    const vaidehiMgr = vaidehiEmp ? resolveManagerName(vaidehiEmp, "Vishvajit G Pawar") : "Vishvajit G Pawar";
-
-    // 2. Discover all active staff belonging to Content & Curations
-    const relevantStaff = activeStaff.filter(e => {
-      const email = String(e.Email || "").toLowerCase();
-      const name = String(e.Name || "").toLowerCase();
-      if (email.startsWith("vaidehi") || name.includes("vaidehi")) return false; // Exclude lead
-
-      const dept = String(e.Dept || e.Department || "").toLowerCase();
-      const desig = String(e.Designation || "").toLowerCase();
-      const mgr = String(e["Reporting manager"] || e["Reporting Manager"] || e.reportingManager || "").toLowerCase();
-
-      return dept.includes("content") || dept.includes("curation") ||
-             desig.includes("content") || desig.includes("curation") ||
-             mgr.includes("vaidehi");
+    const contentTeam = [];
+    const curationTeam = [];
+    members.forEach(m => {
+      const dept = (m.dept || "").toLowerCase();
+      const title = (m.title || "").toLowerCase();
+      if (dept.includes("content") || (title.includes("content") && !title.includes("curation"))) {
+        contentTeam.push(m);
+      } else {
+        curationTeam.push(m);
+      }
     });
 
-    // 3. Fallback datasets in case liveEmployees is still loading offline
-    const rawContentFallback = [
-      { id: "bhimrao", Email: "bhimrao@openlinksfoundation.org", Name: "Bhimrao Dhondu Suralkar", Designation: "Senior Associate - Content", Dept: "Back Office - Content", "Reporting manager": "priyanshi@openlinksfoundation.org", defaultMgr: "Priyanshi Arora" },
-      { id: "nikita", Email: "nikita@openlinksfoundation.org", Name: "Nikita Mahadev Patre", Designation: "Pune HO - Content", Dept: "Back Office - Content", "Reporting manager": "priyanshi@openlinksfoundation.org", defaultMgr: "Priyanshi Arora" },
-      { id: "sakshi", Email: "sakshi@openlinksfoundation.org", Name: "Sakshi V Latale", Designation: "Program Associate - Content & Curations", Dept: "Back Office - Content", "Reporting manager": "vaidehi@openlinksfoundation.org", defaultMgr: "Vaidehi M Shhalu" }
-    ];
-
-    const rawCurationFallback = [
-      { id: "bhushan", Email: "bhushan@openlinksfoundation.org", Name: "Bhushan G Rathod", Designation: "Program Associate - Content & Curations", Dept: "Back Office - Curation", "Reporting manager": "vaidehi@openlinksfoundation.org", defaultMgr: "Vaidehi M Shhalu" },
-      { id: "sadhna", Email: "sadhna@openlinksfoundation.org", Name: "Sadhna Ladiya", Designation: "Program Associate - Content & Curations", Dept: "Back Office - Curation", "Reporting manager": "vaidehi@openlinksfoundation.org", defaultMgr: "Vaidehi M Shhalu" },
-      { id: "rushikesh", Email: "rushikesh.s@openlinksfoundation.org", Name: "Rushikesh Kailas Shelar", Designation: "Program Associate - Curation", Dept: "Back Office - Curation", "Reporting manager": "vaidehi@openlinksfoundation.org", defaultMgr: "Vaidehi M Shhalu" },
-      { id: "yuvraj", Email: "yuvraj@openlinksfoundation.org", Name: "Yuvraj Mane", Designation: "Program Associate - Curation", Dept: "Back Office - Curation", "Reporting manager": "vaidehi@openlinksfoundation.org", defaultMgr: "Vaidehi M Shhalu" },
-      { id: "sagar", Email: "sagar.d@openlinksfoundation.org", Name: "Sagar S Dayma", Designation: "Program Associate Curation", Dept: "Back Office - Curation", "Reporting manager": "vaidehi@openlinksfoundation.org", defaultMgr: "Vaidehi M Shhalu" },
-      { id: "mahadevi", Email: "mahadevirathod.olf@gmail.com", Name: "Mahadevi Rathod", Designation: "Program Associate - Curation", Dept: "Back Office - Curation", "Reporting manager": "vaidehi@openlinksfoundation.org", defaultMgr: "Vaidehi M Shhalu" }
-    ];
-
-    let contentList = [];
-    let curationList = [];
-
-    if (relevantStaff.length > 0) {
-      // PREFERENCE 1: DEPARTMENT (100% data-driven from Employees tab)
-      relevantStaff.forEach(e => {
-        const dept = String(e.Dept || e.Department || "").toLowerCase();
-        if (dept.includes("content")) {
-          contentList.push(e);
-        } else if (dept.includes("curation")) {
-          curationList.push(e);
-        } else {
-          const desig = String(e.Designation || "").toLowerCase();
-          if (desig.includes("content") && !desig.includes("curation")) {
-            contentList.push(e);
-          } else {
-            curationList.push(e);
-          }
-        }
-      });
-    } else {
-      contentList = rawContentFallback;
-      curationList = rawCurationFallback;
-    }
-
-    // Helper: format member and resolve reporting manager exactly as recorded in Employee tab
-    function transformStaffMember(emp) {
-      const name = String(emp.Name || emp.name || "Associate").trim();
-      const title = String(emp.Designation || emp.designation || "Associate").trim();
-      const dept = String(emp.Dept || emp.Department || "").trim();
-      const mgrName = resolveManagerName(emp, emp.defaultMgr || "Vaidehi M Shhalu");
-      const tag = /senior|sr|lead|manager/i.test(title) ? "Senior" : "Associate";
-      const id = emp.id || (emp.Email ? emp.Email.split("@")[0] : "emp");
-
-      return {
-        id,
-        name,
-        title,
-        dept,
-        reportingManager: mgrName,
-        tag
-      };
-    }
-
-    const contentTeam = contentList.map(transformStaffMember);
-    const curationTeam = curationList.map(transformStaffMember);
-
-    // PREFERENCE 2: SORT BY REPORTING MANAGER, THEN NAME
-    contentTeam.sort((a, b) => {
-      const mgrCmp = a.reportingManager.localeCompare(b.reportingManager);
+    const sortByMgrThenName = (a, b) => {
+      const mgrCmp = (a.reportingManager || "").localeCompare(b.reportingManager || "");
       return mgrCmp !== 0 ? mgrCmp : a.name.localeCompare(b.name);
-    });
-
-    curationTeam.sort((a, b) => {
-      const mgrCmp = a.reportingManager.localeCompare(b.reportingManager);
-      return mgrCmp !== 0 ? mgrCmp : a.name.localeCompare(b.name);
-    });
+    };
+    contentTeam.sort(sortByMgrThenName);
+    curationTeam.sort(sortByMgrThenName);
 
     return `
       <div class="tp-subdept-container" style="display:flex;flex-direction:column;align-items:center;width:100%;">
@@ -3628,60 +4431,26 @@
           <span class="tp-org-breadcrumb-current">Content &amp; Curations — ${esc(vaidehiName)}</span>
         </div>
 
-        <!-- Head Card: Curations Manager -->
-        <div style="display:flex;justify-content:center;margin-bottom:32px;width:100%;">
-          <div class="tp-card tp-card-org" style="width:340px;border-color:#EC4899;box-shadow:0 6px 20px -2px rgba(236,72,153,0.15);" onclick="window.TeamPerformance.openModal('curation-lead', 'Curations Manager', '${esc(vaidehiName)}', '${esc(vaidehiMgr)}')">
-            <div class="tp-card-header">
-              <span class="tp-org-pillar-badge" style="background:#FDF2F8;color:#BE185D;border-color:#FBCFE8;">Department Lead</span>
-              <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('curation-lead', 'Curations Manager', '${esc(vaidehiName)}', '${esc(vaidehiMgr)}')">Details →</button>
-            </div>
-            <div class="tp-card-name">${esc(vaidehiName)}</div>
-            <div class="tp-card-role-label">${esc(vaidehiTitle)}</div>
-            <div class="tp-card-sub" style="font-size:11.5px;color:#0D9488;margin-top:6px;font-weight:600;">Reports to: ${esc(vaidehiMgr)}</div>
-          </div>
-        </div>
+        ${renderSubDeptLeadCard(vaidehiLead, "#EC4899", "rgba(236,72,153,0.15)", "background:#FDF2F8;color:#BE185D;border-color:#FBCFE8;", "Department Lead", "Vishvajit G Pawar")}
 
-        <!-- Sub-Teams Container (Equal 50/50 Distribution of Space) -->
         <div class="tp-curations-subdept-grid">
-          <!-- 1. Content Team (Preference 1: Department = Back Office - Content) -->
           <div class="tp-subdept-group" style="width:100%;box-sizing:border-box;">
             <div class="tp-subdept-group-title" style="justify-content:flex-start;">
               <span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#F59E0B;"></span>
               Content Team &middot; ${contentTeam.length} Members
             </div>
             <div class="tp-curations-associates-grid">
-              ${contentTeam.map(m => `
-                <div class="tp-card tp-card-org" style="width:100%;box-sizing:border-box;" onclick="window.TeamPerformance.openModal('${m.id}', '${esc(m.title)}', '${esc(m.name)}', '${esc(m.reportingManager)}')">
-                  <div class="tp-card-header">
-                    <span class="tp-org-pill-tag">${esc(m.tag)}</span>
-                    <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${m.id}', '${esc(m.title)}', '${esc(m.name)}', '${esc(m.reportingManager)}')">Details →</button>
-                  </div>
-                  <div class="tp-card-name">${esc(m.name)}</div>
-                  <div class="tp-card-role-label">${esc(m.title)}</div>
-                  <div class="tp-card-sub" style="font-size:11.5px;color:#0D9488;margin-top:6px;font-weight:600;">Reports to: ${esc(m.reportingManager)}</div>
-                </div>
-              `).join("")}
+              ${contentTeam.length ? contentTeam.map(m => renderSubDeptMemberCard(m, vaidehiName)).join("") : `<div class="tp-empty-msg">No active content members.</div>`}
             </div>
           </div>
 
-          <!-- 2. Curation Team (Preference 1: Department = Back Office - Curation) -->
           <div class="tp-subdept-group" style="width:100%;box-sizing:border-box;">
             <div class="tp-subdept-group-title" style="justify-content:flex-start;">
               <span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#EC4899;"></span>
               Curation Team &middot; ${curationTeam.length} Associates
             </div>
             <div class="tp-curations-associates-grid">
-              ${curationTeam.map(m => `
-                <div class="tp-card tp-card-org" style="width:100%;box-sizing:border-box;" onclick="window.TeamPerformance.openModal('${m.id}', '${esc(m.title)}', '${esc(m.name)}', '${esc(m.reportingManager)}')">
-                  <div class="tp-card-header">
-                    <span class="tp-org-pill-tag">${esc(m.tag)}</span>
-                    <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${m.id}', '${esc(m.title)}', '${esc(m.name)}', '${esc(m.reportingManager)}')">Details →</button>
-                  </div>
-                  <div class="tp-card-name">${esc(m.name)}</div>
-                  <div class="tp-card-role-label">${esc(m.title)}</div>
-                  <div class="tp-card-sub" style="font-size:11.5px;color:#0D9488;margin-top:6px;font-weight:600;">Reports to: ${esc(m.reportingManager)}</div>
-                </div>
-              `).join("")}
+              ${curationTeam.length ? curationTeam.map(m => renderSubDeptMemberCard(m, vaidehiName)).join("") : `<div class="tp-empty-msg">No active curation associates.</div>`}
             </div>
           </div>
         </div>
@@ -3690,17 +4459,10 @@
   }
 
   function renderPartnershipsTree() {
-    const data = (window.OLF_ORGCHART_DATA && window.OLF_ORGCHART_DATA.subDepts && window.OLF_ORGCHART_DATA.subDepts["partnerships"]) || {};
-    const sowmya = resolveLiveMember("sowmya@openlinksfoundation.org", "Sowmya Srinivasan", "Partnerships Manager", true);
-
-    const rawMembers = data.members || [
-      { id: "prashant-g", roleId: "partnerships-team", title: "Partnerships Associate", name: "Prashant S Gajbhiye", email: "prashant.g@openlinksfoundation.org", tag: "Associate" },
-      { id: "naveed", roleId: "partnerships-team", title: "Partnerships Associate", name: "Naveed M T", email: "naveed@openlinksfoundation.org", tag: "Associate" },
-      { id: "neetika", roleId: "partnerships-team", title: "Associate Founder's Office", name: "Neetika S Verma", email: "neetika@openlinksfoundation.org", tag: "Associate" },
-      { id: "priyanshi", roleId: "partnerships-team", title: "Associate Founder's Office", name: "Priyanshi Arora", email: "priyanshi@openlinksfoundation.org", tag: "Associate" }
-    ];
-
-    const members = getLiveReportees("sowmya@openlinksfoundation.org", rawMembers);
+    const sub = discoverSubDeptData("partnerships");
+    const sowmya = sub.lead;
+    const leadName = sowmya ? sowmya.name : "Vacant (Interim)";
+    const members = sub.members || [];
 
     return `
       <div class="tp-subdept-container">
@@ -3709,36 +4471,15 @@
             ← Entire Organization
           </button>
           <span class="tp-org-breadcrumb-sep">/</span>
-          <span class="tp-org-breadcrumb-current">Partnerships &amp; Founder's Office — ${esc(sowmya.name)}</span>
+          <span class="tp-org-breadcrumb-current">Partnerships &amp; Founder's Office — ${esc(leadName)}</span>
         </div>
 
-        <!-- Manager Card -->
-        <div style="display:flex;justify-content:center;margin-bottom:32px;width:100%;">
-          <div class="tp-card tp-card-org" style="width:320px;border-color:#3B82F6;box-shadow:0 6px 20px -2px rgba(59,130,246,0.15);" onclick="window.TeamPerformance.openModal('partnership-mgr', 'Manager — Partnership Enablement', '${esc(sowmya.name)}', 'Sanjay Dalmia')">
-            <div class="tp-card-header">
-              <span class="tp-org-pillar-badge" style="background:#EFF6FF;color:#1D4ED8;border-color:#BFDBFE;">Partnerships Lead</span>
-              <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('partnership-mgr', 'Manager — Partnership Enablement', '${esc(sowmya.name)}', 'Sanjay Dalmia')">Details →</button>
-            </div>
-            <div class="tp-card-name">${esc(sowmya.name)}</div>
-            <div class="tp-card-role-label">${esc(sowmya.title)}</div>
-            <div class="tp-card-sub" style="font-size:11.5px;color:#0D9488;margin-top:6px;font-weight:600;">Reports to: ${esc(sowmya.reportingManager || "Sanjay Dalmia")}</div>
-          </div>
-        </div>
+        ${renderSubDeptLeadCard(sowmya, "#3B82F6", "rgba(59,130,246,0.15)", "background:#EFF6FF;color:#1D4ED8;border-color:#BFDBFE;", "Partnerships Lead", "Sanjay Dalmia")}
 
         <div class="tp-subdept-group" style="width:100%;max-width:960px;">
           <div class="tp-subdept-group-title">Team Members &amp; Founder's Office Associates (${members.length})</div>
           <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(240px, 1fr));gap:14px;">
-            ${members.map(m => `
-              <div class="tp-card tp-card-org" style="cursor:pointer;" onclick="window.TeamPerformance.openModal('${esc(m.roleId || "partnerships-team")}', '${esc(m.title)}', '${esc(m.name)}', '${esc(sowmya.name)}')">
-                <div class="tp-card-header">
-                  <span class="tp-org-pill-tag">${esc(m.tag || "Associate")}</span>
-                  <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${esc(m.roleId || "partnerships-team")}', '${esc(m.title)}', '${esc(m.name)}', '${esc(sowmya.name)}')">Details →</button>
-                </div>
-                <div class="tp-card-name">${esc(m.name)}</div>
-                <div class="tp-card-role-label">${esc(m.title)}</div>
-                <div class="tp-card-sub" style="font-size:11px;color:#64748B;margin-top:4px;">Reporting to ${esc(sowmya.name)}</div>
-              </div>
-            `).join("")}
+            ${members.length ? members.map(m => renderSubDeptMemberCard(m, leadName)).join("") : `<div class="tp-empty-msg">No active team members found.</div>`}
           </div>
         </div>
       </div>
@@ -3746,15 +4487,10 @@
   }
 
   function renderCommunityMarketingTree() {
-    const data = (window.OLF_ORGCHART_DATA && window.OLF_ORGCHART_DATA.subDepts && window.OLF_ORGCHART_DATA.subDepts["community-marketing"]) || {};
-    const vaibhavi = resolveLiveMember("vaibhavi@openlinksfoundation.org", "Vaibhavi Ratish Kumar", "Manager — Community Marketing", true);
-
-    const rawMembers = data.members || [
-      { id: "anushka", roleId: "marketing-team", title: "Program Associate — Communications", name: "Anushka Banerjee", email: "anushka@openlinksfoundation.org", tag: "Associate" },
-      { id: "ashutosh", roleId: "marketing-team", title: "Research Associate", name: "Ashutosh Ghag", email: "ashutosh@openlinksfoundation.org", tag: "Associate" }
-    ];
-
-    const members = getLiveReportees("vaibhavi@openlinksfoundation.org", rawMembers);
+    const sub = discoverSubDeptData("community-marketing");
+    const vaibhavi = sub.lead;
+    const leadName = vaibhavi ? vaibhavi.name : "Vacant (Interim)";
+    const members = sub.members || [];
 
     return `
       <div class="tp-subdept-container">
@@ -3763,36 +4499,15 @@
             ← Entire Organization
           </button>
           <span class="tp-org-breadcrumb-sep">/</span>
-          <span class="tp-org-breadcrumb-current">Community Marketing &amp; Communications — ${esc(vaibhavi.name)}</span>
+          <span class="tp-org-breadcrumb-current">Community Marketing &amp; Communications — ${esc(leadName)}</span>
         </div>
 
-        <!-- Manager Card -->
-        <div style="display:flex;justify-content:center;margin-bottom:32px;width:100%;">
-          <div class="tp-card tp-card-org" style="width:320px;border-color:#EC4899;box-shadow:0 6px 20px -2px rgba(236,72,153,0.15);" onclick="window.TeamPerformance.openModal('marketing-mgr', 'Manager — Community Marketing', '${esc(vaibhavi.name)}', '${esc(vaibhavi.reportingManager || 'Reena Dalmia')}')">
-            <div class="tp-card-header">
-              <span class="tp-org-pillar-badge" style="background:#FDF2F8;color:#BE185D;border-color:#FBCFE8;">Marketing Lead</span>
-              <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('marketing-mgr', 'Manager — Community Marketing', '${esc(vaibhavi.name)}', '${esc(vaibhavi.reportingManager || 'Reena Dalmia')}')">Details →</button>
-            </div>
-            <div class="tp-card-name">${esc(vaibhavi.name)}</div>
-            <div class="tp-card-role-label">${esc(vaibhavi.title)}</div>
-            <div class="tp-card-sub" style="font-size:11.5px;color:#0D9488;margin-top:6px;font-weight:600;">Reports to: ${esc(vaibhavi.reportingManager || 'Reena Dalmia')}</div>
-          </div>
-        </div>
+        ${renderSubDeptLeadCard(vaibhavi, "#EC4899", "rgba(236,72,153,0.15)", "background:#FDF2F8;color:#BE185D;border-color:#FBCFE8;", "Marketing Lead", "Reena Dalmia")}
 
         <div class="tp-subdept-group" style="width:100%;max-width:960px;">
           <div class="tp-subdept-group-title">Communications &amp; Research Associates (${members.length})</div>
           <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(240px, 1fr));gap:14px;">
-            ${members.map(m => `
-              <div class="tp-card tp-card-org" style="cursor:pointer;" onclick="window.TeamPerformance.openModal('${esc(m.roleId || "marketing-team")}', '${esc(m.title)}', '${esc(m.name)}', '${esc(m.reportingManager || vaibhavi.name)}')">
-                <div class="tp-card-header">
-                  <span class="tp-org-pill-tag">${esc(m.tag || "Associate")}</span>
-                  <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${esc(m.roleId || "marketing-team")}', '${esc(m.title)}', '${esc(m.name)}', '${esc(m.reportingManager || vaibhavi.name)}')">Details →</button>
-                </div>
-                <div class="tp-card-name">${esc(m.name)}</div>
-                <div class="tp-card-role-label">${esc(m.title)}</div>
-                <div class="tp-card-sub" style="font-size:11px;color:#64748B;margin-top:4px;">Reporting to ${esc(m.reportingManager || vaibhavi.name)}</div>
-              </div>
-            `).join("")}
+            ${members.length ? members.map(m => renderSubDeptMemberCard(m, leadName)).join("") : `<div class="tp-empty-msg">No active associates found.</div>`}
           </div>
         </div>
       </div>
@@ -4124,7 +4839,7 @@
     const pmMgr = pm.reportingManager || (div ? (div.divisionLead || "Division Manager") : "Division Manager");
     return `
       <div class="tp-pm-col ${isMatched ? "tp-matched" : ""}">
-        <div class="tp-card tp-card-pm" id="node-${pm.pmId}">
+        <div class="tp-card tp-card-pm ${pm.isVacant ? "tp-card-interim" : ""}" id="node-${pm.pmId}">
           <div class="tp-card-header">
             <span class="tp-tag tp-tag-blue">${esc((pm.label || "Program Manager").replace(/\s+Track$/i, ""))}</span>
             <button type="button" class="tp-card-details-btn" onclick="window.TeamPerformance.openModal('${pm.roleId || pm.pmId}', '${esc((pm.label || "Program Manager").replace(/\s+Track$/i, ""))}', '${esc(pm.name)}', '${esc(pmMgr)}')">Details &rarr;</button>
@@ -4438,26 +5153,28 @@
   // --- Modal & Multi-Tab Editor Logic ---
 
   function resolveCardDetails(roleId, fallbackLevel, fallbackPerson, fallbackReportingMgr) {
-    let resolvedId = roleId;
-    const cleanId = String(resolvedId || "").trim().toLowerCase();
-    const isJeetendra = cleanId.includes("jeetendra") || cleanId.includes("olf-24-046") || cleanId === "dm-cg";
-    const isKukade = cleanId.includes("kukade") || cleanId.includes("olf-24-004") || cleanId === "dm-amravati";
-    if (isJeetendra) resolvedId = "dm-cg";
-    else if (isKukade) resolvedId = "dm-amravati";
+    let resolvedId = String(roleId || "").trim();
+    const cleanId = resolvedId.toLowerCase();
+    const isVacantSlot = cleanId.startsWith("vacant-") || /^vacant\s*\(interim\)$/i.test(String(fallbackPerson || "").trim());
 
     const roleData = getRoleData(resolvedId) || {};
 
-    // Look up in liveEmployees
-    const stripped = String(roleId || "").replace(/-(?:ch|mh|mp|br)-[a-z0-9_-]+$/i, "");
+    // Look up active employee in liveEmployees (never expose inactive employee name on vacant slots)
+    const stripped = resolvedId.replace(/-(?:ch|mh|mp|br)-[a-z0-9_-]+$/i, "");
     const cleanStripped = stripped.toLowerCase();
-    let emp = (liveEmployees || []).find(e => 
-      e.id === roleId || 
-      e.id === stripped || 
-      (e.Email && (e.Email.trim().toLowerCase() === cleanId || e.Email.trim().toLowerCase() === cleanStripped)) ||
-      (fallbackPerson && e.Name && e.Name.trim().toLowerCase() === String(fallbackPerson).trim().toLowerCase())
-    );
-    if (!emp) {
-      emp = getLiveRoleHolder(resolvedId) || getLiveRoleHolder(roleId);
+    let emp = null;
+    if (!isVacantSlot) {
+      emp = (liveEmployees || []).find(e =>
+        isActiveEmployee(e) && (
+          e.id === resolvedId ||
+          e.id === stripped ||
+          (e.Email && (e.Email.trim().toLowerCase() === cleanId || e.Email.trim().toLowerCase() === cleanStripped)) ||
+          (fallbackPerson && e.Name && e.Name.trim().toLowerCase() === String(fallbackPerson).trim().toLowerCase())
+        )
+      );
+      if (!emp && OFFICIAL_ORGCHART_ROLE_IDS.has(cleanId)) {
+        emp = getLiveRoleHolder(resolvedId);
+      }
     }
 
     // 1. Resolve Role
@@ -4468,7 +5185,7 @@
       roleName = "Associate Division Manager";
     } else if (cleanId.startsWith("dm-")) {
       roleName = roleName || "Division Manager";
-    } else if (cleanId.startsWith("pm-") || cleanId.includes("pm")) {
+    } else if (cleanId.startsWith("pm-")) {
       roleName = roleName || "Program Manager";
     } else if (cleanId.startsWith("d-")) {
       roleName = "District Operations";
@@ -4476,23 +5193,10 @@
 
     // 2. Resolve Name
     let personName = "";
-    if (fallbackPerson && !/^(role|designation|staff member|district|division operations)$/i.test(fallbackPerson.trim())) {
+    if (isVacantSlot) {
+      personName = "Vacant (Interim)";
+    } else if (fallbackPerson && !/^(role|designation|staff member|district|division operations)$/i.test(fallbackPerson.trim())) {
       personName = fallbackPerson;
-    } else if (cleanId === "statelead") {
-      personName = "Vishvajit G Pawar";
-    } else if (cleanId === "dm-cg" || isJeetendra) {
-      personName = "Jeetendra Singh";
-    } else if (cleanId === "dm-amravati" || isKukade) {
-      personName = "Amol Kukade";
-    } else if (cleanId === "dm-pune") {
-      personName = "Manoj C Girase";
-    } else if (cleanId === "dm-nagpur") {
-      personName = "Vishal J Dahat";
-    } else if (cleanId === "dm-nashik") {
-      personName = "Shrikant S Sawant";
-    } else if (cleanId === "curation-lead" || (fallbackPerson && /vaidehi/i.test(fallbackPerson))) {
-      personName = "Vaidehi M Shhalu";
-      roleName = "Curations Manager";
     } else if (emp && emp.Name) {
       personName = emp.Name;
     } else if (roleData.name && !/^(role|designation|staff member|district|division operations)$/i.test(roleData.name.trim())) {
@@ -4504,7 +5208,7 @@
     } else if (roleData.title && !/^(associate division manager|division manager|program manager|project officer|state lead)$/i.test(roleData.title.trim())) {
       personName = roleData.title;
     } else {
-      personName = "Interim Lead";
+      personName = "Vacant (Interim)";
     }
 
     // Clean any prefix like "Program Manager: " or suffix like " · 8 districts"
@@ -4516,24 +5220,6 @@
     let reportingMgr = (liveMgr && liveMgr !== "Leadership" && liveMgr !== "None")
       ? liveMgr
       : (fallbackReportingMgr || (roleData.reportingManager || null));
-
-    if (cleanId === "curation-lead" || (fallbackPerson && /vaidehi/i.test(fallbackPerson))) {
-      reportingMgr = "Vishvajit G Pawar";
-    } else if (cleanId === "prod-enable") {
-      reportingMgr = "Vishvajit G Pawar";
-    } else if (cleanId === "talent-acquisition" || (fallbackPerson && /raghav/i.test(fallbackPerson))) {
-      reportingMgr = "Vishvajit G Pawar";
-    } else if (cleanId === "dm-nashik" || (fallbackPerson && /shrikant/i.test(fallbackPerson))) {
-      reportingMgr = "Vishvajit G Pawar";
-    } else if (cleanId === "community" || (fallbackPerson && /tejal/i.test(fallbackPerson))) {
-      reportingMgr = liveMgr || "Vishvajit G Pawar";
-    } else if (cleanId === "marketing-mgr" || (fallbackPerson && /vaibhavi/i.test(fallbackPerson))) {
-      reportingMgr = liveMgr || "Reena Dalmia";
-    } else if (cleanId === "finance" || (fallbackPerson && /anjali/i.test(fallbackPerson) && /dandile/i.test(fallbackPerson))) {
-      reportingMgr = liveMgr || "Prashant B Bhondve";
-    } else if (cleanId === "office-admin" || (fallbackPerson && /vishal/i.test(fallbackPerson) && /nagawade/i.test(fallbackPerson))) {
-      reportingMgr = liveMgr || "Prashant B Bhondve";
-    }
 
     if (!reportingMgr || reportingMgr === "Leadership" || reportingMgr === "None") {
       if (cleanId === "statelead") {
@@ -4612,7 +5298,7 @@
 
     renderAllModalTabs(resolvedId);
     switchTab("goals");
-    updateModalEditControlsVisibility();
+    updateModalEditControlsVisibility(resolvedId);
 
     lockBackgroundScroll();
     modal.classList.add("open");
@@ -4637,7 +5323,7 @@
       modal.classList.toggle("maximized", isModalMaximized);
     }
     if (btn) {
-      btn.innerHTML = isModalMaximized ? "🗗" : "⛶";
+      btn.innerHTML = isModalMaximized ? "[-]" : "[+]";
       btn.title = isModalMaximized ? "Restore default size" : "Maximize / Fullscreen";
       btn.setAttribute("aria-label", isModalMaximized ? "Restore default size" : "Maximize / Fullscreen");
     }
@@ -4654,7 +5340,7 @@
     isModalMaximized = false;
     const btn = document.getElementById("tpModalMaxBtn");
     if (btn) {
-      btn.innerHTML = "⛶";
+      btn.innerHTML = "[+]";
       btn.title = "Maximize / Fullscreen";
       btn.setAttribute("aria-label", "Maximize / Fullscreen");
     }
@@ -4694,7 +5380,7 @@
 
     const tbody = document.getElementById("tpGoalsTableBody");
     if (!goals.length) {
-      tbody.innerHTML = `<tr><td colspan="4" class="tp-empty-table-cell">No goals recorded yet. Click <strong>✎ Edit Goals</strong> to add scorecards.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="4" class="tp-empty-table-cell">No goals recorded yet. Click <strong>Edit Goals</strong> to add scorecards.</td></tr>`;
     } else {
       tbody.innerHTML = goals.map((g, idx) => {
         const num = g.n || g.num || (idx + 1);
@@ -4714,8 +5400,9 @@
   }
 
   function toggleEditGoals(isEdit) {
-    if (isEdit && !canEditUser) {
-      toast("View-only access: Contact an IT Administrator to request edit permissions.", "error");
+    const canEdit = canEditTarget(currentModalRoleId);
+    if (isEdit && !canEdit) {
+      toast("View-only access: You do not have permission to edit this scorecard.", "error");
       return;
     }
     tabEditStates.goals = isEdit;
@@ -4726,7 +5413,7 @@
     if (!gView || !gEdit || !gBtn || !gCtrl) return;
     gView.style.display = isEdit ? "none" : "block";
     gEdit.style.display = isEdit ? "block" : "none";
-    gBtn.style.display = isEdit ? "none" : (canEditUser ? "inline-flex" : "none");
+    gBtn.style.display = isEdit ? "none" : (canEdit ? "inline-flex" : "none");
     gCtrl.style.display = isEdit ? "flex" : "none";
 
     if (isEdit) {
@@ -4824,8 +5511,8 @@
     }
   }
 
-  function saveGoals() {
-    if (!canEditUser) {
+  async function saveGoals() {
+    if (!canEditTarget(currentModalRoleId)) {
       toast("Permission denied: You do not have edit access.", "error");
       return;
     }
@@ -4848,7 +5535,8 @@
         });
       }
     });
-    saveRoleField(currentModalRoleId, "goals", updated);
+    const ok = await saveRoleField(currentModalRoleId, "goals", updated);
+    if (!ok) return;
     toggleEditGoals(false);
     toast("Goals & Measures saved successfully!");
   }
@@ -4879,14 +5567,15 @@
       `;
     }
     if (!html) {
-      html = `<div class="tp-empty-msg">No responsibilities recorded. Click <strong>✎ Edit Role</strong> to add items.</div>`;
+      html = `<div class="tp-empty-msg">No responsibilities recorded. Click <strong>Edit Role</strong> to add items.</div>`;
     }
     viewContainer.innerHTML = html;
   }
 
   function toggleEditRole(isEdit) {
-    if (isEdit && !canEditUser) {
-      toast("View-only access: Contact an IT Administrator to request edit permissions.", "error");
+    const canEdit = canEditTarget(currentModalRoleId);
+    if (isEdit && !canEdit) {
+      toast("View-only access: You do not have permission to edit this scorecard.", "error");
       return;
     }
     tabEditStates.role = isEdit;
@@ -4897,7 +5586,7 @@
     if (!rView || !rEdit || !rBtn || !rCtrl) return;
     rView.style.display = isEdit ? "none" : "block";
     rEdit.style.display = isEdit ? "block" : "none";
-    rBtn.style.display = isEdit ? "none" : (canEditUser ? "inline-flex" : "none");
+    rBtn.style.display = isEdit ? "none" : (canEdit ? "inline-flex" : "none");
     rCtrl.style.display = isEdit ? "flex" : "none";
 
     if (isEdit) {
@@ -4930,8 +5619,8 @@
     listEl.appendChild(div);
   }
 
-  function saveRole() {
-    if (!canEditUser) {
+  async function saveRole() {
+    if (!canEditTarget(currentModalRoleId)) {
       toast("Permission denied: You do not have edit access.", "error");
       return;
     }
@@ -4942,8 +5631,8 @@
       const v = t.value.trim();
       if (v) respItems.push(v);
     });
-    saveRoleField(currentModalRoleId, "role", overview);
-    saveRoleField(currentModalRoleId, "resp", respItems);
+    const ok = await saveRolePatch(currentModalRoleId, { role: overview, resp: respItems });
+    if (!ok) return;
     toggleEditRole(false);
     toast("Role & Responsibilities saved successfully!");
   }
@@ -4955,7 +5644,7 @@
     const viewContainer = document.getElementById("tpPriorityViewContainer");
 
     if (!priorities.length) {
-      viewContainer.innerHTML = `<div class="tp-empty-msg">No 3-month priority items set. Click <strong>✎ Edit Priority</strong> to add.</div>`;
+      viewContainer.innerHTML = `<div class="tp-empty-msg">No 3-month priority items set. Click <strong>Edit Priority</strong> to add.</div>`;
       return;
     }
 
@@ -4989,8 +5678,9 @@
   }
 
   function toggleEditPriority(isEdit) {
-    if (isEdit && !canEditUser) {
-      toast("View-only access: Contact an IT Administrator to request edit permissions.", "error");
+    const canEdit = canEditTarget(currentModalRoleId);
+    if (isEdit && !canEdit) {
+      toast("View-only access: You do not have permission to edit this scorecard.", "error");
       return;
     }
     tabEditStates.priority = isEdit;
@@ -5001,7 +5691,7 @@
     if (!pView || !pEdit || !pBtn || !pCtrl) return;
     pView.style.display = isEdit ? "none" : "block";
     pEdit.style.display = isEdit ? "block" : "none";
-    pBtn.style.display = isEdit ? "none" : (canEditUser ? "inline-flex" : "none");
+    pBtn.style.display = isEdit ? "none" : (canEdit ? "inline-flex" : "none");
     pCtrl.style.display = isEdit ? "flex" : "none";
 
     if (isEdit) {
@@ -5055,8 +5745,8 @@
     listEl.appendChild(div);
   }
 
-  function savePriority() {
-    if (!canEditUser) {
+  async function savePriority() {
+    if (!canEditTarget(currentModalRoleId)) {
       toast("Permission denied: You do not have edit access.", "error");
       return;
     }
@@ -5069,7 +5759,8 @@
         updated.push({ n: i + 1, goal: goal || `Priority ${i + 1}`, focus });
       }
     });
-    saveRoleField(currentModalRoleId, "priority", updated);
+    const ok = await saveRoleField(currentModalRoleId, "priority", updated);
+    if (!ok) return;
     toggleEditPriority(false);
     toast("3 Months Priority saved successfully!");
   }
@@ -5081,7 +5772,7 @@
     const viewContainer = document.getElementById("tpAnnexuresViewContainer");
 
     if (!annexures.length) {
-      viewContainer.innerHTML = `<div class="tp-empty-msg">No annexures available for this role. Click <strong>✎ Edit Annexures</strong> to attach data.</div>`;
+      viewContainer.innerHTML = `<div class="tp-empty-msg">No annexures available for this role. Click <strong>Edit Annexures</strong> to attach data.</div>`;
       return;
     }
 
@@ -5297,8 +5988,9 @@
   }
 
   function toggleEditAnnexures(isEdit) {
-    if (isEdit && !canEditUser) {
-      toast("View-only access: Contact an IT Administrator to request edit permissions.", "error");
+    const canEdit = canEditTarget(currentModalRoleId);
+    if (isEdit && !canEdit) {
+      toast("View-only access: You do not have permission to edit this scorecard.", "error");
       return;
     }
     tabEditStates.annexures = isEdit;
@@ -5309,7 +6001,7 @@
     if (!aView || !aEdit || !aBtn || !aCtrl) return;
     aView.style.display = isEdit ? "none" : "block";
     aEdit.style.display = isEdit ? "block" : "none";
-    aBtn.style.display = isEdit ? "none" : (canEditUser ? "inline-flex" : "none");
+    aBtn.style.display = isEdit ? "none" : (canEdit ? "inline-flex" : "none");
     aCtrl.style.display = isEdit ? "flex" : "none";
 
     if (isEdit) {
@@ -5379,8 +6071,8 @@
     listEl.appendChild(div);
   }
 
-  function saveAnnexures() {
-    if (!canEditUser) {
+  async function saveAnnexures() {
+    if (!canEditTarget(currentModalRoleId)) {
       toast("Permission denied: You do not have edit access.", "error");
       return;
     }
@@ -5394,15 +6086,21 @@
         updated.push({ title: title || `Annexure ${i + 1}`, content: cleanContent });
       }
     });
-    saveRoleField(currentModalRoleId, "annexures", updated);
+    const ok = await saveRoleField(currentModalRoleId, "annexures", updated);
+    if (!ok) return;
     toggleEditAnnexures(false);
     toast("Annexures saved successfully!");
   }
 
-  function resetDefaultAll() {
+  async function resetDefaultAll() {
     if (!currentModalRoleId) return;
+    if (!canEditTarget(currentModalRoleId)) {
+      toast("Permission denied: You do not have edit access.", "error");
+      return;
+    }
     if (confirm("Reset ALL data for this role back to the original organization template?")) {
-      resetRoleToTemplate(currentModalRoleId);
+      const ok = await resetRoleToTemplate(currentModalRoleId);
+      if (!ok) return;
       renderAllModalTabs(currentModalRoleId);
       toggleEditGoals(false);
       toggleEditRole(false);
@@ -5412,9 +6110,13 @@
     }
   }
 
-  function toast(msg) {
+  function toast(msg, type) {
     if (typeof window.showToast === "function") {
-      window.showToast(msg);
+      window.showToast(msg, type);
+    } else if (typeof window.notify === "function") {
+      window.notify(msg, type === "error" ? "error" : "success");
+    } else if (type === "error") {
+      console.error("[Toast]", msg);
     } else {
       console.log("[Toast]", msg);
     }
@@ -5492,6 +6194,10 @@
             const hasMkt = matchingStaff.some(e => /marketing|community/i.test(e.Dept || "") || /marketing|community/i.test(e.Designation || ""));
             if (hasMkt) card.classList.add("tp-matched");
           }
+          if (click.includes("'partnerships'")) {
+            const hasPart = matchingStaff.some(e => /fundrais|partnership|reporting & research/i.test(e.Dept || "") || /partnership|founder's office|grant/i.test(e.Designation || ""));
+            if (hasPart) card.classList.add("tp-matched");
+          }
         });
       }
     }
@@ -5557,6 +6263,7 @@
     switchView(qView || activeView || "progress");
 
     loadLocalEditors();
+    loadLocalHierarchyConfig();
     await checkPermissions();
     await initLiveData();
     await syncFirestoreEditors();
@@ -5596,19 +6303,38 @@
     }
   }
 
+  const MODAL_SCROLL_SELECTOR = ".tp-editors-list, .tp-modal-body, .tp-prog-body, #tpProgModalRosterBody, .tp-hist-modal-card, .tp-wops-modal-body";
+
+  function findActiveScrollable(target) {
+    let el = target;
+    while (el && el !== document && el !== document.documentElement) {
+      if (el.nodeType === 1 && typeof el.matches === "function" && el.matches(MODAL_SCROLL_SELECTOR)) {
+        if ((el.scrollHeight || 0) > (el.clientHeight || 0) + 1) {
+          return el;
+        }
+      }
+      el = el.parentElement || el.parentNode;
+    }
+    return null;
+  }
+
   // Prevent wheel events on modal overlay backdrops from scrolling background
   if (typeof document !== "undefined") {
     document.addEventListener("wheel", function (e) {
       const activeOverlay = document.querySelector(".tp-modal-overlay.open, .tp-hist-modal-overlay, .tp-wops-modal-backdrop");
       if (!activeOverlay) return;
 
-      const scrollable = e.target.closest(".tp-modal-body, .tp-prog-body, #tpProgModalRosterBody, .tp-hist-modal-card, .tp-wops-modal-body");
+      const scrollable = findActiveScrollable(e.target);
       if (!scrollable) {
-        e.preventDefault();
+        const insideDialog = e.target && typeof e.target.closest === "function" &&
+          e.target.closest(".tp-modal-dialog, .tp-prog-modal-dialog, .tp-hist-modal-card, .tp-wops-modal-card");
+        if (!insideDialog) {
+          e.preventDefault();
+        }
         return;
       }
 
-      // Inside a scrollable modal container: prevent overscroll chaining if at boundaries
+      // Inside an overflowing scrollable container: prevent overscroll chaining at its own boundaries
       const atTop = scrollable.scrollTop <= 0 && e.deltaY < 0;
       const atBottom = (scrollable.scrollTop + scrollable.clientHeight >= scrollable.scrollHeight - 1) && e.deltaY > 0;
       if (atTop || atBottom) {
@@ -5684,8 +6410,13 @@
     }
   }
 
-  // Close on Escape key press
+  // Close on Escape key press & Enter on #tpNewEditorEmail
   document.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && e.target && e.target.id === "tpNewEditorEmail") {
+      e.preventDefault();
+      grantEditorAccess();
+      return;
+    }
     if (e.key === "Escape") {
       const modal = document.getElementById("tpModal");
       if (modal && modal.classList.contains("open")) {
@@ -5719,10 +6450,19 @@
     getRoleData,
     openEditorsModal,
     closeEditorsModal,
+    switchEditorsTab,
+    onGlobalEditorSearch,
+    onHierarchySearch,
+    clearHierarchySearch,
+    setHierarchyFilter,
     grantEditorAccess,
     revokeEditorAccess,
+    toggleHierarchyRule,
+    revokeHierarchyAccess,
+    restoreHierarchyAccess,
     checkPermissions,
-    canCurrentUserEdit: () => canEditUser,
+    canCurrentUserEdit: (roleId) => (roleId !== undefined ? canEditTarget(roleId) : canEditUser),
+    canEditTarget,
     isCurrentUserAdmin: () => isAdminUser,
     switchView,
     switchOrgView,
@@ -5768,6 +6508,7 @@
     setStaffList: (newList) => {
       if (Array.isArray(newList) && newList.length) {
         liveEmployees = newList;
+        hasLiveFirestoreEmployees = true;
         dynamicTree = buildOperationalTree(liveEmployees);
         window.TEAM_PERFORMANCE_TREE = dynamicTree;
       }
