@@ -140,3 +140,8 @@ textarea.omr-in { display: block; width: 100%; margin-top: 4px; resize: vertical
 .omr-dl { display: inline-flex; align-items: center; gap: 4px 10px; flex-wrap: wrap; }
 .omr-link { font: inherit; font-size: 12px; font-weight: 600; padding: 4px 2px; border: 0; background: none; color: var(--text-soft, #5b6779); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .omr-link:hover { color: #2457c5; }
+
+/* FLN columns: options input, grey look for "not used" columns */
+.omr-field-sub--flat { padding-left: 0; }
+.omr-opts { width: 120px !important; }
+.omr-field--off { opacity: .6; }

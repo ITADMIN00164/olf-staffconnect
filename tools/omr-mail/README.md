@@ -77,7 +77,14 @@ End Sub
 - `layout.fields[]`: `label`, `kind` (`digits` / `choice`), `box {x,y,w,h}`, `bubbles[] {value, cx, cy, col?}`.
 - `layout.answers[]`: one per question (Scholarship: `question`) or per student row and column (FLN: `row`, `column`), each with `bubbles[] {value, cx, cy}`.
 
-FLN geometry follows the scanner's template (`omr-ocr-engine`, Balaghat_V2): bubble 2.7 × 2.2 mm, digit pitch 3.94 × 4.11 mm, row pitch 4.09 mm.
+FLN geometry is measured from the Janjgir midline sheet and uses the same timing grid as Scholarship. The first mark is at 28.21 mm and the marks sit at x 7.58 and 202.42 mm.
+- **Top:** the title near the top (baseline 10.3 mm), the district logo on the left and an optional right logo.
+- **UDISE:** digits on marks 1–10, with the learning-outcomes table filling the space to their right (`layout.learningOutcomes`).
+- **Mark 12:** class and sheet no. as rows of bubbles, plus the fill guide.
+- **Mark 14:** the black heading band, ending where the used columns end.
+- **Marks 15–16:** column headings. A group heading (e.g. गणित) sits above its used columns, and a single-bubble column's heading runs sideways.
+- **Mark 17 onwards:** one student row on every mark (40 rows end on mark 56, the last mark on 57). Columns marked "not used" are printed in grey and flagged `notUsed` in `layout.answers`.
+- **Bottom:** the date and HM / Teacher lines.
 
 Scholarship geometry is measured from the Jalgaon and Thane sheets and sits on the timing-mark grid:
 - Marks are 4 × 1.25 mm, **4.218 mm apart**, at x 9.27 and 200.44 mm. A 5 mm corner dot sits 10 mm beyond the first and last mark.
