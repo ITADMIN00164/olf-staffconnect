@@ -60,6 +60,12 @@
     // a run of emoji characters, with the optional variation selector some carry
     const ALL = new RegExp("(" + Object.keys(ICONS).concat(["✏"]).join("|") + ")\\uFE0F?", "g");
     const SKIP = /^(OPTION|SELECT|TEXTAREA|INPUT|SCRIPT|STYLE|SVG|CODE)$/i;
+    const SKIP_CONTAINERS = "#tpSmartGoalsView, #tpModal, #tpEditorsModal";
+
+    function inSmartGoals(node) {
+        const el = node && (node.nodeType === 1 ? node : node.parentNode);
+        return !!(el && el.closest && el.closest(SKIP_CONTAINERS));
+    }
 
     function swapText(node) {
         const text = node.nodeValue;
@@ -82,12 +88,12 @@
     function swapIn(root) {
         if (!root) return;
         if (root.nodeType === 3) {                       // a bare text node
-            if (root.parentNode && !SKIP.test(root.parentNode.nodeName)) swapText(root);
+            if (root.parentNode && !SKIP.test(root.parentNode.nodeName) && !inSmartGoals(root.parentNode)) swapText(root);
             return;
         }
-        if (root.nodeType !== 1 || SKIP.test(root.nodeName)) return;
+        if (root.nodeType !== 1 || SKIP.test(root.nodeName) || inSmartGoals(root)) return;
         const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-            acceptNode: (n) => SKIP.test((n.parentNode && n.parentNode.nodeName) || "") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+            acceptNode: (n) => (!n.parentNode || SKIP.test(n.parentNode.nodeName) || inSmartGoals(n.parentNode)) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
         });
         const found = [];
         while (walker.nextNode()) found.push(walker.currentNode);
@@ -95,8 +101,8 @@
     }
 
     function inInsight(node) {
-        const el = node.nodeType === 1 ? node : node.parentNode;
-        return !!(el && el.closest && el.closest("#tpRoot"));
+        const el = node && (node.nodeType === 1 ? node : node.parentNode);
+        return !!(el && el.closest && el.closest("#tpRoot") && !el.closest(SKIP_CONTAINERS));
     }
 
     function start() {
