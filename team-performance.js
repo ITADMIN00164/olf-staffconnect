@@ -1612,23 +1612,28 @@
   const STORAGE_KEY_EDITORS = "olf_smart_goals_authorized_editors_v1";
   const STORAGE_KEY_HIERARCHY_CONFIG = "olf_smart_goals_hierarchy_config_v1";
   let authorizedEditors = new Set();
-  let hierarchyAccessConfig = { dmCanEditPmPo: true, pmCanEditPo: true, revokedHierarchyEmails: [] };
+  let hierarchyAccessConfig = { dmCanEditPmPo: true, pmCanEditPo: true, revokedHierarchyEmails: [], manageEditorsAdmins: [] };
   let activeEditorsTab = "global";
   let globalEditorSearchQuery = "";
   let hierarchySearchQuery = "";
   let hierarchyRoleFilter = "all";
   let isAdminUser = false;
+  let canManageEditors = false;
   let canEditUser = false;
+
+  function normalizeEmailList(arr) {
+    return Array.isArray(arr)
+      ? [...new Set(arr.map(e => String(e || "").trim().toLowerCase()).filter(Boolean))]
+      : [];
+  }
 
   function normalizeHierarchyConfig(raw) {
     const src = (raw && typeof raw === "object") ? raw : {};
-    const emails = Array.isArray(src.revokedHierarchyEmails)
-      ? [...new Set(src.revokedHierarchyEmails.map(e => String(e || "").trim().toLowerCase()).filter(Boolean))]
-      : [];
     return {
       dmCanEditPmPo: src.dmCanEditPmPo !== false,
       pmCanEditPo: src.pmCanEditPo !== false,
-      revokedHierarchyEmails: emails
+      revokedHierarchyEmails: normalizeEmailList(src.revokedHierarchyEmails),
+      manageEditorsAdmins: normalizeEmailList(src.manageEditorsAdmins)
     };
   }
 
@@ -1655,7 +1660,7 @@
         const cfg = await window.SmartGoalsAccessConfig.get();
         hierarchyAccessConfig = normalizeHierarchyConfig(cfg);
         saveLocalHierarchyConfig();
-        if (currentModalRoleId) updateModalEditControlsVisibility(currentModalRoleId);
+        await checkPermissions();
       } catch (e) {
         console.warn("[TeamPerformance] Could not sync Firestore hierarchy config:", e);
       }
@@ -1732,9 +1737,13 @@
       isAdminUser = false;
     }
 
-    // 2. Global Edit Access: IT Admin or listed in Manage Editors (Smart Goals Admin).
-    // Scoped Program Implementation hierarchy (DM -> PM/PO, PM -> PO) is evaluated per-target in canEditTarget().
-    if (isAdminUser) {
+    // 2. Manage Editors Delegation & Global Edit Access:
+    // IT Admin is always global + manage-editors. Delegates in manageEditorsAdmins can open
+    // Manage Editors for normal global editors & DM/PM hierarchy, without full app Admin rights.
+    const manageEditorsSet = new Set(normalizeEmailList(hierarchyAccessConfig.manageEditorsAdmins));
+    canManageEditors = isAdminUser || Boolean(user.email && manageEditorsSet.has(user.email));
+
+    if (isAdminUser || canManageEditors) {
       canEditUser = true;
     } else if (user.email && authorizedEditors.has(user.email)) {
       canEditUser = true;
@@ -1916,7 +1925,11 @@
   function updateToolbarAdminUI() {
     const btn = document.getElementById("tpManageEditorsBtn");
     if (btn) {
-      btn.style.display = isAdminUser ? "inline-flex" : "none";
+      btn.style.display = canManageEditors ? "inline-flex" : "none";
+    }
+    const delegateWrap = document.getElementById("tpGrantManageEditorsWrap");
+    if (delegateWrap) {
+      delegateWrap.style.display = isAdminUser ? "flex" : "none";
     }
   }
 
@@ -2059,10 +2072,15 @@
     const tabCountEl = document.getElementById("tpHierarchyTabCount");
     const entries = getHierarchyManagerEntries();
     const activeCount = entries.filter(e => !e.isIndividuallyRevoked && !e.isTierDisabled).length;
-    const revokedCount = entries.length - activeCount;
+    const revokedCount = entries.filter(e => e.isIndividuallyRevoked).length;
+    const tierOffCount = entries.filter(e => !e.isIndividuallyRevoked && e.isTierDisabled).length;
 
     if (tabCountEl) tabCountEl.textContent = String(entries.length);
-    if (countEl) countEl.textContent = `${activeCount} active · ${revokedCount} revoked`;
+    if (countEl) {
+      countEl.textContent = tierOffCount > 0
+        ? `${activeCount} active · ${revokedCount} revoked · ${tierOffCount} tier off`
+        : `${activeCount} active · ${revokedCount} revoked`;
+    }
     if (!container) return;
 
     const q = hierarchySearchQuery.toLowerCase();
@@ -2163,8 +2181,11 @@
 
   function clearHierarchySearch() {
     hierarchySearchQuery = "";
-    const input = document.getElementById("tpHierarchySearchInput");
-    if (input) input.value = "";
+    const input = document.getElementById("tpHierarchySearch");
+    if (input) {
+      input.value = "";
+      if (typeof input.focus === "function") input.focus();
+    }
     const clearBtn = document.getElementById("tpHierarchySearchClear");
     if (clearBtn) clearBtn.style.display = "none";
     renderHierarchyEditorsList();
@@ -2178,8 +2199,8 @@
   }
 
   async function updateHierarchyAccessConfig(nextConfig, successMsg) {
-    if (!isAdminUser) {
-      toast("Access restricted: Only IT Administrators can manage hierarchy permissions.", "error");
+    if (!canManageEditors) {
+      toast("Access restricted: Only Administrators or Manage Editors delegates can manage hierarchy permissions.", "error");
       return false;
     }
     const prevConfig = normalizeHierarchyConfig(hierarchyAccessConfig);
@@ -2203,6 +2224,55 @@
     }
     if (successMsg) toast(successMsg);
     return true;
+  }
+
+  async function updateManageEditorsAdmins(nextEmails, successMsg) {
+    if (!isAdminUser) {
+      toast("Access restricted: Only IT Administrators can grant or remove 'Can Manage Editors' access.", "error");
+      return false;
+    }
+    const prevConfig = normalizeHierarchyConfig(hierarchyAccessConfig);
+    const cleaned = normalizeEmailList(nextEmails);
+    hierarchyAccessConfig = normalizeHierarchyConfig({
+      ...hierarchyAccessConfig,
+      manageEditorsAdmins: cleaned
+    });
+    saveLocalHierarchyConfig();
+    renderEditorsList();
+    await checkPermissions();
+
+    if (window.SmartGoalsAccessConfig && typeof window.SmartGoalsAccessConfig.save === "function") {
+      try {
+        await window.SmartGoalsAccessConfig.save({ manageEditorsAdmins: cleaned });
+      } catch (e) {
+        console.error("[TeamPerformance] Failed to save Manage Editors delegates:", e);
+        hierarchyAccessConfig = prevConfig;
+        saveLocalHierarchyConfig();
+        renderEditorsList();
+        await checkPermissions();
+        toast("Failed to update 'Can Manage Editors' permission in cloud: " + ((e && e.message) || "Please try again."), "error");
+        return false;
+      }
+    }
+    if (successMsg) toast(successMsg);
+    return true;
+  }
+
+  async function toggleManageEditorsDelegate(email) {
+    if (!isAdminUser) {
+      toast("Access restricted: Only IT Administrators can grant or remove 'Can Manage Editors' access.", "error");
+      return false;
+    }
+    const cleanEmail = String(email || "").trim().toLowerCase();
+    if (!cleanEmail) return false;
+    const set = new Set(normalizeEmailList(hierarchyAccessConfig.manageEditorsAdmins));
+    const willAllow = !set.has(cleanEmail);
+    if (willAllow) set.add(cleanEmail);
+    else set.delete(cleanEmail);
+    return updateManageEditorsAdmins(
+      [...set],
+      willAllow ? `Granted 'Can Manage Editors' access to ${cleanEmail}` : `Removed 'Can Manage Editors' access from ${cleanEmail}`
+    );
   }
 
   async function toggleHierarchyRule(tier, enabled) {
@@ -2246,8 +2316,8 @@
   }
 
   async function openEditorsModal() {
-    if (!isAdminUser) {
-      toast("Access restricted: Only IT Administrators can manage editors.", "error");
+    if (!canManageEditors) {
+      toast("Access restricted: Only Administrators or Manage Editors delegates can manage editors.", "error");
       return;
     }
     const modal = document.getElementById("tpEditorsModal");
@@ -2256,10 +2326,14 @@
       modal.classList.add("open");
       lockBackgroundScroll();
       resetEditorsModalScrollTop();
+      const delegateWrap = document.getElementById("tpGrantManageEditorsWrap");
+      if (delegateWrap) delegateWrap.style.display = isAdminUser ? "flex" : "none";
+      const delegateChk = document.getElementById("tpGrantManageEditorsChk");
+      if (delegateChk) delegateChk.checked = false;
       switchEditorsTab(activeEditorsTab || "global");
       populateStaffEmailDropdown();
       const focusTarget = activeEditorsTab === "hierarchy"
-        ? (document.getElementById("tpHierarchySearchInput") || document.getElementById("tpEditorsTabHierarchy"))
+        ? (document.getElementById("tpHierarchySearch") || document.getElementById("tpEditorsTabHierarchy"))
         : document.getElementById("tpNewEditorEmail");
       if (focusTarget && typeof focusTarget.focus === "function") {
         setTimeout(() => focusTarget.focus(), 0);
@@ -2325,22 +2399,31 @@
       return;
     }
 
+    const manageEditorsSet = new Set(normalizeEmailList(hierarchyAccessConfig.manageEditorsAdmins));
     let html = "";
     mapped.forEach(({ email, name, roleText }) => {
       const initials = (name.split(/\s+/).map(p => p[0]).join("").substring(0, 2) || "ED").toUpperCase();
+      const isDelegate = manageEditorsSet.has(email);
+      const delegateBadge = isDelegate ? ` <span class="tp-delegate-badge">Can Manage Editors</span>` : "";
+      const delegateBtn = isAdminUser
+        ? `<button type="button" class="tp-btn-delegate${isDelegate ? " tp-btn-delegate--active" : ""}" onclick="window.TeamPerformance.toggleManageEditorsDelegate('${esc(email)}')" title="${isDelegate ? "Remove Can Manage Editors access" : "Allow this editor to manage editors"}">${isDelegate ? "Remove Manage" : "Allow Manage"}</button>`
+        : "";
 
       html += `
         <div class="tp-editor-item">
           <div class="tp-editor-item-left">
             <div class="tp-editor-avatar">${esc(initials)}</div>
             <div class="tp-editor-info">
-              <div class="tp-editor-name">${esc(name)} <span style="font-size:11px; font-weight:normal; color:#64748B;">&middot; ${esc(roleText)}</span></div>
+              <div class="tp-editor-name">${esc(name)} <span style="font-size:11px; font-weight:normal; color:#64748B;">&middot; ${esc(roleText)}</span>${delegateBadge}</div>
               <div class="tp-editor-email">${esc(email)}</div>
             </div>
           </div>
-          <button type="button" class="tp-btn-revoke" onclick="window.TeamPerformance.revokeEditorAccess('${esc(email)}')" title="Revoke edit access">
-            Revoke
-          </button>
+          <div style="display:flex; align-items:center; gap:8px;">
+            ${delegateBtn}
+            <button type="button" class="tp-btn-revoke" onclick="window.TeamPerformance.revokeEditorAccess('${esc(email)}')" title="Revoke edit access">
+              Revoke
+            </button>
+          </div>
         </div>
       `;
     });
@@ -2349,13 +2432,15 @@
   }
 
   async function grantEditorAccess() {
-    if (!isAdminUser) {
-      toast("Access restricted: Only IT Administrators can grant permissions.", "error");
+    if (!canManageEditors) {
+      toast("Access restricted: Only Administrators or Manage Editors delegates can grant permissions.", "error");
       return;
     }
     const input = document.getElementById("tpNewEditorEmail");
     if (!input) return;
     const email = String(input.value || "").trim().toLowerCase();
+    const delegateChk = document.getElementById("tpGrantManageEditorsChk");
+    const wantDelegate = Boolean(isAdminUser && delegateChk && delegateChk.checked);
 
     if (!email || !email.includes("@")) {
       toast("Please enter a valid employee email address.", "error");
@@ -2365,12 +2450,14 @@
     if (authorizedEditors.has(email)) {
       toast(`${email} is already an authorized editor.`, "info");
       input.value = "";
+      if (delegateChk) delegateChk.checked = false;
       return;
     }
 
     authorizedEditors.add(email);
     saveLocalEditors();
     input.value = "";
+    if (delegateChk) delegateChk.checked = false;
     renderEditorsList();
     toast(`Edit access granted to ${email}`);
 
@@ -2382,15 +2469,24 @@
       }
     }
 
-    await checkPermissions();
+    if (wantDelegate) {
+      await updateManageEditorsAdmins([...(hierarchyAccessConfig.manageEditorsAdmins || []), email]);
+    } else {
+      await checkPermissions();
+    }
   }
 
   async function revokeEditorAccess(email) {
-    if (!isAdminUser) {
-      toast("Access restricted: Only IT Administrators can revoke permissions.", "error");
+    if (!canManageEditors) {
+      toast("Access restricted: Only Administrators or Manage Editors delegates can revoke permissions.", "error");
       return;
     }
     const cleanEmail = String(email || "").trim().toLowerCase();
+    const manageEditorsSet = new Set(normalizeEmailList(hierarchyAccessConfig.manageEditorsAdmins));
+    if (!isAdminUser && manageEditorsSet.has(cleanEmail)) {
+      toast("Only IT Administrators can revoke an editor who has 'Can Manage Editors' access.", "error");
+      return;
+    }
     if (!authorizedEditors.has(cleanEmail)) return;
 
     authorizedEditors.delete(cleanEmail);
@@ -2406,7 +2502,12 @@
       }
     }
 
-    await checkPermissions();
+    if (isAdminUser && manageEditorsSet.has(cleanEmail)) {
+      manageEditorsSet.delete(cleanEmail);
+      await updateManageEditorsAdmins([...manageEditorsSet]);
+    } else {
+      await checkPermissions();
+    }
   }
 
 
@@ -6457,11 +6558,13 @@
     setHierarchyFilter,
     grantEditorAccess,
     revokeEditorAccess,
+    toggleManageEditorsDelegate,
     toggleHierarchyRule,
     revokeHierarchyAccess,
     restoreHierarchyAccess,
     checkPermissions,
     canCurrentUserEdit: (roleId) => (roleId !== undefined ? canEditTarget(roleId) : canEditUser),
+    canCurrentUserManageEditors: () => canManageEditors,
     canEditTarget,
     isCurrentUserAdmin: () => isAdminUser,
     switchView,
