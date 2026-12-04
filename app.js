@@ -916,15 +916,19 @@ window.SmartGoalsScorecards = {
    SMART GOALS HIERARCHY ACCESS CONFIG (Firestore doc "SmartGoalsConfig/access")
    Controls DM -> PM/PO & PM -> PO tier rules and individual manager revocations.
 ==================================== */
+function normalizeSmartGoalsEmailList(arr) {
+    return Array.isArray(arr)
+        ? [...new Set(arr.map(e => String(e || "").trim().toLowerCase()).filter(Boolean))]
+        : [];
+}
+
 function normalizeSmartGoalsAccessConfig(data) {
     const src = (data && typeof data === "object") ? data : {};
-    const emails = Array.isArray(src.revokedHierarchyEmails)
-        ? [...new Set(src.revokedHierarchyEmails.map(e => String(e || "").trim().toLowerCase()).filter(Boolean))]
-        : [];
     return {
         dmCanEditPmPo: src.dmCanEditPmPo !== false,
         pmCanEditPo: src.pmCanEditPo !== false,
-        revokedHierarchyEmails: emails
+        revokedHierarchyEmails: normalizeSmartGoalsEmailList(src.revokedHierarchyEmails),
+        manageEditorsAdmins: normalizeSmartGoalsEmailList(src.manageEditorsAdmins)
     };
 }
 
@@ -952,11 +956,10 @@ window.SmartGoalsAccessConfig = {
         if (patch.dmCanEditPmPo !== undefined) payload.dmCanEditPmPo = patch.dmCanEditPmPo !== false;
         if (patch.pmCanEditPo !== undefined) payload.pmCanEditPo = patch.pmCanEditPo !== false;
         if (patch.revokedHierarchyEmails !== undefined) {
-            payload.revokedHierarchyEmails = [...new Set(
-                (Array.isArray(patch.revokedHierarchyEmails) ? patch.revokedHierarchyEmails : [])
-                    .map(e => String(e || "").trim().toLowerCase())
-                    .filter(Boolean)
-            )];
+            payload.revokedHierarchyEmails = normalizeSmartGoalsEmailList(patch.revokedHierarchyEmails);
+        }
+        if (patch.manageEditorsAdmins !== undefined) {
+            payload.manageEditorsAdmins = normalizeSmartGoalsEmailList(patch.manageEditorsAdmins);
         }
         await setDoc(doc(db, "SmartGoalsConfig", "access"), payload, { merge: true });
         return payload;
@@ -1983,7 +1986,7 @@ async function getPageHtml(page) {
     // which looks like a broken page rather than a cached one. Hosting already
     // sends no-cache for HTML, so in production this costs a 304 and nothing
     // more; locally it is the difference between seeing an edit and not.
-    const res  = await fetch(`pages/${page}.html?v=2026-12-04c`, { cache: "no-cache" });
+    const res  = await fetch(`pages/${page}.html?v=2026-12-04d`, { cache: "no-cache" });
     const html = await res.text();
     return html;
 }
