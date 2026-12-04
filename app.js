@@ -844,6 +844,125 @@ window.SmartGoalsEditors = {
     }
 };
 
+/* ====================================
+   SMART GOALS SCORECARDS (Firestore collection "SmartGoalsScorecards")
+   Shared per-role scorecard overrides across all signed-in users.
+==================================== */
+function sanitizeScorecardRoleId(roleId) {
+    const raw = String(roleId ?? "").trim();
+    if (!raw) throw new Error("roleId is required");
+    let docId = raw.replace(/\//g, "_");
+    if (docId === "." || docId === "..") docId = docId.replace(/\./g, "_");
+    return { raw, docId };
+}
+
+function resolveScorecardActor(meta) {
+    const email = (meta && meta.updatedBy)
+        || (window.__olfUser && window.__olfUser.email)
+        || (auth.currentUser && auth.currentUser.email)
+        || "";
+    return String(email).trim().toLowerCase() || "unknown";
+}
+
+window.SmartGoalsScorecards = {
+    async listAll() {
+        const out = {};
+        try {
+            const snap = await getDocs(collection(db, "SmartGoalsScorecards"));
+            snap.forEach(d => {
+                const data = d.data() || {};
+                const key = String(data.roleId || d.id || "").trim();
+                if (!key) return;
+                const entry = {};
+                for (const k of ["goals", "role", "resp", "priority", "annexures", "updatedBy", "updatedAt"]) {
+                    if (data[k] !== undefined) entry[k] = data[k];
+                }
+                out[key] = entry;
+            });
+        } catch (e) {
+            console.warn("[SmartGoals] Could not fetch scorecards from Firestore:", e);
+        }
+        return out;
+    },
+    async saveField(roleId, fieldName, value, meta) {
+        const field = String(fieldName ?? "").trim();
+        if (!field) throw new Error("fieldName is required");
+        if (value === undefined) throw new Error("value cannot be undefined");
+        return this.saveRole(roleId, { [field]: value }, meta);
+    },
+    async saveRole(roleId, patch, meta) {
+        const { raw, docId } = sanitizeScorecardRoleId(roleId);
+        if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
+            throw new Error("patch object is required");
+        }
+        const payload = {};
+        for (const [k, v] of Object.entries(patch)) {
+            if (v !== undefined) payload[k] = v;
+        }
+        payload.roleId = raw;
+        payload.updatedBy = resolveScorecardActor(meta);
+        payload.updatedAt = new Date().toISOString();
+        await setDoc(doc(db, "SmartGoalsScorecards", docId), payload, { merge: true });
+        return payload;
+    },
+    async resetRole(roleId) {
+        const { raw, docId } = sanitizeScorecardRoleId(roleId);
+        await deleteDoc(doc(db, "SmartGoalsScorecards", docId));
+        return raw;
+    }
+};
+
+/* ====================================
+   SMART GOALS HIERARCHY ACCESS CONFIG (Firestore doc "SmartGoalsConfig/access")
+   Controls DM -> PM/PO & PM -> PO tier rules and individual manager revocations.
+==================================== */
+function normalizeSmartGoalsAccessConfig(data) {
+    const src = (data && typeof data === "object") ? data : {};
+    const emails = Array.isArray(src.revokedHierarchyEmails)
+        ? [...new Set(src.revokedHierarchyEmails.map(e => String(e || "").trim().toLowerCase()).filter(Boolean))]
+        : [];
+    return {
+        dmCanEditPmPo: src.dmCanEditPmPo !== false,
+        pmCanEditPo: src.pmCanEditPo !== false,
+        revokedHierarchyEmails: emails
+    };
+}
+
+window.SmartGoalsAccessConfig = {
+    async get() {
+        try {
+            const snap = await getDoc(doc(db, "SmartGoalsConfig", "access"));
+            if (!snap.exists()) {
+                return normalizeSmartGoalsAccessConfig({});
+            }
+            return normalizeSmartGoalsAccessConfig(snap.data());
+        } catch (e) {
+            console.warn("[SmartGoals] Could not fetch hierarchy access config from Firestore:", e);
+            return normalizeSmartGoalsAccessConfig({});
+        }
+    },
+    async save(patch) {
+        if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
+            throw new Error("patch object is required");
+        }
+        const payload = {
+            updatedBy: resolveScorecardActor(patch),
+            updatedAt: new Date().toISOString()
+        };
+        if (patch.dmCanEditPmPo !== undefined) payload.dmCanEditPmPo = patch.dmCanEditPmPo !== false;
+        if (patch.pmCanEditPo !== undefined) payload.pmCanEditPo = patch.pmCanEditPo !== false;
+        if (patch.revokedHierarchyEmails !== undefined) {
+            payload.revokedHierarchyEmails = [...new Set(
+                (Array.isArray(patch.revokedHierarchyEmails) ? patch.revokedHierarchyEmails : [])
+                    .map(e => String(e || "").trim().toLowerCase())
+                    .filter(Boolean)
+            )];
+        }
+        await setDoc(doc(db, "SmartGoalsConfig", "access"), payload, { merge: true });
+        return payload;
+    }
+};
+
 window.olfIsEmailAdmin = isEmailAdmin;
 
 /* ====================================
@@ -1864,7 +1983,7 @@ async function getPageHtml(page) {
     // which looks like a broken page rather than a cached one. Hosting already
     // sends no-cache for HTML, so in production this costs a 304 and nothing
     // more; locally it is the difference between seeing an edit and not.
-    const res  = await fetch(`pages/${page}.html?v=20261123AA`, { cache: "no-cache" });
+    const res  = await fetch(`pages/${page}.html?v=2026-12-04c`, { cache: "no-cache" });
     const html = await res.text();
     return html;
 }
