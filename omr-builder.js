@@ -35,7 +35,7 @@
   const FONT = "'Nirmala UI','Noto Sans Devanagari','Mangal',Arial,sans-serif";   // Nirmala UI first: the font the CorelDraw SVG uses
 
   // ── limits: what the scanner template can take ──
-  const LIM = { digits: [1, 12], choiceOpts: [1, 10], ansOpts: [2, 6], flnRows: [1, 30], flnOpts: [1, 9], flnCols: 6, idFields: 10, text: 70, label: 30 };
+  const LIM = { digits: [1, 12], choiceOpts: [1, 10], ansOpts: [2, 6], flnRows: [1, 45], flnOpts: [1, 9], flnCols: 10, idFields: 10, text: 70, label: 30 };
 
   // ── field library ──
   const LIBRARY = {
@@ -79,7 +79,7 @@
         "4. उत्तरपत्रिका व्यवस्थित हाताळावी. उत्तरपत्रिकेस घडी घालू नये, स्टेपल करू नये किंवा फाडू नये. उत्तरपत्रिका खराब झाल्यामुळे उत्तरे स्पष्ट दिसत नसल्यास संबंधित प्रश्नांचे गुण दिले जाणार नाहीत."
       ].join("\n") },
       answers: { questions: 75, options: 4, style: "numbers", grid: "boxed", cols: "auto",
-        guide: true, guideRight: "उत्तर नोंदवण्याची योग्य पद्धती", guideWrong: "चुकीच्या पद्धती", presence: false },
+        guide: true, guideRight: "उत्तर नोंदवण्याची योग्य पद्धती", guideWrong: "चुकीच्या पद्धती", band: "Responses", presence: false },
       signatures: ["पर्यवेक्षकाची सही"], counts: false
     },
     table: {
@@ -97,20 +97,47 @@
         "५. उत्तरपत्रिका घडी घालू नये किंवा खराब करू नये."
       ].join("\n") },
       answers: { questions: 90, options: 4, style: "numbers", grid: "table", cols: "auto",
-        guide: false, guideRight: "उत्तर नोंदवण्याची योग्य पद्धती", guideWrong: "चुकीच्या पद्धती", presence: true },
+        guide: false, guideRight: "उत्तर नोंदवण्याची योग्य पद्धती", guideWrong: "चुकीच्या पद्धती", band: "Responses", presence: true },
       signatures: ["SIGNATURE OF CANDIDATE", "SIGNATURE OF SUPERVISOR WITH DATE"], counts: true
     }
   };
   const clone = (o) => JSON.parse(JSON.stringify(o));
 
+  // FLN default: the Janjgir midline sheet, class 1 page. Columns have a heading,
+  // an optional group heading (shared by neighbouring columns), their own option
+  // labels ("-" = a blank bubble) and can be marked not used (printed in grey).
+  const FLN_DEFAULT = {
+    family: "fln",
+    header: { title1: "", title2: "" },
+    idFields: [
+      { label: "School UDISE Code", kind: "digits", digits: 11, prefill: "" },
+      { label: "कक्षा", kind: "choice", options: ["1", "2", "3", "4", "5"], prefill: "" },
+      { label: "Sheet no", kind: "choice", options: ["1", "2", "3"], prefill: "" }
+    ],
+    lo: {
+      head: "समूह १ (1) | समूह २ (2) | समूह ३ (3) | निपुण (N)",
+      rows: "भाषा | प्रारंभिक | वर्ण और अक्षर की पहचान | दो अक्षर वाले सरल शब्द | आयु उपयुक्त अज्ञात पाठ से 4-5 वाक्य\n" +
+            "गणित | प्रारंभिक | 1 से 20 तक की गणना और अंक पहचान | - | 1 से 99 तक की गणना और अंक पहचान"
+    },
+    guide: true, guideRight: "उत्तर दर्ज करने का सही तरीका", guideWrong: "गलत तरीका",
+    band: "कक्षा 1 - आंकलन कर के बच्चों का Level लिखें",
+    answers: {
+      rows: 40, name: true, nameLabel: "नाम",
+      columns: [
+        { label: "उपस्थित", group: "", options: ["-"], off: false },
+        { label: "अनुपस्थित", group: "", options: ["-"], off: false },
+        { label: "भाषा", group: "", options: ["1", "2", "3", "N"], off: false },
+        { label: "गणना", group: "गणित", options: ["1", "2", "N", "-"], off: false },
+        { label: "जोड़", group: "गणित", options: ["1", "2", "3", "N"], off: true },
+        { label: "घटाव", group: "गणित", options: ["1", "2", "3", "N"], off: true },
+        { label: "Calendar", group: "गणित", options: ["1", "2", "3", "N"], off: true }
+      ]
+    },
+    signatures: ["दिनांक", "नाम- HM / Teacher"]
+  };
+
   function defaultSpec(family, preset) {
-    if (family === "fln") {
-      return {
-        family, header: { title1: "", title2: "", subtitle: "" }, footer: "",
-        idFields: [lib("udise"), lib("total"), lib("class5")],
-        answers: { rows: 30, name: true, nameLabel: "Student name", columns: [{ label: "Absent", options: 1 }, { label: "Language level", options: 7 }, { label: "Maths level", options: 9 }] }
-      };
-    }
+    if (family === "fln") return clone(FLN_DEFAULT);
     return Object.assign({ family: "scholarship" }, clone(SCH_PRESETS[preset] || SCH_PRESETS.boxed));
   }
 
@@ -118,8 +145,18 @@
   function normalize(spec) {
     if (!spec) return spec;
     if (spec.family === "fln") {
+      const d = FLN_DEFAULT;
+      spec.header = Object.assign({ title1: "", title2: "" }, spec.header || {});
+      if (spec.header.subtitle && !spec.header.title2) spec.header.title2 = spec.header.subtitle;
+      if (!spec.lo) spec.lo = clone(d.lo);
+      ["guide", "guideRight", "guideWrong", "band"].forEach((k) => { if (spec[k] == null) spec[k] = d[k]; });
+      if (!Array.isArray(spec.signatures)) spec.signatures = spec.footer ? [spec.footer] : clone(d.signatures);
       const an = spec.answers || (spec.answers = {});
-      if (an.name == null) { an.name = true; an.nameLabel = "Student name"; }
+      if (an.name == null) { an.name = true; an.nameLabel = "नाम"; }
+      if (an.rows == null) an.rows = d.answers.rows;
+      // older drafts: options as a count; one option meant a single bubble
+      an.columns = (an.columns || []).map((c) => Array.isArray(c.options) ? c
+        : Object.assign({}, c, { options: Number(c.options) > 1 ? Array.from({ length: Number(c.options) }, (_, k) => String(k + 1)) : ["-"] }));
       return spec;
     }
     const d = SCH_PRESETS.boxed;
@@ -129,6 +166,7 @@
     if (!spec.instructions) spec.instructions = clone(d.instructions);
     spec.answers = Object.assign(clone(d.answers), spec.answers || {});
     if (spec.answers.cols == null) spec.answers.cols = "auto";
+    if (spec.answers.band == null) spec.answers.band = "Responses";
     delete spec.answers.perColumn;
     if (!Array.isArray(spec.signatures)) spec.signatures = clone(d.signatures);
     if (spec.counts == null) spec.counts = false;
@@ -194,8 +232,8 @@
 
     // header: logo left, titles centred, optional set badge right, optional frame
     els.push({ t: "group", name: "Header" });
-    els.push({ t: "logo", x: SX0 + 2, y: 11, w: 24, h: 24 });
-    geo.logo = { x: SX0 + 2, y: 11, w: 24, h: 24 };
+    els.push({ t: "logo", x: SX0 + 2, y: 17.5, w: 24, h: 24 });     // Jalgaon's logo starts ~20 mm from the top
+    geo.logo = { x: SX0 + 2, y: 17.5, w: 24, h: 24 };
     // Titles sit where Jalgaon's do (baselines 24.1 / 32.8 / 40.8 mm). A title
     // too wide for one line first gets smaller; line 2 may also wrap onto a
     // second line, and everything below moves down only by what it needs.
@@ -214,9 +252,9 @@
     if (h.title3) { ty += 8; const z = shrinkToFit(h.title3, 4.2, 3.4, tw); text(105, ty, fitText(h.title3, z, tw, true), z, { anchor: "middle", weight: 700 }); }
     const headerBottom = Math.max(ty + 3.8, 44.6);
     if (h.badge) {
-      rect(SX1 - 18, 14, 15, 15, { fill: "#000", sw: 0, rx: 2 });
-      text(SX1 - 10.5, 24.6, String(h.badge).slice(0, 3), 9, { anchor: "middle", weight: 800, color: "#fff" });
-      geo.badge = { x: SX1 - 18, y: 14, w: 15, h: 15, text: h.badge };
+      rect(SX1 - 18, 19.4, 15, 15, { fill: "#000", sw: 0, rx: 2 });    // Jalgaon's badge starts at 19.4 mm
+      text(SX1 - 10.5, 30, String(h.badge).slice(0, 3), 9, { anchor: "middle", weight: 800, color: "#fff" });
+      geo.badge = { x: SX1 - 18, y: 19.4, w: 15, h: 15, text: h.badge };
     }
     if (h.boxed) rect(SX0, 8, SW, headerBottom - 8.5, { sw: 0.35 });
     let y = headerBottom - 2.4;                         // first write-in line lands at 51.6 mm, as Jalgaon
@@ -368,8 +406,15 @@
     const sigs = (spec.signatures || []).filter(Boolean).slice(0, 3);
     const bottomH = (sigs.length === 1 ? 19 : sigs.length ? 15 : 0) + (spec.counts ? 10 : 0);
     const yLim = Math.min(287 - 3 - bottomH, 279);      // the last timing mark may not go below this
-    const A0 = idEnd + 4;                               // first answer row
+    const band = String(a.band || "").trim();          // black "Responses" band above the answers
+    const A0 = idEnd + (band ? 5 : 4);                  // first answer row (one mark lower with the band)
     const S = Math.floor((yLim - G0) / MP);            // last slot a timing mark may use
+
+    if (band) {
+      els.push({ t: "group", name: "Responses band" });
+      rect(SX0, sy(idEnd + 3) - 1.9, SW, 3.8, { fill: "#000", sw: 0 });
+      text(105, sy(idEnd + 3) + 1.0, fitText(band, 2.9, SW - 6, true), 2.9, { anchor: "middle", weight: 700, color: "#fff" });
+    }
 
     // answers: the person gives the total; columns are chosen (or set) and rows follow
     els.push({ t: "group", name: "Answers" });
@@ -561,134 +606,234 @@
     return out;
   }
 
-  // ── FLN (unchanged until the Scholarship type is signed off) ──
+  // ── FLN: one class per sheet, measured from the Janjgir midline sheet. Same
+  //    timing grid as Scholarship (marks 4 x 1.25 mm, 4.218 mm apart; first mark
+  //    at 28.21 mm, x 7.58 / 202.42). UDISE digits sit on marks 1-10 with a
+  //    learning-outcomes table filling the space to their right; class / sheet
+  //    no / fill guide on mark 12; a black heading band on 14; column headings on
+  //    15-16; one student row on every mark from 17 (40 rows end on mark 56).
+  //    Marks run to one past the last row; corner dots 10 mm beyond the ends.
   function layoutFln(spec) {
     const els = [], problems = [];
-    const geo = { page: { w: PAGE.w, h: PAGE.h, unit: "mm" }, bubble: { rx: RX, ry: RY }, timing: null, fields: [], answers: [] };
-    const rect = (x, y, w, h, o) => els.push(Object.assign({ t: "rect", x, y, w, h }, o || {}));
+    const SX0 = 15, SX1 = 195, SW = SX1 - SX0, BR = 1.55, DX = 4.07, GREY = "#d9d9d9", MUTE = "#b0b0b0";
+    const MP = 4.218, TOP_TO_G0 = 11.29, HEAD_H = 4.67, BOX_TOP = 6.33, BOX_H = 5.34, OPT_P = 4.77;
+    const geo = { page: { w: PAGE.w, h: PAGE.h, unit: "mm" }, bubble: { r: BR }, timing: null, corners: [], fields: [], answers: [] };
+    const rect = (x, y, w, hh, o) => els.push(Object.assign({ t: "rect", x, y, w, h: hh }, o || {}));
     const text = (x, y, s, size, o) => els.push(Object.assign({ t: "text", x, y, s, size }, o || {}));
     const line = (x1, y1, x2, y2, o) => els.push(Object.assign({ t: "line", x1, y1, x2, y2 }, o || {}));
-    const bubble = (cx, cy, inner) => { els.push({ t: "bubble", cx, cy, inner }); return { value: inner, cx: r2(cx), cy: r2(cy) }; };
+    const dot = (cx, cy, r, o) => els.push(Object.assign({ t: "circle", cx, cy, r }, o || {}));
+    const bubble = (cx, cy, inner, filled, muted) => { els.push({ t: "bubble", cx, cy, r: BR, inner, filled: !!filled, muted: !!muted }); return { value: inner, cx: r2(cx), cy: r2(cy) }; };
+    const h = spec.header || {}, a = spec.answers || {};
 
-    // timing marks, both edges
-    els.push({ t: "group", name: "Timing marks" });
-    let n = 0;
-    for (let cy = MARK.first; cy <= MARK.last; cy += MARK.pitch, n++) {
-      rect(MARK.left - MARK.w / 2, cy - MARK.h / 2, MARK.w, MARK.h, { fill: "#000", sw: 0 });
-      rect(MARK.right - MARK.w / 2, cy - MARK.h / 2, MARK.w, MARK.h, { fill: "#000", sw: 0 });
-    }
-    geo.timing = { left_cx: MARK.left, right_cx: MARK.right, first_cy: MARK.first, pitch: MARK.pitch, count: n, w: MARK.w, h: MARK.h };
-
-    // header: logo + three lines
+    // header: title near the top (Janjgir baseline 10.3 mm), district logo left, optional logo right
     els.push({ t: "group", name: "Header" });
-    els.push({ t: "logo", x: X0, y: 7, w: 24, h: 24 });
-    geo.logo = { x: X0, y: 7, w: 24, h: 24 };
-    const hx = (X0 + 28 + X1) / 2, hw = X1 - X0 - 30;
-    const h = spec.header || {};
-    if (h.title1) text(hx, 14.5, fitText(h.title1, 5, hw), 5, { anchor: "middle", weight: 700 });
-    if (h.title2) text(hx, 21.5, fitText(h.title2, 3.8, hw), 3.8, { anchor: "middle", weight: 600 });
-    if (h.subtitle) text(hx, 27.5, fitText(h.subtitle, 3, hw), 3, { anchor: "middle" });
-    line(X0, 33.5, X1, 33.5, { sw: 0.35 });
-
-    // ID fields, flowing left to right
-    const LH = 4.4;                                 // label band
-    let x = X0, y = Y_ID, rowH = 0;
-    (spec.idFields || []).forEach((f) => {
-      let w, hgt;
-      if (f.kind === "digits") {
-        const d = clamp(f.digits, LIM.digits[0], LIM.digits[1]);
-        w = Math.max(d * DPX + 3, textW(f.label, 2.4) + 4);
-        hgt = LH + 5 + 1 + 10 * DPY + 1.5;
-      } else {
-        const opts = (f.options || []).slice(0, LIM.choiceOpts[1]);
-        const optW = Math.min(30, Math.max(0, ...opts.map((o) => textW(o, 2.3))));
-        w = Math.max(7 + optW + 2, Math.min(40, textW(f.label, 2.4) + 4));
-        hgt = LH + 1 + Math.max(1, opts.length) * DPY + 1.5;
-      }
-      if (x + w > X1 + 0.01 && x > X0) { x = X0; y += rowH + 3.5; rowH = 0; }
-      els.push({ t: "group", name: "ID " + f.label });
-      rect(x, y, w, hgt, { sw: 0.3 });
-      text(x + w / 2, y + 3.1, fitText(f.label, 2.4, w - 2), 2.4, { anchor: "middle", weight: 700 });
-      const g = { label: f.label, kind: f.kind, box: { x: r2(x), y: r2(y), w: r2(w), h: r2(hgt) }, bubbles: [] };
-      if (f.kind === "digits") {
-        const d = clamp(f.digits, LIM.digits[0], LIM.digits[1]);
-        const bx = x + (w - d * DPX) / 2;
-        for (let i = 0; i < d; i++) {
-          rect(bx + i * DPX, y + LH, DPX, 5, { sw: 0.25 });
-          for (let v = 0; v < 10; v++) {
-            const b = bubble(bx + i * DPX + DPX / 2, y + LH + 6 + v * DPY + DPY / 2, String(v));
-            b.col = i; g.bubbles.push(b);
-          }
-        }
-        g.digits = d;
-      } else {
-        (f.options || []).slice(0, LIM.choiceOpts[1]).forEach((o, k) => {
-          const cy = y + LH + 1 + k * DPY + DPY / 2;
-          const b = bubble(x + 3.5, cy, "");
-          b.value = o; g.bubbles.push(b);
-          text(x + 6, cy + 0.8, fitText(o, 2.3, w - 7), 2.3);
-        });
-        g.options = (f.options || []).slice();
-      }
-      geo.fields.push(g);
-      x += w + 3.5; rowH = Math.max(rowH, hgt);
-    });
-    const yA = (spec.idFields || []).length ? y + rowH + 4 : Y_ID;
-    if (yA > 150) problems.push("The ID fields take too much space. Remove a field or shorten the options.");
-
-    const capacity = flnGrid(spec.answers || {}, yA);
-
-    els.push({ t: "group", name: "Footer" });
-    if (spec.footer) text(PAGE.w / 2, 290, fitText(spec.footer, 2.6, CW), 2.6, { anchor: "middle" });
-    return { els, geo, problems, capacity };
-
-    // ── FLN: one class, a table of R student rows x answer columns ──
-    function flnGrid(a, top) {
-      els.push({ t: "group", name: "Answers" });
-      const R = clamp(a.rows, LIM.flnRows[0], LIM.flnRows[1]);
-      const cols = (a.columns || []).slice(0, LIM.flnCols);
-      const optP = 5.2, rollW = 10, HH = 9, MIN_NAME = 25;
-      const widths = cols.map((c) => Math.max(clamp(c.options, 1, 9) * optP, 9) + 2);
-      const bubblesW = rollW + widths.reduce((s2, v) => s2 + v, 0);
-      const nameW = a.name ? CW - bubblesW : 0;            // the name column takes whatever is left
-      const totalW = a.name ? CW : bubblesW;
-      const rowsMax = Math.floor((Y_BOTTOM - top - HH) / ROW);
-      if (bubblesW > CW) problems.push("The answer columns are too wide for the page. Remove a column or reduce its options.");
-      else if (a.name && nameW < MIN_NAME) problems.push(`The student name column would be only ${Math.max(0, Math.round(nameW))} mm wide. Remove a column, reduce options, or turn the name column off.`);
-      if (R > rowsMax) problems.push(`At most ${rowsMax} student rows fit with these ID fields.`);
-      if (bubblesW > CW || (a.name && nameW < MIN_NAME) || R > rowsMax) return { rows: Math.min(rowsMax, LIM.flnRows[1]) };
-      const sx = X0 + (CW - totalW) / 2, bottom = top + HH + R * ROW;
-      rect(sx, top, totalW, HH + R * ROW, { sw: 0.35 });
-      text(sx + rollW / 2, top + 5.6, "Roll No.", 2, { anchor: "middle", weight: 700 });
-      let cx0 = sx + rollW;
-      if (a.name) {
-        line(cx0, top, cx0, bottom, { sw: 0.3 });
-        text(cx0 + nameW / 2, top + 5.6, fitText(a.nameLabel || "Student name", 2.4, nameW - 2), 2.4, { anchor: "middle", weight: 700 });
-        geo.nameColumn = { x: r2(cx0), w: r2(nameW), top: r2(top + HH), rowPitch: ROW, rows: R };
-        cx0 += nameW;
-      }
-      const meta = cols.map((c, ci) => {           // where each column's first bubble centre sits
-        const w = widths[ci], o = clamp(c.options, 1, 9);
-        const first = cx0 + 1 + (w - 2 - o * optP) / 2 + optP / 2;
-        line(cx0, top, cx0, bottom, { sw: 0.3 });
-        text(cx0 + w / 2, top + 3.2, fitText(c.label, 2.1, w - 1), 2.1, { anchor: "middle", weight: 700 });
-        if (o > 1) for (let k = 0; k < o; k++) text(first + k * optP, top + 7.6, String(k + 1), 1.9, { anchor: "middle" });
-        cx0 += w;
-        return { o, first };
-      });
-      line(sx, top + HH, sx + totalW, top + HH, { sw: 0.3 });
-      for (let r = 0; r < R; r++) {
-        const cy = top + HH + r * ROW + ROW / 2;
-        if (r) line(sx, top + HH + r * ROW, sx + totalW, top + HH + r * ROW, { sw: r % 5 === 0 ? 0.25 : 0.1, stroke: r % 5 === 0 ? "#555" : "#bbb" });
-        text(sx + rollW / 2, cy + 0.8, String(r + 1), 2.2, { anchor: "middle", weight: 600 });
-        cols.forEach((c, ci) => {
-          const { o, first } = meta[ci], bubbles = [];
-          for (let k = 0; k < o; k++) bubbles.push(bubble(first + k * optP, cy, o > 1 ? String(k + 1) : ""));
-          geo.answers.push({ label: "R" + (r + 1) + ":" + c.label, row: r + 1, column: ci + 1, bubbles });
-        });
-      }
-      return { rows: Math.min(rowsMax, LIM.flnRows[1]) };
+    els.push({ t: "logo", x: SX0, y: 1.5, w: 15, h: 14.5 });
+    geo.logo = { x: SX0, y: 1.5, w: 15, h: 14.5 };
+    if (spec.rightLogo && spec.rightLogo.data) {
+      els.push({ t: "image", x: SX1 - 15, y: 1.5, w: 15, h: 14.5, href: spec.rightLogo.data });
+      geo.rightLogo = { x: SX1 - 15, y: 1.5, w: 15, h: 14.5 };
     }
+    const tw = SW - 38;
+    if (h.title1) { const z = shrinkToFit(h.title1, 6, 4.2, tw); text(105, 10.3, fitText(h.title1, z, tw, true), z, { anchor: "middle", weight: 700 }); }
+    if (h.title2) { const z = shrinkToFit(h.title2, 4, 3.2, tw); text(105, 15.8, fitText(h.title2, z, tw, true), z, { anchor: "middle", weight: 600 }); }
+    const G0 = Math.max(28.21, (h.title2 ? 17.6 : 12.5) + TOP_TO_G0);   // only a 2nd title line pushes the grid down
+    const yI = G0 - TOP_TO_G0, sy = (k) => G0 + k * MP;
+
+    // UDISE (and any other digit field) along the top left, Jalgaon/Janjgir style
+    const digitFields = (spec.idFields || []).filter((f) => f.kind === "digits");
+    const choiceFields = (spec.idFields || []).filter((f) => f.kind !== "digits");
+    const idBottom = sy(10) + MP / 2 + 0.6;
+    let x = SX0;
+    digitFields.forEach((f) => {
+      const d = clamp(f.digits, LIM.digits[0], LIM.digits[1]), w = Math.max(d * DX + 3, textW(f.label, 2.3, true) + 3);
+      els.push({ t: "group", name: "ID " + f.label });
+      rect(x, yI, w, idBottom - yI, { sw: 0.3 });
+      rect(x, yI, w, HEAD_H, { fill: GREY, sw: 0.3 });
+      text(x + w / 2, yI + HEAD_H / 2 + 0.85, fitText(f.label, 2.3, w - 1.5, true), 2.3, { anchor: "middle", weight: 700 });
+      const pre = String(f.prefill || "").replace(/\D/g, "").slice(0, d), bx = x + (w - d * DX) / 2;
+      const g = { label: f.label, kind: "digits", digits: d, box: { x: r2(x), y: r2(yI), w: r2(w), h: r2(idBottom - yI) }, bubbles: [] };
+      for (let i = 0; i < d; i++) {
+        rect(bx + i * DX, yI + BOX_TOP, DX, BOX_H, { sw: 0.25 });
+        if (pre[i]) text(bx + i * DX + DX / 2, yI + BOX_TOP + BOX_H / 2 + 1.05, pre[i], 3, { anchor: "middle", weight: 600 });
+        for (let v = 0; v < 10; v++) { const bb = bubble(bx + i * DX + DX / 2, sy(v + 1), String(v), pre[i] === String(v)); bb.col = i; g.bubbles.push(bb); }
+      }
+      if (pre) g.prefill = pre;
+      geo.fields.push(g);
+      x += w + 3;
+    });
+    const idRight = digitFields.length ? x - 3 : SX0;
+
+    // learning outcomes table in the space to the right; it grows with its rows
+    // and its text shrinks to fit the height of the UDISE block
+    const lo = spec.lo || {};
+    const loHead = String(lo.head || "").split("|").map((t) => t.trim());
+    const loRows = String(lo.rows || "").split("\n").map((r) => r.split("|").map((t) => t.trim())).filter((r) => r.some(Boolean));
+    if (loRows.length) {
+      const lx = digitFields.length ? idRight + 4 : SX0, lw = SX1 - lx, avail = idBottom - yI;
+      if (lw < 60) problems.push("No room for the learning outcomes table: remove a digit field.");
+      else {
+        els.push({ t: "group", name: "Learning outcomes" });
+        const nLv = Math.max(loHead.length, ...loRows.map((r) => r.length - 1), 1);
+        const head = Array.from({ length: nLv }, (_, k) => loHead[k] || "");
+        const subjW = Math.min(26, Math.max(14, ...loRows.map((r) => textW(r[0], 2.8, true) + 4)));
+        const cw = (lw - subjW) / nLv;
+        let z = 3.2, plan;                                  // Janjgir prints these at about 3.2 mm
+        for (; z >= 1.8; z = Math.round((z - 0.1) * 10) / 10) {
+          const lines = (s, w, bold) => (s && s !== "-" ? wrap(s, z, w - 2.2, bold) : []);
+          const headH = Math.max(1, ...head.map((t) => lines(t, cw, true).length)) * z * 1.3 + 2.6;
+          const rowsH = loRows.map((r) => Math.max(1, lines(r[0], subjW, true).length, ...Array.from({ length: nLv }, (_, k) => lines(r[k + 1] || "", cw).length)) * z * 1.3 + 2.6);
+          plan = { headH, rowsH, lines };
+          if (headH + rowsH.reduce((s2, v) => s2 + v, 0) <= avail) break;
+        }
+        if (z < 1.8) problems.push("The learning outcomes table has too much text for its space. Shorten some cells.");
+        let ty = yI;
+        const colX = (k) => lx + subjW + k * cw;
+        rect(lx, ty, lw, plan.headH, { fill: GREY, sw: 0.3 });
+        head.forEach((t, k) => plan.lines(t, cw, true).forEach((ln, j) => text(colX(k) + cw / 2, ty + 1.6 + z * (0.95 + j * 1.3), ln, z, { anchor: "middle", weight: 700 })));
+        ty += plan.headH;
+        loRows.forEach((r, i) => {
+          const rh = plan.rowsH[i];
+          for (let k = 0; k < nLv; k++) if ((r[k + 1] || "") === "-") rect(colX(k), ty, cw, rh, { fill: "#c8c8c8", sw: 0 });
+          plan.lines(r[0], subjW, true).forEach((ln, j) => text(lx + 1.2, ty + 1.6 + z * (0.95 + j * 1.3), ln, z, { weight: 700 }));
+          for (let k = 0; k < nLv; k++) plan.lines(r[k + 1] || "", cw).forEach((ln, j) => text(colX(k) + 1.1, ty + 1.6 + z * (0.95 + j * 1.3), ln, z));
+          line(lx, ty, lx + lw, ty, { sw: i ? 0.25 : 0.4 });
+          ty += rh;
+        });
+        rect(lx, yI, lw, ty - yI, { sw: 0.4 });
+        line(lx + subjW, yI, lx + subjW, ty, { sw: 0.3 });
+        for (let k = 1; k < nLv; k++) line(colX(k), yI, colX(k), ty, { sw: 0.25 });
+        geo.learningOutcomes = { x: r2(lx), y: r2(yI), w: r2(lw), h: r2(ty - yI), levels: head, rows: loRows.map((r) => r[0]) };
+      }
+    }
+
+    // strip on mark 12: choice fields as a row of bubbles (class, sheet no), then the fill guide
+    const sY = sy(12), sH = 5.6, sTop = sY - sH / 2;
+    x = SX0;
+    choiceFields.forEach((f) => {
+      const opts = (f.options || []).slice(0, LIM.choiceOpts[1]);
+      const lab = String(f.label || "") + (f.prefill && !/^\d/.test(f.label || "") ? " " + f.prefill : "");
+      const lwid = textW(lab, 3, true) + 3, w = lwid + opts.length * 4.6 + 2;
+      els.push({ t: "group", name: "ID " + f.label });
+      rect(x, sTop, w, sH, { sw: 0.3 });
+      text(x + 1.5, sY + 1.05, lab, 3, { weight: 700 });
+      const g = { label: f.label, kind: "choice", options: opts.slice(), bubbles: [] };
+      opts.forEach((o, k) => { const bb = bubble(x + lwid + 2.3 + k * 4.6, sY, o, f.prefill && f.prefill === o); bb.value = o; g.bubbles.push(bb); });
+      if (f.prefill) g.prefill = f.prefill;
+      geo.fields.push(g);
+      x += w + 2.5;
+    });
+    if (spec.guide) {
+      els.push({ t: "group", name: "Fill guide" });
+      const t1 = fitText(spec.guideRight || "", 2.6, 60, true), t2 = fitText(spec.guideWrong || "", 2.6, 40, true);
+      const w1 = textW(t1, 2.6, true) + 5 + 4 * 3.6, w2 = textW(t2, 2.6, true) + 5 + 4 * 3.6;
+      const gx = Math.max(x, SX1 - w1 - w2 - 1);
+      if (gx < x - 0.01 || gx + w1 + w2 + 1 > SX1 + 0.01) problems.push("The fill guide does not fit beside the class and sheet fields. Shorten its labels.");
+      rect(gx, sTop, w1, sH, { sw: 0.3 }); rect(gx + w1 + 1, sTop, w2, sH, { sw: 0.3 });
+      text(gx + 1.5, sY + 0.95, t1, 2.6, { weight: 600 });
+      text(gx + w1 + 2.5, sY + 0.95, t2, 2.6, { weight: 600 });
+      for (let k = 0; k < 4; k++) els.push({ t: "bubble", cx: gx + w1 - 4 * 3.6 + k * 3.6 + 1.2, cy: sY, r: 1.3, inner: "", filled: k === 1 });
+      ["cross", "dot", "slash", "half"].forEach((m, k) => els.push({ t: "mark", m, cx: gx + w1 + 1 + w2 - 4 * 3.6 + k * 3.6 + 1.2, cy: sY, r: 1.3 }));
+    } else if (x - 2.5 > SX1) problems.push("The class and sheet fields are too wide for one row.");
+
+    // the student table
+    const cols = (a.columns || []).slice(0, LIM.flnCols).map((c) => {
+      const opts = (Array.isArray(c.options) ? c.options : []).slice(0, LIM.flnOpts[1]);
+      const n = Math.max(1, opts.length);
+      return { label: c.label || "", group: String(c.group || "").trim(), opts: opts.length ? opts : ["-"], off: !!c.off, w: n === 1 ? 6.2 : n * OPT_P + 3 };
+    });
+    const rollW = 9.5, bubblesW = rollW + cols.reduce((s2, c) => s2 + c.w, 0);
+    const nameW = a.name ? SW - bubblesW : 0, totalW = a.name ? SW : bubblesW;
+    const sigs = (spec.signatures || []).filter(Boolean).slice(0, 3);
+    const H0 = 15, R0 = 17;                                   // heading slots 15-16, first row on 17
+    const rowsMax = Math.max(1, Math.min(LIM.flnRows[1], Math.floor((290 - (sigs.length ? 13 : 4) - G0) / MP) - R0 - 1 + 1));
+    const R = clamp(a.rows, LIM.flnRows[0], LIM.flnRows[1]);
+    if (bubblesW > SW) problems.push("The answer columns are too wide for the page. Remove a column or reduce its options.");
+    else if (a.name && nameW < 25) problems.push(`The name column would be only ${Math.max(0, Math.round(nameW))} mm wide. Remove a column, reduce options, or turn the name column off.`);
+    if (R > rowsMax) problems.push(`At most ${rowsMax} student rows fit on this sheet.`);
+    let lastRow = Math.max(R0 - 1, 12);
+    if (bubblesW <= SW && !(a.name && nameW < 25) && R <= rowsMax && cols.length) {
+      const tx = SX0 + (SW - totalW) / 2, top = sy(H0) - MP / 2, hBot = sy(H0 + 1) + MP / 2, bottom = sy(R0 + R - 1) + MP / 2;
+      let cx = tx + rollW + (a.name ? nameW : 0);
+      cols.forEach((c) => { c.x = cx; cx += c.w; });
+      // black heading band on mark 14, white text; like Janjgir it stops where the used columns end
+      if (spec.band) {
+        const used = cols.filter((c) => !c.off), bandW = (used.length ? used[used.length - 1].x + used[used.length - 1].w : tx + totalW) - tx;
+        els.push({ t: "group", name: "Heading band" });
+        rect(tx, sy(14) - 1.9, bandW, 3.8, { fill: "#000", sw: 0 });
+        text(tx + bandW / 2, sy(14) + 1.0, fitText(spec.band, 2.8, bandW - 4, true), 2.8, { anchor: "middle", weight: 700, color: "#fff" });
+      }
+      els.push({ t: "group", name: "Answers" });
+      rect(tx, top, totalW, bottom - top, { sw: 0.4 });
+      line(tx, hBot, tx + totalW, hBot, { sw: 0.35 });
+      text(tx + rollW / 2, sy(H0) + 0.8, "Roll", 2.3, { anchor: "middle", weight: 700 });
+      text(tx + rollW / 2, sy(H0 + 1) + 0.8, "No.", 2.3, { anchor: "middle", weight: 700 });
+      if (a.name) {
+        const nx = tx + rollW;
+        line(nx, top, nx, bottom, { sw: 0.3 });
+        text(nx + nameW / 2, (sy(H0) + sy(H0 + 1)) / 2 + 0.9, fitText(a.nameLabel || "नाम", 2.6, nameW - 2, true), 2.6, { anchor: "middle", weight: 700 });
+        geo.nameColumn = { x: r2(nx), w: r2(nameW), top: r2(hBot), rowPitch: MP, rows: R };
+      }
+      // column headings: a group heading spans its neighbouring used columns on mark 15,
+      // their own headings go on mark 16; a single-bubble column's heading runs sideways
+      const sameRun = (p, c) => p && p.group && p.group === c.group && p.off === c.off;
+      cols.forEach((c, i) => {
+        const col = c.off ? MUTE : "#000";
+        line(c.x, top, c.x, bottom, { sw: sameRun(cols[i - 1], c) ? 0.2 : 0.3 });
+        if (c.opts.length === 1) {
+          const len = 2 * MP - 0.8;
+          text(c.x + c.w / 2 + 0.7, (top + hBot) / 2, fitText(c.label, 1.9, len, true), 1.9, { anchor: "middle", weight: 700, rot: -90, color: col });
+        } else if (c.group) {
+          text(c.x + c.w / 2, sy(H0 + 1) + 0.8, fitText(c.label, 2.3, c.w - 1, true), 2.3, { anchor: "middle", weight: 700, color: col });
+        } else {
+          text(c.x + c.w / 2, (sy(H0) + sy(H0 + 1)) / 2 + 0.9, fitText(c.label, 2.6, c.w - 1, true), 2.6, { anchor: "middle", weight: 700, color: col });
+        }
+      });
+      for (let i = 0; i < cols.length;) {             // group headings: over the used columns only, as on Janjgir
+        const g = cols[i].group; let j = i;
+        while (j + 1 < cols.length && sameRun(cols[j], cols[j + 1])) j++;
+        if (g && !cols[i].off) {
+          const gx0 = cols[i].x, gx1 = cols[j].x + cols[j].w;
+          line(gx0, sy(H0) + MP / 2, gx1, sy(H0) + MP / 2, { sw: 0.25 });
+          text((gx0 + gx1) / 2, sy(H0) + 0.8, fitText(g, 2.6, gx1 - gx0 - 1, true), 2.6, { anchor: "middle", weight: 700 });
+        }
+        i = j + 1;
+      }
+      for (let r = 0; r < R; r++) {
+        const cy = sy(R0 + r);
+        text(tx + rollW / 2, cy + 0.8, String(r + 1), 2.3, { anchor: "middle" });
+        if (a.name) line(tx + rollW + 2.5, cy + MP / 2 - 0.5, tx + rollW + nameW - 2.5, cy + MP / 2 - 0.5, { sw: 0.2, stroke: "#333" });
+        cols.forEach((c, ci) => {
+          const n = c.opts.length, first = c.x + (c.w - n * OPT_P) / 2 + OPT_P / 2, bubbles = [];
+          c.opts.forEach((o, k) => { const bb = bubble(n === 1 ? c.x + c.w / 2 : first + k * OPT_P, cy, o === "-" ? "" : o, false, c.off); bb.value = o === "-" ? "" : o; bubbles.push(bb); });
+          geo.answers.push({ label: "R" + (r + 1) + ":" + (c.group ? c.group + " " : "") + c.label, row: r + 1, column: ci + 1, notUsed: c.off || undefined, bubbles });
+        });
+      }
+      lastRow = R0 + R - 1;
+      // date / HM-Teacher lines under the table (Janjgir: labels ~6 mm below the last mark)
+      if (sigs.length) {
+        els.push({ t: "group", name: "Signatures" });
+        const yL = sy(lastRow + 1) + 6, cwid = SW / sigs.length;
+        sigs.forEach((t, i) => {
+          // two lines sit near the outer edges as on Janjgir (centred ~44 and ~163 mm); otherwise evenly spread
+          const mid = sigs.length === 2 ? (i ? SX1 - 32 : SX0 + 29) : SX0 + cwid * (i + 0.5);
+          text(mid, yL, fitText(t, 3, cwid - 4), 3, { anchor: "middle" });
+          line(mid - Math.min(22, cwid / 2 - 4), yL + 6, mid + Math.min(22, cwid / 2 - 4), yL + 6, { sw: 0.3 });
+        });
+      }
+    }
+    geo.answerGrid = { rows: R, firstRowSlot: R0, marksPerRow: 1 };
+
+    // timing marks from mark 0 to one past the last row, a corner dot 10 mm beyond each end
+    els.push({ t: "group", name: "Timing marks" });
+    const ML = 7.58, MR = 202.42, MW = 4, MH = 1.25, DOT_R = 2.5, DOT_GAP = 10, lastMark = lastRow + 1;
+    for (let k = 0; k <= lastMark; k++) {
+      rect(ML - MW / 2, sy(k) - MH / 2, MW, MH, { fill: "#000", sw: 0 });
+      rect(MR - MW / 2, sy(k) - MH / 2, MW, MH, { fill: "#000", sw: 0 });
+    }
+    const dTop = G0 - DOT_GAP, dBot = sy(lastMark) + DOT_GAP;
+    [[ML, dTop], [MR, dTop], [ML, dBot], [MR, dBot]].forEach(([cx2, cy]) => { dot(cx2, cy, DOT_R, { fill: "#000" }); geo.corners.push({ cx: cx2, cy: r2(cy), r: DOT_R }); });
+    geo.timing = { left_cx: ML, right_cx: MR, first_cy: r2(G0), pitch: MP, count: lastMark + 1, w: MW, h: MH };
+    return { els, geo, problems, capacity: { rows: rowsMax, marks: lastMark + 1 } };
   }
 
   /* ====================================
@@ -720,11 +865,12 @@
       if (e.t === "group") { if (flat) return; if (open) out.push("</g>"); out.push(`<g id="${esc(gid(e.name))}">`); open = true; }
       else if (e.t === "rect") out.push(`<rect x="${r2(e.x)}" y="${r2(e.y)}" width="${r2(e.w)}" height="${r2(e.h)}"${e.rx ? ` rx="${e.rx}"` : ""} fill="${e.fill || "none"}" stroke="${e.sw === 0 ? "none" : "#000"}" stroke-width="${e.sw == null ? 0.25 : e.sw}"/>`);
       else if (e.t === "line") out.push(`<line x1="${r2(e.x1)}" y1="${r2(e.y1)}" x2="${r2(e.x2)}" y2="${r2(e.y2)}" stroke="${e.stroke || "#000"}" stroke-width="${e.sw || 0.25}"${e.dash ? ` stroke-dasharray="${e.dash}" stroke-linecap="round"` : ""}/>`);
-      else if (e.t === "text") out.push(`<text x="${r2(e.x)}" y="${r2(e.y)}" font-family="${font}" font-size="${r2(e.size)}"${e.anchor ? ` text-anchor="${e.anchor}"` : ""}${e.weight && weight(e.weight) ? ` font-weight="${weight(e.weight)}"` : ""} fill="${e.color || "#000"}">${esc(e.s)}</text>`);
+      else if (e.t === "text") out.push(`<text x="${r2(e.x)}" y="${r2(e.y)}" font-family="${font}" font-size="${r2(e.size)}"${e.anchor ? ` text-anchor="${e.anchor}"` : ""}${e.weight && weight(e.weight) ? ` font-weight="${weight(e.weight)}"` : ""} fill="${e.color || "#000"}"${e.rot ? ` transform="rotate(${e.rot} ${r2(e.x)} ${r2(e.y)})"` : ""}>${esc(e.s)}</text>`);
       else if (e.t === "circle") out.push(`<circle cx="${r2(e.cx)}" cy="${r2(e.cy)}" r="${e.r}" fill="${e.fill || "none"}"/>`);
       else if (e.t === "bubble" && e.r) {          // scholarship: round bubble, value printed inside
-        out.push(`<circle cx="${r2(e.cx)}" cy="${r2(e.cy)}" r="${e.r}" fill="${e.filled ? "#000" : "none"}" stroke="#000" stroke-width="0.2"/>`);
-        if (e.inner && !e.filled) out.push(`<text x="${r2(e.cx)}" y="${r2(e.cy + 0.62)}" font-family="${font}" font-size="1.75" text-anchor="middle" fill="#444">${esc(e.inner)}</text>`);
+        const ink = e.muted ? "#b0b0b0" : "#000";          // a column marked "not used" is printed in grey
+        out.push(`<circle cx="${r2(e.cx)}" cy="${r2(e.cy)}" r="${e.r}" fill="${e.filled ? ink : "none"}" stroke="${ink}" stroke-width="0.2"/>`);
+        if (e.inner && !e.filled) out.push(`<text x="${r2(e.cx)}" y="${r2(e.cy + 0.62)}" font-family="${font}" font-size="1.75" text-anchor="middle" fill="${e.muted ? "#b0b0b0" : "#444"}">${esc(e.inner)}</text>`);
       } else if (e.t === "mark") {                  // wrong ways to fill, for the guide strip
         const { cx, cy, r } = e, k = r * 0.7, c = `<circle cx="${r2(cx)}" cy="${r2(cy)}" r="${r}" fill="none" stroke="#000" stroke-width="0.2"/>`;
         if (e.m === "cross") out.push(c + `<path d="M${r2(cx - k)} ${r2(cy - k)}L${r2(cx + k)} ${r2(cy + k)}M${r2(cx + k)} ${r2(cy - k)}L${r2(cx - k)} ${r2(cy + k)}" stroke="#000" stroke-width="0.35"/>`);
@@ -734,6 +880,8 @@
       } else if (e.t === "bubble") {
         out.push(`<ellipse cx="${r2(e.cx)}" cy="${r2(e.cy)}" rx="${RX}" ry="${RY}" fill="none" stroke="#000" stroke-width="0.22"/>`);
         if (e.inner) out.push(`<text x="${r2(e.cx)}" y="${r2(e.cy + 0.55)}" font-family="${font}" font-size="1.5" text-anchor="middle" fill="#666">${esc(e.inner)}</text>`);
+      } else if (e.t === "image") {
+        out.push(`<image x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" preserveAspectRatio="xMidYMid meet" ${corel ? "xlink:href" : "href"}="${esc(e.href)}"/>`);
       } else if (e.t === "logo") {
         if (o.logo) out.push(`<image x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" preserveAspectRatio="xMidYMid meet" ${corel ? "xlink:href" : "href"}="${esc(o.logo)}"/>`);
         else out.push(`<rect x="${e.x}" y="${e.y}" width="${e.w}" height="${e.h}" fill="#f3f4f6" stroke="#9ca3af" stroke-width="0.3" stroke-dasharray="1 1"/><text x="${e.x + e.w / 2}" y="${e.y + e.h / 2 + 1}" font-family="${font}" font-size="2.4" text-anchor="middle" fill="#6b7280">District logo</text>`);
@@ -864,7 +1012,7 @@
           ${f.kind === "digits"
             ? `<label class="omr-mini">Digits <input class="omr-in omr-num" type="number" data-k="idFields.${i}.digits" data-num min="${LIM.digits[0]}" max="${LIM.digits[1]}" value="${f.digits}"></label>`
             : `<input class="omr-in omr-grow" data-k="idFields.${i}.options" data-list value="${esc(f.options.join(", "))}" aria-label="Options, separated by commas" placeholder="Options, separated by commas">`}
-          ${sch ? `<label class="omr-mini">Pre-filled <input class="omr-in omr-pre" data-k="idFields.${i}.prefill" value="${esc(f.prefill || "")}" placeholder="${f.kind === "digits" ? "e.g. 2703" : "option"}" title="${f.kind === "digits" ? "Leading digits printed and shaded already, e.g. the district code" : "Option shaded already, e.g. the class on this version"}"></label>` : ""}
+          <label class="omr-mini">Pre-filled <input class="omr-in omr-pre" data-k="idFields.${i}.prefill" value="${esc(f.prefill || "")}" placeholder="${f.kind === "digits" ? "e.g. 2703" : "option"}" title="${f.kind === "digits" ? "Leading digits printed and shaded already, e.g. the district code" : "Option shaded already, e.g. the class on this version"}"></label>
           ${sch && f.kind !== "digits" ? `<label class="omr-mini"><input type="checkbox" data-k="idFields.${i}.box" data-bool ${f.box ? "checked" : ""}> Write box</label>` : ""}
         </div>
       </div>`).join("");
@@ -872,18 +1020,33 @@
       `<button type="button" class="${String(cur) === String(v) ? "on" : ""}" data-act="set" data-k="${k}" data-v="${esc(v)}">${esc(label)}</button>`).join("")}</div>`;
     const lay0 = layout(sp);
     const answers = fam === "fln" ? `
+      <label class="omr-lbl">Black heading band above the table <input class="omr-in" data-k="band" maxlength="90" value="${esc(sp.band || "")}" placeholder="e.g. कक्षा 1 - आंकलन कर के बच्चों का Level लिखें (empty = no band)"></label>
       <label class="omr-lbl">Student rows <input class="omr-in omr-num" type="number" data-k="answers.rows" data-num min="1" max="${LIM.flnRows[1]}" value="${sp.answers.rows}"></label>
       <p class="omr-note">The first column is always <b>Roll No.</b> (1, 2, 3 …).</p>
       <label class="omr-check"><input type="checkbox" data-k="answers.name" data-bool data-rerender ${sp.answers.name ? "checked" : ""}> Student name column (takes the space that is left)</label>
       ${sp.answers.name ? `<label class="omr-lbl">Name column heading <input class="omr-in" data-k="answers.nameLabel" maxlength="${LIM.label}" value="${esc(sp.answers.nameLabel || "")}"></label>` : ""}
-      <div class="omr-sub">Bubble columns (one set per student; options 1–9)</div>
+      <div class="omr-sub">Bubble columns: heading, an optional group heading shared by neighbouring columns (e.g. गणित), and the option labels (use - for a blank bubble). A column with one bubble gets a sideways heading.</div>
       ${sp.answers.columns.map((col, i) => `
-        <div class="omr-item">
-          <input class="omr-in" data-k="answers.columns.${i}.label" maxlength="${LIM.label}" value="${esc(col.label)}" aria-label="Column name">
-          <label class="omr-mini">Options <input class="omr-in omr-num" type="number" data-k="answers.columns.${i}.options" data-num min="1" max="9" value="${col.options}"></label>
-          <span class="omr-item-btns"><button type="button" class="omr-icon" data-act="del-col" data-i="${i}" title="Remove">×</button></span>
+        <div class="omr-field${col.off ? " omr-field--off" : ""}">
+          <div class="omr-field-top">
+            <input class="omr-in" data-k="answers.columns.${i}.label" maxlength="${LIM.label}" value="${esc(col.label)}" aria-label="Column heading" placeholder="Heading">
+            <span class="omr-item-btns">
+              <button type="button" class="omr-icon" data-act="col-up" data-i="${i}" title="Move left" ${i ? "" : "disabled"}>↑</button>
+              <button type="button" class="omr-icon" data-act="del-col" data-i="${i}" title="Remove">×</button>
+            </span>
+          </div>
+          <div class="omr-field-sub omr-field-sub--flat">
+            <label class="omr-mini">Group <input class="omr-in omr-pre" data-k="answers.columns.${i}.group" maxlength="${LIM.label}" value="${esc(col.group || "")}" placeholder="none"></label>
+            <label class="omr-mini">Options <input class="omr-in omr-opts" data-k="answers.columns.${i}.options" data-list value="${esc((col.options || []).join(", "))}" placeholder="1, 2, 3, N"></label>
+            <label class="omr-mini"><input type="checkbox" data-k="answers.columns.${i}.off" data-bool data-rerender ${col.off ? "checked" : ""}> Not used (grey)</label>
+          </div>
         </div>`).join("")}
-      ${sp.answers.columns.length < LIM.flnCols ? `<button type="button" class="omr-btn" data-act="add-col">+ Add column</button>` : ""}`
+      ${sp.answers.columns.length < LIM.flnCols ? `<button type="button" class="omr-btn" data-act="add-col">+ Add column</button>` : ""}
+      <label class="omr-check"><input type="checkbox" data-k="guide" data-bool data-rerender ${sp.guide ? "checked" : ""}> Show the right / wrong way to fill (beside class and sheet no)</label>
+      ${sp.guide ? `<div class="omr-grid2">
+        <label class="omr-lbl">Right way label <input class="omr-in" data-k="guideRight" maxlength="40" value="${esc(sp.guideRight || "")}"></label>
+        <label class="omr-lbl">Wrong ways label <input class="omr-in" data-k="guideWrong" maxlength="40" value="${esc(sp.guideWrong || "")}"></label>
+      </div>` : ""}`
       : `
       <div class="omr-grid2">
         <label class="omr-lbl">Total questions <input class="omr-in omr-num" type="number" data-k="answers.questions" data-num min="1" max="200" value="${sp.answers.questions}"></label>
@@ -899,7 +1062,8 @@
         <label class="omr-lbl">Right way label <input class="omr-in" data-k="answers.guideRight" maxlength="40" value="${esc(sp.answers.guideRight)}"></label>
         <label class="omr-lbl">Wrong ways label <input class="omr-in" data-k="answers.guideWrong" maxlength="40" value="${esc(sp.answers.guideWrong)}"></label>
       </div>` : ""}
-      <label class="omr-check"><input type="checkbox" data-k="answers.presence" data-bool ${sp.answers.presence ? "checked" : ""}> Present / Absent box for the supervisor</label>`;
+      <label class="omr-check"><input type="checkbox" data-k="answers.presence" data-bool ${sp.answers.presence ? "checked" : ""}> Present / Absent box for the supervisor</label>
+      <label class="omr-lbl">Black band above the answers <input class="omr-in" data-k="answers.band" maxlength="60" value="${esc(sp.answers.band || "")}" placeholder="e.g. Responses (empty = no band)"></label>`;
 
     // field chips: tap to add; the ones already on the sheet are hidden
     const used = new Set(sp.idFields.map((f) => f.label));
@@ -948,7 +1112,15 @@
               </div>
               <label class="omr-lbl">Lines to write on, one per line (use | for two on one line)
                 <textarea class="omr-in" rows="3" data-k="lines" data-lines>${esc((sp.lines || []).join("\n"))}</textarea></label>`
-              : `<label class="omr-lbl">Subtitle <input class="omr-in" data-k="header.subtitle" maxlength="${LIM.text}" value="${esc(sp.header.subtitle)}"></label>`}
+              : `<div class="omr-logo-row">
+                  <span class="omr-logo-thumb" ${sp.rightLogo ? "" : "hidden"} aria-hidden="true">${sp.rightLogo ? `<img src="${esc(sp.rightLogo.data)}" alt="">` : ""}</span>
+                  <p class="omr-note">Right logo (optional, e.g. a programme logo)${sp.rightLogo ? ": " + esc(sp.rightLogo.name) : ""}.</p>
+                  <span class="omr-logo-btns">
+                    <button type="button" class="omr-chip${sp.rightLogo ? "" : " omr-chip--accent"}" data-act="rlogo-upload">${sp.rightLogo ? "Replace" : "Upload right logo"}</button>
+                    ${sp.rightLogo ? `<button type="button" class="omr-chip" data-act="rlogo-remove">Remove</button>` : ""}
+                  </span>
+                  <input type="file" id="omrRLogoFile" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden>
+                </div>`}
             </section>
             <section class="omr-sec"><h3>ID fields</h3>
               ${idRows || `<p class="omr-note">No ID fields.</p>`}
@@ -967,8 +1139,15 @@
               <label class="omr-check"><input type="checkbox" data-k="counts" data-bool ${sp.counts ? "checked" : ""}> Solved / unsolved / total questions row</label>
             </section>`
             : `
-            <section class="omr-sec"><h3>Footer</h3>
-              <label class="omr-lbl">One line at the bottom (instructions, signature…) <input class="omr-in" data-k="footer" maxlength="120" value="${esc(sp.footer)}"></label>
+            <section class="omr-sec"><h3>Learning outcomes table</h3>
+              <p class="omr-note">Top right, beside UDISE. It grows with its rows and its text shrinks to fit.</p>
+              <label class="omr-lbl">Level headings, separated by | <input class="omr-in" data-k="lo.head" maxlength="200" value="${esc((sp.lo || {}).head || "")}" placeholder="समूह १ (1) | समूह २ (2) | समूह ३ (3) | निपुण (N)"></label>
+              <label class="omr-lbl">One row per line: subject | level 1 | level 2 | … (use - for a cell that does not apply; empty = no table)
+                <textarea class="omr-in" rows="5" data-k="lo.rows">${esc((sp.lo || {}).rows || "")}</textarea></label>
+            </section>
+            <section class="omr-sec"><h3>Bottom of the sheet</h3>
+              <label class="omr-lbl">Lines to sign or fill, one per line (up to 3)
+                <textarea class="omr-in" rows="2" data-k="signatures" data-lines>${esc((sp.signatures || []).join("\n"))}</textarea></label>
             </section>`}
           </fieldset>
           <div class="omr-problems" id="omrProblems" role="status"></div>
@@ -1088,6 +1267,14 @@
   }
 
   async function onChange(e) {
+    if (e.target.id === "omrRLogoFile") {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = "";
+      if (!file || S.view !== "edit") return;
+      try { S.cur.spec.rightLogo = await readLogo(file); render(); say("Right logo added to this sheet.", "success"); }
+      catch (err) { say(err.message, "error"); }
+      return;
+    }
     if (e.target.id === "omrLogoFile") {
       const file = e.target.files && e.target.files[0];
       e.target.value = "";                               // picking the same file again still fires
@@ -1139,7 +1326,10 @@
     if (act === "logo-remove") { delete sp.logoUpload; paintLogo(); return drawPreview(); }
     if (act === "del-field") { sp.idFields.splice(i, 1); return render(); }
     if (act === "up" && i > 0) { const f = sp.idFields.splice(i, 1)[0]; sp.idFields.splice(i - 1, 0, f); return render(); }
-    if (act === "add-col") { sp.answers.columns.push({ label: "New column", options: 4 }); return render(); }
+    if (act === "add-col") { sp.answers.columns.push({ label: "New column", group: "", options: ["1", "2", "3", "N"], off: false }); return render(); }
+    if (act === "col-up" && i > 0) { const c = sp.answers.columns.splice(i, 1)[0]; sp.answers.columns.splice(i - 1, 0, c); return render(); }
+    if (act === "rlogo-upload") return S.host.querySelector("#omrRLogoFile").click();
+    if (act === "rlogo-remove") { delete sp.rightLogo; return render(); }
     if (act === "del-col") { sp.answers.columns.splice(i, 1); return render(); }
     if (act === "save") return save(false);
     if (act === "approve") return save(true);

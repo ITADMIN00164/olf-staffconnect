@@ -116,14 +116,20 @@ function summary_(row) {
     "Approved:   " + row.approved_at + " by " + (row.approved_by || "?"),
     "",
     "Title 1:    " + (h.title1 || ""),
-    "Title 2:    " + (h.title2 || ""),
-    (sch ? "Title 3:    " + (h.title3 || "") : "Subtitle:   " + (h.subtitle || ""))
+    "Title 2:    " + (h.title2 || "")
   ];
+  if (sch) out.push("Title 3:    " + (h.title3 || ""));
   if (sch) {
     out.push("Set badge:  " + (h.badge || "(none)") + (h.boxed ? "   (header boxed)" : ""));
     out.push("Write-in lines: " + ((s.lines || []).join("  /  ") || "(none)"));
   } else {
-    out.push("Footer:     " + (s.footer || ""));
+    out.push("Right logo: " + (s.rightLogo ? "uploaded (" + s.rightLogo.name + ")" : "(none)"));
+    out.push("Band:       " + (s.band || "(none)"));
+    var lo = s.lo || {};
+    if (String(lo.rows || "").trim()) {
+      out.push("", "Learning outcomes table (top right):", "  levels: " + (lo.head || ""));
+      String(lo.rows).split("\n").forEach(function (r) { if (r.trim()) out.push("  " + r.trim()); });
+    }
   }
   out.push("", "ID fields:");
   (s.idFields || []).forEach(function (f, i) {
@@ -133,7 +139,12 @@ function summary_(row) {
   out.push("");
   if (!sch) {
     out.push("Answers:    " + a.rows + " student rows; columns: Roll No." + (a.name ? ", " + (a.nameLabel || "Student name") + " (write-in, takes the spare width)" : ""));
-    (a.columns || []).forEach(function (c) { out.push("  - " + c.label + ": " + c.options + (c.options > 1 ? " options" : " bubble")); });
+    (a.columns || []).forEach(function (c) {
+      var o = Array.isArray(c.options) ? c.options : [];
+      out.push("  - " + (c.group ? c.group + " / " : "") + c.label + ": " + (o.length > 1 ? o.join(" ") : "one bubble") + (c.off ? "   (not used: printed grey)" : ""));
+    });
+    if (s.guide) out.push("            right / wrong way strip: \"" + s.guideRight + "\" / \"" + s.guideWrong + "\"");
+    out.push("", "Bottom lines: " + ((s.signatures || []).join("  /  ") || "(none)"));
   } else {
     var g = (row.layout && row.layout.answerGrid) || {};
     out.push("Answers:    " + a.questions + " questions x " + a.options + " options (" + (a.style === "letters" ? "A B C D" : "1 2 3 4") + "), " +
