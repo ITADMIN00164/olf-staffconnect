@@ -2117,8 +2117,8 @@
         statusHtml = `<span class="tp-hierarchy-status tp-hierarchy-status-disabled">Disabled by tier rule</span>`;
       }
       const actionBtn = entry.isIndividuallyRevoked
-        ? `<button type="button" class="tp-btn-restore" onclick="window.TeamPerformance.restoreHierarchyAccess('${esc(entry.email)}')" title="Restore hierarchy edit access">Restore</button>`
-        : `<button type="button" class="tp-btn-revoke" onclick="window.TeamPerformance.revokeHierarchyAccess('${esc(entry.email)}')" title="Revoke hierarchy edit access">Revoke</button>`;
+        ? `<button type="button" class="tp-btn-restore" onclick="window.TeamPerformance.restoreHierarchyAccess('${escAttrJs(entry.email)}')" title="Restore hierarchy edit access">Restore</button>`
+        : `<button type="button" class="tp-btn-revoke" onclick="window.TeamPerformance.revokeHierarchyAccess('${escAttrJs(entry.email)}')" title="Revoke hierarchy edit access">Revoke</button>`;
       return `
         <div class="tp-editor-item">
           <div class="tp-editor-item-left">
@@ -2406,7 +2406,7 @@
       const isDelegate = manageEditorsSet.has(email);
       const delegateBadge = isDelegate ? ` <span class="tp-delegate-badge">Can Manage Editors</span>` : "";
       const delegateBtn = isAdminUser
-        ? `<button type="button" class="tp-btn-delegate${isDelegate ? " tp-btn-delegate--active" : ""}" onclick="window.TeamPerformance.toggleManageEditorsDelegate('${esc(email)}')" title="${isDelegate ? "Remove Can Manage Editors access" : "Allow this editor to manage editors"}">${isDelegate ? "Remove Manage" : "Allow Manage"}</button>`
+        ? `<button type="button" class="tp-btn-delegate${isDelegate ? " tp-btn-delegate--active" : ""}" onclick="window.TeamPerformance.toggleManageEditorsDelegate('${escAttrJs(email)}')" title="${isDelegate ? "Remove Can Manage Editors access" : "Allow this editor to manage editors"}">${isDelegate ? "Remove Manage" : "Allow Manage"}</button>`
         : "";
 
       html += `
@@ -2420,7 +2420,7 @@
           </div>
           <div style="display:flex; align-items:center; gap:8px;">
             ${delegateBtn}
-            <button type="button" class="tp-btn-revoke" onclick="window.TeamPerformance.revokeEditorAccess('${esc(email)}')" title="Revoke edit access">
+            <button type="button" class="tp-btn-revoke" onclick="window.TeamPerformance.revokeEditorAccess('${escAttrJs(email)}')" title="Revoke edit access">
               Revoke
             </button>
           </div>
@@ -3426,6 +3426,266 @@
     return null;
   }
 
+  // ------------------------------------------------------------------
+  // Program Implementation scorecard templates (start)
+  // TEAM_PERFORMANCE_ROLES is used for Program Implementation cards only
+  // (state leads plus DM / PM / PO / district across MH, CH, MP and BR).
+  // Non-Program HQ roles stay blank; customData still overrides each field.
+  // ------------------------------------------------------------------
+  const PROGRAM_TIER_FALLBACK = { dm: "dm-pune", pm: "pm-p1", po: "po-pune-bhairav", d: "d-pune" };
+  const NON_PROGRAM_ROLE_IDS = new Set([
+    "it-ops-associate", "curation-associate", "content-associate", "partnerships-team"
+  ]);
+  const PROGRAM_DIVISION_PREFIXES = ["cg", "pune", "nagpur", "amravati", "csn", "nashik"];
+
+  function _programRoles() {
+    return (typeof window !== "undefined" && window.TEAM_PERFORMANCE_ROLES) || {};
+  }
+
+  function _roleHasContent(role) {
+    if (!role || typeof role !== "object") return false;
+    const has = (v) => Array.isArray(v) && v.length > 0;
+    return Boolean(has(role.goals) || has(role.resp) || has(role.priority) || has(role.annexures) || role.role);
+  }
+
+  function _programBaseId(id) {
+    return String(id || "").trim().replace(/^(pune|nagpur|amravati|csn|nashik|cg)-/i, "");
+  }
+
+  function _programDivisions(tree) {
+    const t = tree || {};
+    return [
+      ...(t.mhDivisions || []), ...(t.chDivisions || []),
+      ...(t.mpDivisions || []), ...(t.brDivisions || [])
+    ];
+  }
+
+  function _programTreeIds() {
+    const tree = dynamicTree || window.TEAM_PERFORMANCE_TREE || {};
+    const ids = new Set();
+    const add = (v) => { if (v) ids.add(String(v)); };
+    if (tree.stateLead) add(tree.stateLead.roleId);
+    [tree.chRoot, tree.mpRoot, tree.brRoot].forEach(root => add(root && root.roleId));
+    _programDivisions(tree).forEach(div => {
+      add(div.divisionRoleId);
+      (div.pmColumns || []).forEach(pm => {
+        add(pm.pmId);
+        (pm.districts || []).forEach(d => {
+          add(d.roleId);
+          (d.pos || []).forEach(po => add(po.roleId));
+        });
+      });
+    });
+    return ids;
+  }
+
+  function _knownDistrictTokens() {
+    const tokens = new Set();
+    Object.keys(_programRoles()).forEach(key => {
+      const base = _programBaseId(key).toLowerCase();
+      if (base.startsWith("d-")) tokens.add(base.slice(2).split("-")[0]);
+    });
+    return tokens;
+  }
+
+  function _tierKeys(tier) {
+    const roles = _programRoles();
+    const byBase = new Map();
+    Object.keys(roles).forEach(key => {
+      if (!_roleHasContent(roles[key])) return;
+      const base = _programBaseId(key).toLowerCase();
+      if (!base.startsWith(`${tier}-`)) return;
+      const existing = byBase.get(base);
+      if (!existing || key.toLowerCase() === base) byBase.set(base, key);
+    });
+    return [...byBase.values()];
+  }
+
+  // Every name a role is known by (live staff, tree placement and template data).
+  function _programPersonNames(id) {
+    const names = [];
+    const add = (v) => { const s = String(v || "").trim(); if (s && !names.includes(s)) names.push(s); };
+    const emp = (liveEmployees || []).find(e => String(e.id || "").trim() === id);
+    if (emp) add(getEmpName(emp));
+    const tree = dynamicTree || window.TEAM_PERFORMANCE_TREE || {};
+    if (tree.stateLead && String(tree.stateLead.roleId || "") === id) add(tree.stateLead.name);
+    for (const root of [tree.chRoot, tree.mpRoot, tree.brRoot]) {
+      if (root && String(root.roleId || "") === id) add(root.name);
+    }
+    for (const div of _programDivisions(tree)) {
+      if (String(div.divisionRoleId || "") === id) add(div.divisionLead);
+      for (const pm of div.pmColumns || []) {
+        if (String(pm.pmId || "") === id) add(pm.name);
+        for (const d of pm.districts || []) {
+          if (String(d.roleId || "") === id) add(d.name);
+          for (const po of d.pos || []) {
+            if (String(po.roleId || "") === id) add(po.cleanName || String(po.name || "").split("·")[0].trim());
+          }
+        }
+      }
+    }
+    const role = _programRoles()[id] || _programRoles()[_programBaseId(id)];
+    if (role && role.person) add(String(role.person).split("·")[0].trim());
+    return names;
+  }
+
+  function _programPersonName(id) {
+    const names = _programPersonNames(id);
+    return names[0] || "";
+  }
+
+  function _normalizeName(value) {
+    return String(value || "").toLowerCase().replace(/[^a-z\s]/g, " ").replace(/\s+/g, " ").trim();
+  }
+
+  function _levenshtein(a, b) {
+    let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= a.length; i++) {
+      const cur = [i];
+      for (let j = 1; j <= b.length; j++) {
+        cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      }
+      prev = cur;
+    }
+    return prev[b.length];
+  }
+
+  // Strict: full name match, or BOTH first and last names close-match.
+  // A single-token entry (e.g. "Tawheeda") may only match the first name.
+  function _nameMatches(a, b) {
+    const na = _normalizeName(a);
+    const nb = _normalizeName(b);
+    if (!na || !nb) return false;
+    if (na === nb) return true;
+    const at = na.split(" ");
+    const bt = nb.split(" ");
+    const close = (x, y) => {
+      if (!x || !y) return false;
+      if (x === y) return true;
+      const min = Math.min(x.length, y.length);
+      if (min < 4) return false;
+      return _levenshtein(x, y) <= (min >= 6 ? 2 : 1);
+    };
+    if (at.length >= 2 && bt.length >= 2) {
+      return close(at[0], bt[0]) && close(at[at.length - 1], bt[bt.length - 1]);
+    }
+    const single = at.length === 1 ? at[0] : bt[0];
+    const multi = at.length === 1 ? bt : at;
+    return close(single, multi[0]);
+  }
+
+  function _contextTokens(id) {
+    const known = _knownDistrictTokens();
+    return new Set(_programBaseId(id).toLowerCase().split("-").filter(t => known.has(t)));
+  }
+
+  function _programTier(id) {
+    const base = _programBaseId(id).toLowerCase();
+    if (base === "statelead" || base.startsWith("sl-")) return "sl";
+    if (base.startsWith("dm-") || base === "division") return "dm";
+    if (base.startsWith("pm-")) return "pm";
+    if (base.startsWith("po-")) return "po";
+    if (base.startsWith("d-")) return "d";
+    return "";
+  }
+
+  function _tierFromEmployee(id) {
+    const emp = (liveEmployees || []).find(e => String(e.id || "").trim() === id);
+    const desig = emp ? getEmpDesig(emp).toLowerCase() : "";
+    const role = _programRoles()[id] || _programRoles()[_programBaseId(id)] || {};
+    const text = `${desig} ${String(role.level || role.title || "").toLowerCase()}`;
+    if (/state\s*lead|\bcoo\b/.test(text)) return "sl";
+    if (/division\s*manager/.test(text)) return "dm";
+    if (/program\s*manager/.test(text)) return "pm";
+    if (/project\s*officer|\bpo\b|support/.test(text)) return "po";
+    if (/\bdistrict\b/.test(text)) return "d";
+    return "";
+  }
+
+  function _candidateIds(id, rawId) {
+    const out = [];
+    const push = (v) => {
+      const s = String(v || "").trim();
+      if (s && !out.includes(s)) out.push(s);
+    };
+    push(id);
+    push(rawId);
+    [id, rawId].forEach(v => push(_programBaseId(v)));
+    const base = _programBaseId(id);
+    PROGRAM_DIVISION_PREFIXES.forEach(p => push(`${p}-${base}`));
+    return out;
+  }
+
+  function _isProgramScoped(lookupId, rawId) {
+    const id = String(lookupId || "").trim();
+    if (!id) return false;
+    if (NON_PROGRAM_ROLE_IDS.has(id.toLowerCase())) return false;
+
+    const ids = _programTreeIds();
+    if (ids.has(id)) return true;
+
+    const emp = (liveEmployees || []).find(e => String(e.id || "").trim() === id);
+    if (emp) return isProgramImplementation(emp);
+
+    const base = _programBaseId(id);
+    if (ids.has(base)) return true;
+
+    const roles = _programRoles();
+    if (roles[id] || roles[base]) return true;
+    if (PROGRAM_DIVISION_PREFIXES.some(p => roles[`${p}-${base}`])) return true;
+
+    return false;
+  }
+
+  function resolveProgramScorecard(lookupId, rawId) {
+    const id = String(lookupId || "").trim();
+    if (!id || OFFICIAL_ORGCHART_ROLE_IDS.has(id)) return null;
+    const roles = _programRoles();
+    if (!roles || !Object.keys(roles).length) return null;
+    if (!_isProgramScoped(id, rawId)) return null;
+
+    const tier = _programTier(id) || _programTier(rawId) || _tierFromEmployee(id);
+    const clone = (role) => JSON.parse(JSON.stringify(role));
+    const templateOrNull = (role) => (_roleHasContent(role) ? clone(role) : null);
+
+    // a) Exact or alias id (division-prefixed variants included).
+    for (const candidate of _candidateIds(id, rawId)) {
+      if (_roleHasContent(roles[candidate])) return clone(roles[candidate]);
+    }
+
+    // b) State Lead.
+    if (tier === "sl") {
+      return templateOrNull(roles["statelead"]) || templateOrNull(roles["sl-mh"]);
+    }
+
+    // c) District: own template, else the shared District template.
+    if (tier === "d") {
+      return templateOrNull(roles["d-pune"]);
+    }
+
+    if (!tier) return null;
+
+    // d) DM / PM / PO by person name, avoiding first-name-only collisions.
+    const person = _programPersonName(id);
+    if (person) {
+      const matches = _tierKeys(tier).filter(key =>
+        _programPersonNames(key).some(name => _nameMatches(person, name))
+      );
+      let matchKey = matches.length === 1 ? matches[0] : "";
+      if (!matchKey && matches.length > 1) {
+        const ctx = _contextTokens(id);
+        matchKey = matches.find(key => [..._contextTokens(key)].some(t => ctx.has(t))) || "";
+      }
+      if (matchKey) return clone(roles[matchKey]);
+    }
+
+    // e) Tier fallback for newer Program Implementation staff.
+    const fallback = PROGRAM_TIER_FALLBACK[tier];
+    return fallback ? templateOrNull(roles[fallback]) : null;
+  }
+  // Program Implementation scorecard templates (end)
+  // ------------------------------------------------------------------
+
   function getRoleData(roleId) {
     const rawId = String(roleId || "").trim();
     let lookupId = rawId;
@@ -3436,9 +3696,15 @@
       }
     }
 
-    const original = OFFICIAL_ORGCHART_ROLE_IDS.has(lookupId)
+    let original = OFFICIAL_ORGCHART_ROLE_IDS.has(lookupId)
       ? (officialOrgRoles[lookupId] || originalTemplateSnapshot[lookupId] || {})
       : {};
+    if (!OFFICIAL_ORGCHART_ROLE_IDS.has(lookupId)) {
+      // Program Implementation templates come from TEAM_PERFORMANCE_ROLES;
+      // HQ roles stay blank here (customData still overrides below).
+      const programTemplate = resolveProgramScorecard(lookupId, rawId);
+      if (programTemplate) original = programTemplate;
+    }
     const custom = customData[lookupId] || (rawId !== lookupId ? customData[rawId] : null) || {};
 
     let goals = custom.goals != null ? JSON.parse(JSON.stringify(custom.goals)) : JSON.parse(JSON.stringify(original.goals || []));
@@ -3507,7 +3773,16 @@
   async function resetRoleToTemplate(roleId) {
     const cleanId = String(roleId || "").trim();
     if (!cleanId) return false;
-    delete customData[cleanId];
+    // Clear every alias getRoleData may read for this card (e.g. "po-x-ch-y" -> "po-x").
+    const aliases = new Set([cleanId]);
+    const suffixMatch = cleanId.match(/-([a-z]{2}-[a-z0-9_-]+)$/i);
+    if (!OFFICIAL_ORGCHART_ROLE_IDS.has(cleanId) && suffixMatch) {
+      const stripped = cleanId.slice(0, suffixMatch.index);
+      if (OFFICIAL_ORGCHART_ROLE_IDS.has(stripped) || (liveEmployees || []).some(e => e.id === stripped)) {
+        aliases.add(stripped);
+      }
+    }
+    aliases.forEach(id => delete customData[id]);
     persistCustomDataLocally();
     if (OFFICIAL_ORGCHART_ROLE_IDS.has(cleanId) && originalTemplateSnapshot[cleanId]) {
       officialOrgRoles[cleanId] = JSON.parse(JSON.stringify(originalTemplateSnapshot[cleanId]));
@@ -3534,6 +3809,17 @@
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#039;");
+  }
+
+  // Escape a value for a JS string literal that lives inside an HTML onclick
+  // attribute. The HTML parser decodes entities (e.g. &#039; -> ') before the
+  // JS runs, so quotes must be JS-escaped first, then HTML-escaped.
+  function escAttrJs(str) {
+    if (str == null) return "";
+    return esc(String(str)
+      .replace(/\\/g, "\\\\")
+      .replace(/'/g, "\\'")
+      .replace(/[\r\n]+/g, " "));
   }
 
   function renderMultiline(text) {
@@ -3593,7 +3879,7 @@
     let html = `<button type="button" class="tp-pill-btn ${expandedDivisions.size === 0 ? "active" : ""}" onclick="window.TeamPerformance.collapseAll()">Overview (All Collapsed)</button>`;
     divisions.forEach(d => {
       const isExpanded = expandedDivisions.has(d.divisionId);
-      html += `<button type="button" class="tp-pill-btn ${isExpanded ? "active" : ""}" onclick="window.TeamPerformance.toggleDivision('${d.divisionId}')">${esc(d.divisionTitle.replace(/\s*Division$/i, ""))} <span class="tp-pill-badge">${isExpanded ? "Hide ▲" : "View Team ▼"}</span></button>`;
+      html += `<button type="button" class="tp-pill-btn ${isExpanded ? "active" : ""}" onclick="window.TeamPerformance.toggleDivision('${escAttrJs(d.divisionId)}')">${esc(d.divisionTitle.replace(/\s*Division$/i, ""))} <span class="tp-pill-badge">${isExpanded ? "Hide ▲" : "View Team ▼"}</span></button>`;
     });
     container.innerHTML = html;
   }
@@ -4129,10 +4415,10 @@
         <!-- L0: Strategy & Network + CEO -->
         <div class="tp-org-l0-row">
           ${showStrategy ? `
-          <div class="tp-card tp-card-org tp-card-strategy ${!stratActive && hasLiveFirestoreEmployees ? "tp-card-interim" : ""}" id="n-strategy" onclick="window.TeamPerformance.openModal('${strategyRoleId}', '${esc(strategy.title)}', '${esc(strategyName)}', '')">
+          <div class="tp-card tp-card-org tp-card-strategy ${!stratActive && hasLiveFirestoreEmployees ? "tp-card-interim" : ""}" id="n-strategy" onclick="window.TeamPerformance.openModal('${escAttrJs(strategyRoleId)}', '${escAttrJs(strategy.title)}', '${escAttrJs(strategyName)}', '')">
             <div class="tp-card-header">
               <span class="tp-org-pill-tag" style="background:rgba(26,133,119,0.12);color:#0D6B5E;">Strategic Partner</span>
-              <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${strategyRoleId}', '${esc(strategy.title)}', '${esc(strategyName)}', '')">Details →</button>
+              <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${escAttrJs(strategyRoleId)}', '${escAttrJs(strategy.title)}', '${escAttrJs(strategyName)}', '')">Details →</button>
             </div>
             <div class="tp-card-name">${esc(strategyName)}</div>
             <div class="tp-card-role-label">${esc(strategy.title)}</div>
@@ -4140,10 +4426,10 @@
           </div>` : ""}
 
           ${showCeo ? `
-          <div class="tp-card tp-card-org tp-card-ceo ${!ceoActive && hasLiveFirestoreEmployees ? "tp-card-interim" : ""}" id="n-ceo" onclick="window.TeamPerformance.openModal('${ceoRoleId}', '${esc(ceo.title)}', '${esc(ceoName)}', '')">
+          <div class="tp-card tp-card-org tp-card-ceo ${!ceoActive && hasLiveFirestoreEmployees ? "tp-card-interim" : ""}" id="n-ceo" onclick="window.TeamPerformance.openModal('${escAttrJs(ceoRoleId)}', '${escAttrJs(ceo.title)}', '${escAttrJs(ceoName)}', '')">
             <div class="tp-card-header">
               <span class="tp-org-pill-tag" style="background:rgba(217,119,6,0.14);color:#B45309;">Executive Lead</span>
-              <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${ceoRoleId}', '${esc(ceo.title)}', '${esc(ceoName)}', '')">Details →</button>
+              <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${escAttrJs(ceoRoleId)}', '${escAttrJs(ceo.title)}', '${escAttrJs(ceoName)}', '')">Details →</button>
             </div>
             <div class="tp-card-name">${esc(ceoName)}</div>
             <div class="tp-card-role-label">${esc(ceo.title)}</div>
@@ -4178,10 +4464,9 @@
 
           ${showHead ? `
           <!-- Pillar Head Card -->
-          <div class="tp-card tp-card-org tp-card-head ${headVacant ? "tp-card-interim" : ""}" id="${esc(head.id)}" onclick="window.TeamPerformance.openModal('${esc(headRoleId)}', '${esc(head.title)}', '${esc(headName)}', '${esc(headMgr)}')">
-            <div class="tp-card-header">
-              <span class="tp-org-pillar-badge">Pillar Lead</span>
-              <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${esc(headRoleId)}', '${esc(head.title)}', '${esc(headName)}', '${esc(headMgr)}')">Details →</button>
+          <div class="tp-card tp-card-org tp-card-head ${headVacant ? "tp-card-interim" : ""}" id="${esc(head.id)}" onclick="window.TeamPerformance.openModal('${escAttrJs(headRoleId)}', '${escAttrJs(head.title)}', '${escAttrJs(headName)}', '${escAttrJs(headMgr)}')">
+            <div class="tp-card-header" style="justify-content:flex-end;">
+              <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${escAttrJs(headRoleId)}', '${escAttrJs(head.title)}', '${escAttrJs(headName)}', '${escAttrJs(headMgr)}')">Details →</button>
             </div>
             <div class="tp-card-name">${esc(headName)} ${interimTag}</div>
             <div class="tp-card-role-label">${esc(head.title)}</div>
@@ -4218,15 +4503,15 @@
           const nodeInterim = (node.interim || isSubVacant) ? `<span class="tp-badge-interim">Interim</span>` : "";
 
           html += `
-            <div class="tp-card tp-card-org tp-card-drilldown ${isSubVacant ? "tp-card-interim" : ""}" id="${esc(node.id)}" onclick="window.TeamPerformance.switchOrgView('${esc(node.subDeptId)}')">
+            <div class="tp-card tp-card-org tp-card-drilldown ${isSubVacant ? "tp-card-interim" : ""}" id="${esc(node.id)}" onclick="window.TeamPerformance.switchOrgView('${escAttrJs(node.subDeptId)}')">
               <div class="tp-card-header">
                 <span class="tp-org-pill-tag" style="background:#F0FDF4;color:#15803D;">Department</span>
-                <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${esc(nodeRoleId)}', '${esc(node.title)}', '${esc(nodeName)}', '${esc((subLead && subLead.reportingManager) || "")}')">Details →</button>
+                <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${escAttrJs(nodeRoleId)}', '${escAttrJs(node.title)}', '${escAttrJs(nodeName)}', '${escAttrJs((subLead && subLead.reportingManager) || "")}')">Details →</button>
               </div>
               <div class="tp-card-name">${esc(nodeName)} ${nodeInterim}</div>
               <div class="tp-card-role-label">${esc(node.title)} (${sub.activeCount} Staff)</div>
               <div style="margin-top:8px;">
-                <button type="button" class="tp-btn-drilldown" onclick="event.stopPropagation();window.TeamPerformance.switchOrgView('${esc(node.subDeptId)}')">
+                <button type="button" class="tp-btn-drilldown" onclick="event.stopPropagation();window.TeamPerformance.switchOrgView('${escAttrJs(node.subDeptId)}')">
                   View Team →
                 </button>
               </div>
@@ -4242,10 +4527,10 @@
           const mgrHtml = liveMgr ? `<div class="tp-card-sub" style="font-size:11px;color:#64748B;margin-top:2px;">Reports to: ${esc(liveMgr)}</div>` : "";
 
           html += `
-            <div class="tp-card tp-card-org tp-card-subnode ${isVacant ? "tp-card-interim" : ""}" id="${esc(node.id)}" onclick="window.TeamPerformance.openModal('${esc(cardRoleId)}', '${esc(node.title)}', '${esc(nodeName)}', '${esc(liveMgr)}')">
+            <div class="tp-card tp-card-org tp-card-subnode ${isVacant ? "tp-card-interim" : ""}" id="${esc(node.id)}" onclick="window.TeamPerformance.openModal('${escAttrJs(cardRoleId)}', '${escAttrJs(node.title)}', '${escAttrJs(nodeName)}', '${escAttrJs(liveMgr)}')">
               <div class="tp-card-header">
                 <span class="tp-org-pill-tag">Role</span>
-                <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${esc(cardRoleId)}', '${esc(node.title)}', '${esc(nodeName)}', '${esc(liveMgr)}')">Details →</button>
+                <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${escAttrJs(cardRoleId)}', '${escAttrJs(node.title)}', '${escAttrJs(nodeName)}', '${escAttrJs(liveMgr)}')">Details →</button>
               </div>
               <div class="tp-card-name">${esc(nodeName)} ${nodeInterim}</div>
               <div class="tp-card-role-label">${esc(node.title)}</div>
@@ -4258,10 +4543,10 @@
       for (const ex of pr.extraCards) {
         const mgrHtml = ex.reportingManager ? `<div class="tp-card-sub" style="font-size:11px;color:#64748B;margin-top:2px;">Reports to: ${esc(ex.reportingManager)}</div>` : "";
         html += `
-          <div class="tp-card tp-card-org tp-card-subnode ${ex.isVacant ? "tp-card-interim" : ""}" onclick="window.TeamPerformance.openModal('${esc(ex.roleId)}', '${esc(ex.title)}', '${esc(ex.name)}', '${esc(ex.reportingManager)}')">
+          <div class="tp-card tp-card-org tp-card-subnode ${ex.isVacant ? "tp-card-interim" : ""}" onclick="window.TeamPerformance.openModal('${escAttrJs(ex.roleId)}', '${escAttrJs(ex.title)}', '${escAttrJs(ex.name)}', '${escAttrJs(ex.reportingManager)}')">
             <div class="tp-card-header">
               <span class="tp-org-pill-tag">${ex.isVacant ? "Interim" : "Staff"}</span>
-              <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${esc(ex.roleId)}', '${esc(ex.title)}', '${esc(ex.name)}', '${esc(ex.reportingManager)}')">Details →</button>
+              <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${escAttrJs(ex.roleId)}', '${escAttrJs(ex.title)}', '${escAttrJs(ex.name)}', '${escAttrJs(ex.reportingManager)}')">Details →</button>
             </div>
             <div class="tp-card-name">${esc(ex.name)} ${ex.isVacant ? `<span class="tp-badge-interim">Interim</span>` : ""}</div>
             <div class="tp-card-role-label">${esc(ex.title)}</div>
@@ -4290,10 +4575,10 @@
     const mgr = lead.reportingManager || fallbackParent;
     return `
       <div style="display:flex;justify-content:center;margin-bottom:32px;width:100%;">
-        <div class="tp-card tp-card-org ${isVacant ? "tp-card-interim" : ""}" style="width:320px;border-color:${borderHex};box-shadow:0 6px 20px -2px ${shadowRgba};" onclick="window.TeamPerformance.openModal('${esc(lead.roleId)}', '${esc(lead.title)}', '${esc(lead.name)}', '${esc(mgr)}')">
+        <div class="tp-card tp-card-org ${isVacant ? "tp-card-interim" : ""}" style="width:320px;border-color:${borderHex};box-shadow:0 6px 20px -2px ${shadowRgba};" onclick="window.TeamPerformance.openModal('${escAttrJs(lead.roleId)}', '${escAttrJs(lead.title)}', '${escAttrJs(lead.name)}', '${escAttrJs(mgr)}')">
           <div class="tp-card-header">
             <span class="tp-org-pillar-badge" style="${badgeStyle}">${esc(badgeLabel)}</span>
-            <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${esc(lead.roleId)}', '${esc(lead.title)}', '${esc(lead.name)}', '${esc(mgr)}')">Details →</button>
+            <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${escAttrJs(lead.roleId)}', '${escAttrJs(lead.title)}', '${escAttrJs(lead.name)}', '${escAttrJs(mgr)}')">Details →</button>
           </div>
           <div class="tp-card-name">${esc(lead.name)} ${isVacant ? `<span class="tp-badge-interim">Interim</span>` : ""}</div>
           <div class="tp-card-role-label">${esc(lead.title)}</div>
@@ -4307,10 +4592,10 @@
     const mgr = m.reportingManager || defaultMgrName;
     const roleId = m.id || slugify(m.name);
     return `
-      <div class="tp-card tp-card-org" style="cursor:pointer;" onclick="window.TeamPerformance.openModal('${esc(roleId)}', '${esc(m.title)}', '${esc(m.name)}', '${esc(mgr)}')">
+      <div class="tp-card tp-card-org" style="cursor:pointer;" onclick="window.TeamPerformance.openModal('${escAttrJs(roleId)}', '${escAttrJs(m.title)}', '${escAttrJs(m.name)}', '${escAttrJs(mgr)}')">
         <div class="tp-card-header">
           <span class="tp-org-pill-tag">${esc(m.tag || "Associate")}</span>
-          <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${esc(roleId)}', '${esc(m.title)}', '${esc(m.name)}', '${esc(mgr)}')">Details →</button>
+          <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${escAttrJs(roleId)}', '${escAttrJs(m.title)}', '${escAttrJs(m.name)}', '${escAttrJs(mgr)}')">Details →</button>
         </div>
         <div class="tp-card-name">${esc(m.name)}</div>
         <div class="tp-card-role-label">${esc(m.title)}</div>
@@ -4391,8 +4676,8 @@
               </div>
               <div class="tp-org-subnodes-wrap">
                 ${tr.lead ? `
-                  <div class="tp-card tp-card-org ${tr.lead.status !== "active" ? "tp-card-interim" : ""}" onclick="window.TeamPerformance.openModal('${esc(tr.lead.roleId)}', '${esc(tr.lead.title)}', '${esc(tr.lead.name)}', '${esc(tr.lead.reportingManager)}')">
-                    <div class="tp-card-header"><span class="tp-org-pill-tag">${tr.lead.status !== "active" ? "Interim" : "Lead"}</span><button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${esc(tr.lead.roleId)}', '${esc(tr.lead.title)}', '${esc(tr.lead.name)}', '${esc(tr.lead.reportingManager)}')">Details →</button></div>
+                  <div class="tp-card tp-card-org ${tr.lead.status !== "active" ? "tp-card-interim" : ""}" onclick="window.TeamPerformance.openModal('${escAttrJs(tr.lead.roleId)}', '${escAttrJs(tr.lead.title)}', '${escAttrJs(tr.lead.name)}', '${escAttrJs(tr.lead.reportingManager)}')">
+                    <div class="tp-card-header"><span class="tp-org-pill-tag">${tr.lead.status !== "active" ? "Interim" : "Lead"}</span><button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${escAttrJs(tr.lead.roleId)}', '${escAttrJs(tr.lead.title)}', '${escAttrJs(tr.lead.name)}', '${escAttrJs(tr.lead.reportingManager)}')">Details →</button></div>
                     <div class="tp-card-name">${esc(tr.lead.name)} ${tr.lead.status !== "active" ? `<span class="tp-badge-interim">Interim</span>` : ""}</div>
                     <div class="tp-card-role-label">${esc(tr.lead.title)}</div>
                     <div class="tp-card-sub" style="font-size:11px;color:#64748B;margin-top:2px;">Reports to: ${esc(tr.lead.reportingManager)}</div>
@@ -4465,8 +4750,8 @@
                 Team Lead: Vacant (Interim)
               </div>
               <div class="tp-org-subnodes-wrap">
-                <div class="tp-card tp-card-org tp-card-interim" onclick="window.TeamPerformance.openModal('${esc(vacId)}', '${esc(getEmpDesig(im) || "Team Lead")}', 'Vacant (Interim)', '${esc(leadName)}')">
-                  <div class="tp-card-header"><span class="tp-org-pill-tag">Interim</span><button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${esc(vacId)}', '${esc(getEmpDesig(im) || "Team Lead")}', 'Vacant (Interim)', '${esc(leadName)}')">Details →</button></div>
+                <div class="tp-card tp-card-org tp-card-interim" onclick="window.TeamPerformance.openModal('${escAttrJs(vacId)}', '${escAttrJs(getEmpDesig(im) || "Team Lead")}', 'Vacant (Interim)', '${escAttrJs(leadName)}')">
+                  <div class="tp-card-header"><span class="tp-org-pill-tag">Interim</span><button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${escAttrJs(vacId)}', '${escAttrJs(getEmpDesig(im) || "Team Lead")}', 'Vacant (Interim)', '${escAttrJs(leadName)}')">Details →</button></div>
                   <div class="tp-card-name">Vacant (Interim) <span class="tp-badge-interim">Interim</span></div>
                   <div class="tp-card-role-label">${esc(getEmpDesig(im) || "Team Lead")}</div>
                 </div>
@@ -4769,10 +5054,10 @@
     // Level 0: State Lead Node
     html += `
       <div class="tp-row tp-row-root" id="tpRowRoot">
-        <div class="tp-card tp-card-root" id="node-${sl.roleId}">
+        <div class="tp-card tp-card-root" id="node-${sl.roleId}" style="cursor:pointer;" onclick="window.TeamPerformance.openModal('${escAttrJs(sl.roleId)}', '${escAttrJs(sl.designation || sl.title || "State Lead")}', '${escAttrJs(sl.name || "Vishvajit G Pawar")}', '${escAttrJs(sl.reportingManager || "Prashant Patil")}')">
           <div class="tp-card-header">
             <span class="tp-tag tp-tag-gold">${esc(stateLabel)}</span>
-            <button type="button" class="tp-card-details-btn" onclick="window.TeamPerformance.openModal('${sl.roleId}', '${esc(sl.designation || sl.title || "State Lead")}', '${esc(sl.name || "Vishvajit G Pawar")}', '${esc(sl.reportingManager || "Prashant Patil")}')">Details &rarr;</button>
+            <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${escAttrJs(sl.roleId)}', '${escAttrJs(sl.designation || sl.title || "State Lead")}', '${escAttrJs(sl.name || "Vishvajit G Pawar")}', '${escAttrJs(sl.reportingManager || "Prashant Patil")}')">Details &rarr;</button>
           </div>
           <div class="tp-card-name">${esc(sl.name || "Vishvajit G Pawar")}</div>
           <div class="tp-card-role-label">${esc(sl.designation || sl.title || "State Lead")}</div>
@@ -4807,7 +5092,7 @@
             <span>${poCount} POs</span>
           </div>
           <div class="tp-card-footer-actions">
-            <button type="button" class="tp-toggle-team-btn ${isExpanded ? "active" : ""}" onclick="window.TeamPerformance.toggleDivision('${div.divisionId}')">
+            <button type="button" class="tp-toggle-team-btn ${isExpanded ? "active" : ""}" onclick="window.TeamPerformance.toggleDivision('${escAttrJs(div.divisionId)}')">
               ${isExpanded ? "▲ Hide Team" : "▼ View Team (" + div.pmColumns.length + " " + (div.pmColumns.length === 1 ? "PM" : "PMs") + ")"}
             </button>
           </div>
@@ -4834,16 +5119,16 @@
                 <h4 class="tp-panel-title">${esc(div.divisionTitle)} &mdash; Team Flowchart</h4>
               </div>
               <div class="tp-panel-banner-right">
-                <button type="button" class="tp-btn tp-btn-sm tp-btn-cancel" onclick="window.TeamPerformance.toggleDivision('${div.divisionId}')">&times; Close</button>
+                <button type="button" class="tp-btn tp-btn-sm tp-btn-cancel" onclick="window.TeamPerformance.toggleDivision('${escAttrJs(div.divisionId)}')">&times; Close</button>
               </div>
             </div>
 
             <!-- Tier 1: Division Manager (DM) Tree Node -->
             <div class="tp-tree-tier tp-tree-tier-dm">
-              <div class="tp-card tp-card-dm ${isInterim ? 'tp-card-interim' : ''}" id="node-dm-${div.divisionId}">
+              <div class="tp-card tp-card-dm ${isInterim ? 'tp-card-interim' : ''}" id="node-dm-${div.divisionId}" style="cursor:pointer;" onclick="window.TeamPerformance.openModal('${escAttrJs(div.divisionRoleId)}', '${escAttrJs(div.divisionRole || "Division Manager")}', '${escAttrJs(div.divisionLead || "Interim Lead")}', '${escAttrJs(div.reportingManager || sl.name || "Vishvajit G Pawar")}')">
                 <div class="tp-card-header">
                   <span class="tp-tag ${isInterim ? 'tp-tag-gray' : 'tp-tag-purple'}">${isInterim ? 'Interim DM' : esc(div.divisionRole || 'Division Manager')}</span>
-                  <button type="button" class="tp-card-details-btn" onclick="window.TeamPerformance.openModal('${div.divisionRoleId}', '${esc(div.divisionRole || "Division Manager")}', '${esc(div.divisionLead || "Interim Lead")}', '${esc(div.reportingManager || sl.name || "Vishvajit G Pawar")}')">Details &rarr;</button>
+                  <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${escAttrJs(div.divisionRoleId)}', '${escAttrJs(div.divisionRole || "Division Manager")}', '${escAttrJs(div.divisionLead || "Interim Lead")}', '${escAttrJs(div.reportingManager || sl.name || "Vishvajit G Pawar")}')">Details &rarr;</button>
                 </div>
                 <div class="tp-card-name">${esc(div.divisionLead || "Interim Lead")}</div>
                 <div class="tp-card-role-label">${esc(div.divisionRole || "Division Manager")}</div>
@@ -4940,10 +5225,10 @@
     const pmMgr = pm.reportingManager || (div ? (div.divisionLead || "Division Manager") : "Division Manager");
     return `
       <div class="tp-pm-col ${isMatched ? "tp-matched" : ""}">
-        <div class="tp-card tp-card-pm ${pm.isVacant ? "tp-card-interim" : ""}" id="node-${pm.pmId}">
+        <div class="tp-card tp-card-pm ${pm.isVacant ? "tp-card-interim" : ""}" id="node-${pm.pmId}" style="cursor:pointer;" onclick="window.TeamPerformance.openModal('${escAttrJs(pm.roleId || pm.pmId)}', '${escAttrJs((pm.label || "Program Manager").replace(/\s+Track$/i, ""))}', '${escAttrJs(pm.name)}', '${escAttrJs(pmMgr)}')">
           <div class="tp-card-header">
             <span class="tp-tag tp-tag-blue">${esc((pm.label || "Program Manager").replace(/\s+Track$/i, ""))}</span>
-            <button type="button" class="tp-card-details-btn" onclick="window.TeamPerformance.openModal('${pm.roleId || pm.pmId}', '${esc((pm.label || "Program Manager").replace(/\s+Track$/i, ""))}', '${esc(pm.name)}', '${esc(pmMgr)}')">Details &rarr;</button>
+            <button type="button" class="tp-card-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${escAttrJs(pm.roleId || pm.pmId)}', '${escAttrJs((pm.label || "Program Manager").replace(/\s+Track$/i, ""))}', '${escAttrJs(pm.name)}', '${escAttrJs(pmMgr)}')">Details &rarr;</button>
           </div>
           <div class="tp-card-name">${esc(pm.name)}</div>
           <div class="tp-card-role-label">${esc(pm.designation || pm.label || "Program Manager")}</div>
@@ -4962,20 +5247,20 @@
     const isMatched = searchQuery && (matchesQuery(dst.name, dst.roleId, dst.reportingManager) || dst.pos.some(p => matchesQuery(p.cleanName || p.name, p.roleId, p.designation, p.reportingManager)));
     const dstMgr = dst.reportingManager || pmName || "Program Manager";
     return `
-      <div class="tp-district-card ${isMatched ? "tp-matched" : ""}" id="node-${dst.cardId}">
+      <div class="tp-district-card ${isMatched ? "tp-matched" : ""}" id="node-${dst.cardId}" style="cursor:pointer;" onclick="window.TeamPerformance.openModal('${escAttrJs(dst.roleId)}', 'District Operations', '${escAttrJs(dst.name)}', '${escAttrJs(dstMgr)}')">
         <div class="tp-district-header">
           <div class="tp-dist-pip"></div>
           <div class="tp-dist-title-box">
             <span class="tp-dist-title">${esc(dst.name)}</span>
           </div>
-          <button type="button" class="tp-row-details-btn" onclick="window.TeamPerformance.openModal('${dst.roleId}', 'District Operations', '${esc(dst.name)}', '${esc(dstMgr)}')">Details &rarr;</button>
+          <button type="button" class="tp-row-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${escAttrJs(dst.roleId)}', 'District Operations', '${escAttrJs(dst.name)}', '${escAttrJs(dstMgr)}')">Details &rarr;</button>
         </div>
         <div class="tp-pos-list">
           ${dst.pos.map(po => {
             const poMgr = po.reportingManager || dstMgr;
             const poName = po.cleanName || po.name;
             return `
-            <div class="tp-po-row ${searchQuery && matchesQuery(poName, po.roleId, po.designation, poMgr) ? "tp-matched-row" : ""}">
+            <div class="tp-po-row ${searchQuery && matchesQuery(poName, po.roleId, po.designation, poMgr) ? "tp-matched-row" : ""}" style="cursor:pointer;" onclick="event.stopPropagation();window.TeamPerformance.openModal('${escAttrJs(po.roleId)}', '${escAttrJs(po.designation || "Project Officer")}', '${escAttrJs(poName)}', '${escAttrJs(poMgr)}')">
               <div class="tp-po-info">
                 <span class="tp-po-dot"></span>
                 <div class="tp-po-text-wrap">
@@ -4983,7 +5268,7 @@
                   <div class="tp-po-role">${esc(po.designation || "Project Officer")}</div>
                 </div>
               </div>
-              <button type="button" class="tp-row-details-btn" onclick="window.TeamPerformance.openModal('${po.roleId}', '${esc(po.designation || "Project Officer")}', '${esc(poName)}', '${esc(poMgr)}')">Details &rarr;</button>
+              <button type="button" class="tp-row-details-btn" onclick="event.stopPropagation();window.TeamPerformance.openModal('${escAttrJs(po.roleId)}', '${escAttrJs(po.designation || "Project Officer")}', '${escAttrJs(poName)}', '${escAttrJs(poMgr)}')">Details &rarr;</button>
             </div>
             `;
           }).join("")}
