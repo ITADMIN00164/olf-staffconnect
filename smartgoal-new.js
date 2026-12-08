@@ -2882,14 +2882,6 @@ function rvQ(btn) {
   Array.prototype.forEach.call(box.querySelectorAll('.rv-qb'), b => { const on = b.dataset.v === box.dataset.q; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
   sgErrClear(btn); rvPreview();
 }
-// SLA: was it done on time? Yes or No; clicking the chosen answer again clears it. Shown only, never part of the score.
-function rvSla(btn) {
-  if (btn.disabled) return;
-  const box = btn.parentNode;
-  box.dataset.s = box.dataset.s === btn.dataset.v ? '' : btn.dataset.v;
-  Array.prototype.forEach.call(box.querySelectorAll('.rv-sb'), b => { const on = b.dataset.v === box.dataset.s; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
-  sgErrClear(btn);
-}
 // Live points and total while filling in: the same maths as the saved review.
 function rvPreview() {
   const box = document.getElementById('rv-live'); if (!box) return;
@@ -4086,7 +4078,6 @@ function sgMigrateNotice() {
   var el = document.getElementById('sg-migrate'); if (!el) return;
   var need = [];
   if (!HAS_MEASURES) need.push('<code>sql/ho-plan-new-measures.sql</code> (targets and quality ratings)');
-  if (!HAS_SLA) need.push('<code>sql/ho-plan-new-sla.sql</code> (the SLA answer)');
   if (!HAS_GOAL_MEASURES) need.push('<code>sql/ho-plan-new-goal-measures.sql</code> (goal measures, which the score comes from)');
   el.hidden = !need.length;
   if (need.length) el.innerHTML = '<b>A database update is needed.</b> Run ' + need.join(' and ') + ' in the Supabase SQL editor. Until then those cannot be saved. Everything else works as before.';
@@ -4238,7 +4229,7 @@ try { window.renderDashboard = renderDashboard; } catch(e){}
 try { window.openMemberAnalytics = openMemberAnalytics; } catch(e){}
 try { window.renderPlan = renderPlan; } catch(e){}
 try { window.renderReviews = renderReviews; } catch(e){}
-try { window.rvSearch = rvSearch; window.rvPick = rvPick; window.rvToggle = rvToggle; window.rvPreview = rvPreview; window.rvQ = rvQ; window.rvSla = rvSla; } catch(e){}
+try { window.rvSearch = rvSearch; window.rvPick = rvPick; window.rvToggle = rvToggle; window.rvPreview = rvPreview; window.rvQ = rvQ; } catch(e){}
 try { window.renderSmartGoals = renderSmartGoals; } catch(e){}
 try { window.mpSearchPeople = mpSearchPeople; window.mpPick = mpPick; window.mpDept = mpDept; window.mpWeek = mpWeek; window.mpToggle = mpToggle; window.mpSave = mpSave; window.mpErrClear = mpErrClear; window.mpDone = mpDone; } catch(e){}
 try { window.dbOpenTask = dbOpenTask; window.dbOpenReview = dbOpenReview; } catch(e){}
