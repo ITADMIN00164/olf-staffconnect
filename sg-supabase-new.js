@@ -44,7 +44,11 @@
 
   // The new columns (hp_goals.target, hp_review_items.quality) come from sql/ho-plan-new-measures.sql.
   // Until that has been run they are neither read nor written, so everything else keeps working.
-  var FEATURES = { measures: false, sla: false };   // sla: hp_review_items.sla, from sql/ho-plan-new-sla.sql
+  var FEATURES = { measures: false, sla: false, goalMeasures: false };   // sla: hp_review_items.sla, from sql/ho-plan-new-sla.sql
+  // goalMeasures: the hp_measures table and hp_reviews.measures, from sql/ho-plan-new-goal-measures.sql.
+  function sgProbeGoalMeasures() {
+    return sb.from('hp_reviews').select('measures').limit(1).then(function (r) { return !r.error; }, function () { return false; });
+  }
   function sgProbeMeasures() {
     return Promise.all([
       sb.from('hp_goals').select('target').limit(1),
@@ -94,10 +98,15 @@
       sgSelectAll('hp_reviews', 'id'),
       sgSelectAll('hp_review_items', 'pk'),
       sgProbeMeasures(),
-      sgProbeSla()
+      sgProbeSla(),
+      sgProbeGoalMeasures(),
+      // before the SQL has been run the table does not exist: read it as "no measures" instead of failing the whole load
+      sgSelectAll('hp_measures', 'id').then(null, function () { return null; })
     ]).then(function (res) {
       FEATURES.measures = !!res[8];
       FEATURES.sla = !!res[9];
+      FEATURES.goalMeasures = !!res[10] && res[11] !== null;
+      var measures = res[11] || [];
       var depts = res[0] || [], goalNames = res[1] || [], cats = res[2] || [];
       var admins = res[3] || [];
       var goals = res[4] || [], tasks = res[5] || [];
@@ -119,7 +128,11 @@
       });
 
       return {
-        features: { measures: FEATURES.measures, sla: FEATURES.sla },
+        features: { measures: FEATURES.measures, sla: FEATURES.sla, goalMeasures: FEATURES.goalMeasures },
+        measures: measures.map(function (m) {
+          return { id: String(m.id || ''), year: m.year || '', dept: m.dept || '', member: m.member || '',
+                   goal: m.goal || '', name: m.name || '', maxScore: sgNum0(m.max_score), sort: sgNum0(m.sort) };
+        }),
         settings: {
           depts: depts.map(function (r) { return r.name; }).filter(String),
           goalNames: goalNames.map(function (r) { return r.name; }).filter(String),
@@ -153,9 +166,20 @@
           return { id: String(r.id || ''), year: r.year || '', month: r.month || '', dept: r.dept || '',
                    member: r.member || '', reviewer: r.reviewer || '', date: r.date || '',
                    remarks: r.remarks || '', sheetBLink: r.sheet_b_link || '', helpNeeded: r.help_needed || '', areasOfImprovement: r.areas_of_improvement || '',
+                   measures: sgReviewMeasures(r.measures),
                    items: itemsByReview[String(r.id)] || [] };
         })
       };
+    });
+  }
+
+  // A review's measures as saved (jsonb), cleaned: an achieved that was never filled in stays null.
+  function sgReviewMeasures(v) {
+    if (typeof v === 'string') { try { v = JSON.parse(v); } catch (e) { v = null; } }
+    if (!Array.isArray(v)) return [];
+    return v.filter(function (m) { return m && typeof m === 'object'; }).map(function (m) {
+      return { measureId: String(m.measureId || ''), goal: String(m.goal || ''), name: String(m.name || ''),
+               maxScore: sgNum0(m.maxScore), achieved: sgScoreOrNull(m.achieved) };
     });
   }
 
@@ -232,6 +256,13 @@
     var header = { id: r.id, year: r.year || '', month: r.month || '', dept: r.dept || '',
                    member: r.member || '', reviewer: r.reviewer || '', date: r.date || '',
                    remarks: r.remarks || '', sheet_b_link: r.sheetBLink || '', help_needed: r.helpNeeded || '', areas_of_improvement: r.areasOfImprovement || '' };
+    // The measures column needs sql/ho-plan-new-goal-measures.sql. Only sent when the caller carries them.
+    if (FEATURES.goalMeasures && Array.isArray(r.measures)) {
+      header.measures = r.measures.map(function (m) {
+        return { measureId: String(m.measureId || ''), goal: String(m.goal || ''), name: String(m.name || ''),
+                 maxScore: sgNum0(m.maxScore), achieved: sgScoreOrNull(m.achieved) };
+      });
+    }
     return sb.from('hp_reviews').upsert(header, { onConflict: 'id' }).then(function (res) {
       sgThrow(res.error);
       // DATA-SAFETY: only touch items when the caller actually sent an items array.
@@ -260,8 +291,22 @@
     return sb.from('hp_reviews').delete().eq('id', p.id).then(function (r) { sgThrow(r.error); return { id: p.id }; });
   }
 
+  // A goal's measures (hp_measures, from sql/ho-plan-new-goal-measures.sql).
+  function sgSaveMeasure(m) {
+    if (!FEATURES.goalMeasures) return Promise.reject(new Error('Run sql/ho-plan-new-goal-measures.sql in Supabase first.'));
+    if (!m.id) m.id = sgUid();
+    var row = { id: m.id, year: m.year || '', dept: m.dept || '', member: m.member || '', goal: m.goal || '',
+                name: m.name || '', max_score: sgNum0(m.maxScore), sort: Math.round(sgNum0(m.sort)) };
+    return sb.from('hp_measures').upsert(row, { onConflict: 'id' }).then(function (r) { sgThrow(r.error); return { measure: m }; });
+  }
+  function sgDeleteMeasure(p) {
+    if (!FEATURES.goalMeasures) return Promise.reject(new Error('Run sql/ho-plan-new-goal-measures.sql in Supabase first.'));
+    return sb.from('hp_measures').delete().eq('id', p.id).then(function (r) { sgThrow(r.error); return { id: p.id }; });
+  }
+
   // ================= BATCH (mirrors saveBatch_) =================
   var HANDLERS = {
+    saveMeasure: sgSaveMeasure, deleteMeasure: sgDeleteMeasure,
     getAll: function () { return sgGetAll(); },
     addListItem: sgAddListItem, removeListItem: sgRemoveListItem,
     saveAdmin: sgSaveAdmin, removeAdmin: sgRemoveAdmin,

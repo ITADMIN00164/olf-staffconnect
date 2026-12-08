@@ -77,6 +77,7 @@ const DEFAULT = {
     categories: []
   },
   goals: [],
+  measures: [],
   tasks: [],
   reviews: [],
   uiPrefs: { hiddenPlanCols: [] }
@@ -223,25 +224,74 @@ function memberRecordByName(name, dept) {
   return null;
 }
 // True when the signed-in person is above this member in the reporting chain, inside the department.
+// Walks up the "Reporting manager" line in Employees, in any department, so a manager
+// in another department (or in none of the HO departments) still manages their reportees.
 function isBelowMe(memberName, dept) {
   var me = _myEmail();
-  if (!me || !memberName || !dept || currentUser.dept !== dept) return false;
+  if (!me || !memberName || !dept) return false;
   var ms = (DB.settings && DB.settings.members) || [];
   var m = null, i;
   for (i = 0; i < ms.length; i++) { if (ms[i].name === memberName && ms[i].dept === dept) { m = ms[i]; break; } }
-  var seen = {};
-  for (var hop = 0; m && hop < 20; hop++) {
-    var mgr = _lc(m.managerEmail);
-    if (!mgr || seen[mgr]) return false;
+  if (!m || _lc(m.email) === me) return false;
+  var mgr = _lc(m.managerEmail), seen = {};
+  for (var hop = 0; mgr && hop < 20; hop++) {
+    if (seen[mgr]) return false;
     if (mgr === me) return true;
     seen[mgr] = 1;
-    var next = null;
-    for (i = 0; i < ms.length; i++) { if (_lc(ms[i].email) === mgr && ms[i].dept === dept) { next = ms[i]; break; } }
-    m = next;
+    mgr = hpManagerEmailOf(mgr);
   }
   return false;
 }
-// the people below the signed-in person (same department)
+// the reporting manager's email of anyone in Employees (whatever their department), or ''
+function hpManagerEmailOf(email) {
+  var e = _hpByEmail[_lc(email)];
+  if (!e) {
+    var ms = (DB.settings && DB.settings.members) || [];
+    for (var i = 0; i < ms.length; i++) { if (_lc(ms[i].email) === _lc(email)) return _lc(ms[i].managerEmail); }
+    return '';
+  }
+  var v = _lc(e.mgr); if (!v) return '';
+  if (v.indexOf('@') > -1) return v;
+  var n = _hpByName[v]; return n ? _lc(n.email) : '';
+}
+// The departments a non-admin works in: their own, plus every department with someone below them.
+function myDepts() {
+  var all = (DB.settings && DB.settings.depts) || [];
+  if (currentUser.role === ROLES.ADMIN) return all.slice();
+  var mine = {}; if (currentUser.dept) mine[currentUser.dept] = 1;
+  myReportees().forEach(function (m) { if (m.dept) mine[m.dept] = 1; });
+  return all.filter(function (d) { return mine[d]; });
+}
+// A non-admin who works in more than one department gets a dropdown of just those; with one, a plain label.
+// opts.any = keep the first option ("All ...") for the Dashboard.
+function hpDeptLock(sel, staticId, opts) {
+  if (!sel) return;
+  var w = sel.closest ? sel.closest('.sgp-f') : null, st = document.getElementById(staticId);
+  if (currentUser.role === ROLES.ADMIN) { if (w) w.hidden = false; if (st) st.hidden = true; return; }
+  var depts = myDepts(), any = !!(opts && opts.any);
+  var want = (any && depts.length > 1 ? [''] : []).concat(depts).join('\u0001');
+  var have = [].map.call(sel.options, function (o) { return o.value; }).join('\u0001');
+  if (want !== have) {
+    var first = any && depts.length > 1 ? '<option value="">' + esc((sel.options[0] && !sel.options[0].value) ? sel.options[0].textContent : 'All departments') + '</option>' : '';
+    var cur = sel.value;
+    sel.innerHTML = first + depts.map(function (d) { return '<option value="' + esc(d) + '">' + esc(d) + '</option>'; }).join('');
+    sel.value = cur;
+  }
+  if ([].some.call(sel.options, function (o) { return o.value === sel.value; }) === false || (!sel.value && !any)) {
+    sel.value = depts.indexOf(currentUser.dept) > -1 ? currentUser.dept : (depts[0] || '');
+  }
+  if (depts.length > 1) { if (w) w.hidden = false; if (st) st.hidden = true; return; }
+  if (w) {
+    if (!st) {
+      st = document.createElement('div'); st.id = staticId; st.className = 'sgp-f';
+      st.innerHTML = '<span>Department</span><div class="sgp-static"></div>';
+      w.parentNode.insertBefore(st, w.nextSibling);
+    }
+    st.querySelector('.sgp-static').textContent = sel.value || '\u2014';
+    w.hidden = true; st.hidden = false;
+  }
+}
+// the people below the signed-in person (any department)
 function myReportees() {
   return ((DB.settings && DB.settings.members) || []).filter(function (m) { return isBelowMe(m.name, m.dept); });
 }
@@ -356,6 +406,9 @@ function cascadeMemberRename(oldName, newName) {
     (DB.tasks || []).forEach(function (t) {
         if (t.member === oldName) { t.member = newName; touched++; }
     });
+    (DB.measures || []).forEach(function (m) {
+        if (m.member === oldName) { m.member = newName; touched++; }
+    });
     (DB.reviews || []).forEach(function (r) {
         var hit = false;
         if (r.member === oldName) { r.member = newName; hit = true; }
@@ -401,11 +454,10 @@ function goalColor(g) {
   return map[g] || 'gp-def';
 }
 function pctColor(p) { return p>=80?'#3F6B2A':p>=50?'#C07C0A':'#C0392B'; }
-// ── How an activity is scored ─────────────────────────────────────────────────
+// ── Activity points: shown for reference only, NOT the score (the score comes from the goal's measures, see sgReviewMath) ──
 //   points = max score x quantity x quality
 //   quantity = actual / target, never more than 1 (no target: quantity counts as 1)
 //   quality  = the manager's letter: A = 1, B = 0.6, C = 0.2, D = 0
-// A goal's result is its points / its max, and its weightage turns that into goal points.
 // A review marked the old way (a typed manager score, no letter) keeps those marks.
 var QUALITY = { A: 1, B: 0.6, C: 0.2, D: 0 };
 var QUALITY_WORDS = { A: 'Excellent. Fully met, no problems.', B: 'Good. Met, with small problems.', C: 'Weak. Only partly met, or several problems.', D: 'Not met.' };
@@ -437,8 +489,8 @@ function sgItemPoints(i) {
   if (sgScoreEntered(i.mgrScore)) return parseFloat(i.mgrScore) || 0;
   return null;
 }
-// The whole review: points per goal, goal points, and the total.
-function sgReviewMath(items) {
+// The activities of a review, added up per goal. Shown for reference only: it is not the score.
+function sgActivityMath(items) {
   var rows = [], exact = 0, wTotal = 0, rated = false;
   groupByGoal(items || []).forEach(function (grp) {
     var gMax = 0, gPts = 0, gMem = 0;
@@ -452,6 +504,42 @@ function sgReviewMath(items) {
     rows.push({ grp: grp, gMax: gMax, gPts: gPts, gMem: gMem, w: w, share: share, perf: share * w });
   });
   return { rows: rows, exact: exact, total: Math.round(exact), wTotal: wTotal, rated: rated };
+}
+
+// ── THE SCORE: goals are scored on their measures only ──
+//   a goal's result = its measures' achieved added up / their max scores added up
+//   goal points     = result x the goal's weightage
+//   Performance     = all the goals' points added up, out of 100
+// An achieved above its max counts as the max. A measure not filled in counts as 0 once any measure in the review is filled.
+// A goal with no measures cannot earn points. Activities do not change the score; they are kept for reference.
+var HAS_GOAL_MEASURES = true;   // false until sql/ho-plan-new-goal-measures.sql has been run (the database tells us on load)
+function sgMeasuresOf(year, dept, member, goal) {
+  return (DB.measures || []).filter(function (m) { return m.year === year && m.dept === dept && m.member === member && m.goal === goal; })
+    .sort(function (a, b) { return (a.sort || 0) - (b.sort || 0); });
+}
+function sgMeasureGot(m) {
+  if (!sgScoreEntered(m.achieved)) return null;
+  var a = parseFloat(m.achieved), mx = parseFloat(m.maxScore) || 0;
+  if (isNaN(a)) return null;
+  return Math.max(0, Math.min(a, mx));
+}
+// The whole review: the goals' results from their measures, the goal points and the total.
+// items are the review's activity lines (they say which goals the review has, and each goal's weightage).
+function sgReviewMath(items, measures) {
+  var rows = [], exact = 0, wTotal = 0, rated = false, act = sgActivityMath(items);
+  measures = measures || [];
+  groupByGoal(items || []).forEach(function (grp, gi) {
+    var ms = measures.filter(function (m) { return m.goal === grp.goal; });
+    var mMax = 0, mAch = 0, any = false;
+    ms.forEach(function (m) {
+      mMax += parseFloat(m.maxScore) || 0;
+      var got = sgMeasureGot(m); if (got != null) { any = true; rated = true; mAch += got; }
+    });
+    var w = parseFloat(grp.weightage) || 0, share = mMax > 0 ? mAch / mMax : 0;
+    exact += share * w; wTotal += w;
+    rows.push({ grp: grp, ms: ms, mMax: mMax, mAch: mAch, rated: any, hasMeasures: ms.length > 0, w: w, share: share, perf: share * w, act: act.rows[gi] });
+  });
+  return { rows: rows, exact: exact, total: Math.round(exact), wTotal: wTotal, rated: rated, act: act };
 }
 function scoreClass(sc,mx) { const r=mx>0?sc/mx:0; return r>=.8?'score-hi':r>=.5?'score-mid':'score-lo'; }
 
@@ -475,8 +563,8 @@ function isTaskOverdue(t){ if(!t||!t.tgtDate) return false; var st=String(t.stat
 // Single source of truth for a review's weighted performance + status.
 // The same maths as the Reviews tab (sgReviewMath), so the dashboard numbers always match.
 function computeReviewPerformance(review){
-  var items = (review && review.items) || [], m = sgReviewMath(items);
-  var filled = items.some(function(i){ return sgScoreEntered(i.memberScore) || sgPure(i.actual) != null; });
+  var items = (review && review.items) || [], m = sgReviewMath(items, review && review.measures);
+  var filled = items.some(function(i){ return sgScoreEntered(i.memberScore) || sgPure(i.actual) != null || !!i.quality; });
   return { performance: m.total, status: m.rated ? 'scored' : (filled ? 'awaiting' : 'draft') };
 }
 
@@ -616,9 +704,8 @@ function populateAllSelects() {
 // anyone else, themselves and the people below them in the chain (only in their own department).
 function scopedMemberNames(dept) {
   if (currentUser.role === ROLES.ADMIN) return membersInDept(dept).map(function(m){return m.name;});
-  if (!currentUser.dept || (dept && dept !== currentUser.dept)) return [];
   var out = [];
-  membersInDept(currentUser.dept).forEach(function (m) { if (canControl(m.name, m.dept)) out.push(m.name); });
+  membersInDept(dept).forEach(function (m) { if (canControl(m.name, m.dept) && out.indexOf(m.name) < 0) out.push(m.name); });
   return out;
 }
 // Same people for the Reviews tab.
@@ -650,7 +737,7 @@ function applyFilterDefaults() {
   const nowMonth = MONTHS[new Date().getMonth()];
   const ay = currentAcademicYear();
   const isAdmin = currentUser.role === ROLES.ADMIN;
-  const myDept = currentUser.dept || '';
+  const myDept = currentUser.dept || (isAdmin ? '' : (myDepts()[0] || ''));
 
   ['sg-year-filter','mp-year','rv-year','dash-year-filter'].forEach(function(id){
     const el = document.getElementById(id); if (el && !el.value) el.value = ay;
@@ -855,7 +942,7 @@ function renderPage(id) {
 function deptsInScope(deptFilter) {
   let depts;
   if (currentUser.role === ROLES.ADMIN) depts = DB.settings.depts.slice();
-  else depts = currentUser.dept ? [currentUser.dept] : [];
+  else depts = myDepts();
   if (deptFilter) depts = depts.filter(d => d === deptFilter);
   return depts;
 }
@@ -863,14 +950,10 @@ function deptsInScope(deptFilter) {
 
 
 // ═══════════════════ PHASE 1 — Review Overview (Dashboard) ═══════════════════
-// Per-goal result % for one review (ignores weightage; null if not rated).
+// Per-goal result % for one review, from its measures (ignores weightage; null if not filled in).
 function computeGoalScores(review){
-  var items=(review&&review.items)||[];
-  return groupByGoal(items).map(function(grp){
-    var any=false, gMax=0, gPts=0;
-    grp.rows.forEach(function(x){ gMax+=parseFloat(x.maxScore)||0; var p=sgItemPoints(x); if(p!=null){ any=true; gPts+=p; } });
-    return any ? {goal:grp.goal, scorePct:(gMax>0?Math.round(gPts/gMax*100):0)} : {goal:grp.goal, scorePct:null};
-  });
+  var m = sgReviewMath((review&&review.items)||[], review&&review.measures);
+  return m.rows.map(function(g){ return { goal: g.grp.goal, scorePct: g.rated ? Math.round(g.share*100) : null }; });
 }
 function _annReviews(list){ return (list||[]).map(function(r){ var c=computeReviewPerformance(r); return {r:r, perf:c.performance, status:c.status}; }); }
 function _avgScoredPerf(list){ var a=_annReviews(list).filter(function(x){return x.status==='scored';}); return a.length?Math.round(a.reduce(function(s,x){return s+x.perf;},0)/a.length):null; }
@@ -999,12 +1082,14 @@ function renderDataQuality(){
     var filed=reviews.filter(function(r){return computeReviewPerformance(r).status!=='draft';}).length;
     var rated=reviews.filter(function(r){return computeReviewPerformance(r).status==='scored';}).length;
     var acts=DB.goals.filter(function(g){return g.year===year && mine(g);});
-    var withTarget=acts.filter(function(g){return sgPure(g.target)!=null;}).length;
+    var gk={}; acts.forEach(function(g){ gk[g.member+'\u0001'+g.goal]=g; });
+    var goalsAll=Object.keys(gk).map(function(k){return gk[k];});
+    var withMeasures=goalsAll.filter(function(g){return sgMeasuresOf(g.year,g.dept,g.member,g.goal).length>0;}).length;
     var goalCell;
     if (member) { var groups=sgpGroups(year, dept, member), tot=sgpTotal(groups); goalCell = groups.length ? (Math.abs(tot-100)<0.001 ? '<b style="color:#16A34A">100%</b>' : '<b style="color:#DC2626" title="The goals should add up to 100%">'+(Math.round(tot*10)/10)+'%</b>') : '<span style="color:var(--text3)">No goals</span>'; }
     else { var ppl=scopedMembers(dept), good=ppl.filter(function(m){ var g=sgpGroups(year, dept, m.name); return g.length && Math.abs(sgpTotal(g)-100)<0.001; }).length; goalCell = ppl.length ? cell(pc(good, ppl.length), good+' of '+ppl.length+' people') : '<span style="color:var(--text3)">\u2014</span>'; }
     return '<tr><td style="font-weight:600">'+esc(label)+'</td>'
-      +'<td class="c">'+cell(pc(withTarget,acts.length), withTarget+' of '+acts.length+' activities')+'</td>'
+      +'<td class="c">'+cell(pc(withMeasures,goalsAll.length), withMeasures+' of '+goalsAll.length+' goals')+'</td>'
       +'<td class="c">'+goalCell+'</td>'
       +'<td class="c">'+cell(pc(withTgt,tasks.length))+'</td>'
       +'<td class="c">'+cell(pc(withComp,completed.length))+'</td>'
@@ -1013,8 +1098,8 @@ function renderDataQuality(){
   var head, body;
   if(deptFilter){ head='Person'; body=scopedMembers(deptFilter).map(function(m){ return row(m.name, deptFilter, m.name); }).join(''); }
   else { head='Department'; body=deptsInScope(deptFilter).map(function(d){ return row(d, d, null); }).join(''); }
-  el.innerHTML='<p class="db-note" style="margin:0 0 10px">Are the targets, goals, dates and ratings in place for the numbers above to mean something? Higher is better.</p>'
-    +'<div class="db-scroll"><table class="db-tbl"><thead><tr><th>'+head+'</th><th class="c">Activities with a target</th><th class="c">Goals add up to 100%</th><th class="c">Tasks with a target date</th><th class="c">Completed with a date</th><th class="c">Reviews rated</th></tr></thead><tbody>'
+  el.innerHTML='<p class="db-note" style="margin:0 0 10px">Are the measures, goals, dates and scores in place for the numbers above to mean something? Higher is better.</p>'
+    +'<div class="db-scroll"><table class="db-tbl"><thead><tr><th>'+head+'</th><th class="c">Goals with measures</th><th class="c">Goals add up to 100%</th><th class="c">Tasks with a target date</th><th class="c">Completed with a date</th><th class="c">Reviews rated</th></tr></thead><tbody>'
     +(body||'<tr><td colspan="6" class="db-empty">Nobody to show.</td></tr>')+'</tbody></table></div>';
 }
 // ═══════════════════════════════════════════════════════════════════════════════════════
@@ -1049,10 +1134,9 @@ var HP_TIPS = {
   'On time': 'Of the tasks that are completed, how many were finished on or before their target date.',
   'Hours vs plan': 'How far the hours are from the plan: (actual hours minus estimated hours) divided by estimated hours. 0% means exactly as planned. A plus sign means it took longer.',
   'Items delivered': 'Items really delivered divided by items planned, added up across all the tasks.',
-  'Average performance': 'The average Performance score of the reviews a manager has rated. Each activity earns its max score times how much was done (actual divided by target) times the quality letter. A goal\u2019s result is the points earned divided by its max, times its weightage. Then the goals are added up.',
-  'Quantity': 'How much of the work was done. For every rated activity: the actual divided by the target (never above 100%), weighted by its max score. An activity with no target counts as fully done.',
-  'Quality': 'How well the work that was done was done. The manager\u2019s letters (A 100%, B 60%, C 20%, D 0), weighted by max score and by how much was done.',
-  'SLA on time': 'Of the activities that have an SLA answer, how many were on time (Yes). Shown for information only. It is not part of the score.',
+  'Average performance': 'The average Performance score of the reviews whose measures the manager has filled in. Each goal\u2019s result is its measures\u2019 achieved divided by their max scores, times the goal\u2019s weightage. Then the goals are added up.',
+  'Quantity': 'Activities only, for reference: not part of the score. For every rated activity: the actual divided by the target (never above 100%), weighted by its max score. An activity with no target counts as fully done.',
+  'Quality': 'Activities only, for reference: not part of the score. The manager\u2019s letters (A 100%, B 60%, C 20%, D 0), weighted by max score and by how much was done.',
   'Awaiting rating': 'The person has filled in their review, but the manager has not rated it yet.',
   '80% or more': 'Scored reviews with a Performance of 80% or more.',
   'Below 50%': 'Scored reviews with a Performance below 50%.'
@@ -1124,7 +1208,7 @@ function dbLink(fn, arg, inner) {
 function dbInsight(tone, html) { return '<div class="db-in ' + tone + '"><i></i><div>' + html + '</div></div>'; }
 function dbTableDept(S) {   // which department the people table is about; null = show the departments table
   if (S.dept) return S.dept;
-  if (currentUser.role !== ROLES.ADMIN && currentUser.dept) return currentUser.dept;
+  if (currentUser.role !== ROLES.ADMIN) { var md = myDepts(); if (md.length === 1) return md[0]; }
   return null;
 }
 
@@ -1227,7 +1311,7 @@ function dbRenderPlan() {
     + dbCard(tDept ? 'People in ' + esc(tDept) : 'Departments', 'those who need attention come first', table);
 }
 
-// What the ratings say about a set of reviews: how much was done, how well, the SLA answers and the self-score gap.
+// What the ratings say about a set of reviews: how much was done, how well, and the self-score gap.
 // Only lines rated with a letter count towards Quantity and Quality; reviews marked the old way are left out of those two.
 function dbReviewStats(list) {
   var o = { rated: 0, max: 0, doneNum: 0, pts: 0, letters: { A: 0, B: 0, C: 0, D: 0 }, slaYes: 0, slaNo: 0, selfMax: 0, selfNum: 0, selfPts: 0 };
@@ -1271,13 +1355,13 @@ function dbRenderReview() {
   // ── insights: what is worth knowing, in plain words ──
   var ins = [];
   if (avg != null) ins.push(dbInsight(avg >= 80 ? 'good' : (avg >= 50 ? 'warn' : 'bad'), 'Average performance is <b>' + avg + '%</b> across ' + pills(scored.length, 'rated review', 'rated reviews') + (prevAvg != null ? ', ' + (avg - prevAvg === 0 ? 'the same as ' + pm : (avg > prevAvg ? 'up ' : 'down ') + Math.abs(avg - prevAvg) + ' points from ' + pm) : '') + '.'));
-  else ins.push(dbInsight('warn', '<b>No review has been rated yet</b> for this selection.'));
+  else ins.push(dbInsight('warn', '<b>No review has been scored yet</b> for this selection. A review is scored once the manager fills in its measures.'));
   if (st.donePct != null && st.qualityPct != null) {
     var d = st.donePct, q = st.qualityPct;
-    if (d >= 80 && q >= 80) ins.push(dbInsight('good', '<b>Strong on both:</b> ' + d + '% of the work was done, at ' + q + '% quality.'));
-    else if (d >= 80 && q < 60) ins.push(dbInsight('warn', '<b>The work is being done, but not to standard:</b> ' + d + '% done, quality only ' + q + '%.'));
-    else if (d < 60 && q >= 80) ins.push(dbInsight('warn', '<b>The quality is good, but not enough is getting done:</b> ' + d + '% done, quality ' + q + '%.'));
-    else ins.push(dbInsight(d >= 60 && q >= 60 ? 'warn' : 'bad', '<b>' + d + '% of the work was done at ' + q + '% quality.</b>'));
+    if (d >= 80 && q >= 80) ins.push(dbInsight('good', '<b>Activities are strong on both:</b> ' + d + '% of the work was done, at ' + q + '% quality.'));
+    else if (d >= 80 && q < 60) ins.push(dbInsight('warn', '<b>Activities are being done, but not to standard:</b> ' + d + '% done, quality only ' + q + '%.'));
+    else if (d < 60 && q >= 80) ins.push(dbInsight('warn', '<b>Activity quality is good, but not enough is getting done:</b> ' + d + '% done, quality ' + q + '%.'));
+    else ins.push(dbInsight(d >= 60 && q >= 60 ? 'warn' : 'bad', '<b>Activities: ' + d + '% of the work was done at ' + q + '% quality.</b>'));
   }
   ins.push(awaiting.length ? dbInsight('warn', '<b>' + pills(awaiting.length, 'review is', 'reviews are') + ' waiting for a rating:</b> ' + esc(awaiting.slice(0, 4).map(function (x) { return x.r.member; }).join(', ')) + (awaiting.length > 4 ? ' and ' + (awaiting.length - 4) + ' more' : '') + '.') : dbInsight('good', '<b>Nothing is waiting for a rating.</b>'));
   var notStarted = [];
@@ -1285,18 +1369,18 @@ function dbRenderReview() {
     notStarted = scopedMembers(tDept).filter(function (m) { return !inDept.some(function (r) { return r.member === m.name && r.month === S.month; }); });
     if (notStarted.length) ins.push(dbInsight('warn', '<b>' + pills(notStarted.length, 'person has', 'people have') + ' no review</b> for ' + S.month + ': ' + esc(notStarted.slice(0, 4).map(function (m) { return m.name; }).join(', ')) + (notStarted.length > 4 ? ' and ' + (notStarted.length - 4) + ' more' : '') + '.'));
   }
-  if (st.slaPct != null) ins.push(dbInsight(st.slaPct >= 80 ? 'good' : (st.slaPct >= 50 ? 'warn' : 'bad'), '<b>' + st.slaPct + '% of activities were on time</b> (' + st.slaYes + ' of ' + (st.slaYes + st.slaNo) + ' answered).'));
   if (low) ins.push(dbInsight('bad', '<b>' + pills(low, 'review is', 'reviews are') + ' below 50%.</b> These people may need support.'));
   if (st.gap != null && st.gap >= 15) ins.push(dbInsight('warn', '<b>People rate themselves ' + st.gap + ' points higher</b> than the manager\u2019s ratings give them.'));
   var acts = applyRoleFilter(DB.goals, 'goal').filter(function (g) { return (!S.year || g.year === S.year) && (!S.dept || g.dept === S.dept); });
-  var noTarget = acts.filter(function (g) { return sgPure(g.target) == null; }).length;
-  if (acts.length && noTarget) ins.push(dbInsight('warn', '<b>' + noTarget + ' of ' + acts.length + ' activities have no target</b>, so they are scored on quality alone.'));
+  var gKeys = {}; acts.forEach(function (g) { gKeys[g.year + '\u0001' + g.dept + '\u0001' + g.member + '\u0001' + g.goal] = g; });
+  var gList = Object.keys(gKeys).map(function (k) { return gKeys[k]; });
+  var noMeasures = gList.filter(function (g) { return !sgMeasuresOf(g.year, g.dept, g.member, g.goal).length; });
+  if (noMeasures.length) ins.push(dbInsight('bad', '<b>' + noMeasures.length + ' of ' + gList.length + ' goals have no measures</b>, so they cannot earn points. Add measures in the SMART Goals tab.'));
 
   var tiles = '<div class="db-tiles">'
     + dbTile('Average performance', (avg == null ? '\u2014' : avg + '%') + dbDelta(avg, prevAvg, ' pts'), scored.length ? 'across ' + scored.length + ' rated' : 'no rated reviews', avg == null ? 'var(--text3)' : pctColor(avg), avg)
     + dbTile('Quantity', st.donePct == null ? '\u2014' : st.donePct + '%', st.rated ? 'of the work done' : 'nothing rated yet', st.donePct == null ? 'var(--text3)' : pctColor(st.donePct), st.donePct)
     + dbTile('Quality', st.qualityPct == null ? '\u2014' : st.qualityPct + '%', st.rated ? 'of what was done' : 'nothing rated yet', st.qualityPct == null ? 'var(--text3)' : pctColor(st.qualityPct), st.qualityPct)
-    + dbTile('SLA on time', st.slaPct == null ? '\u2014' : st.slaPct + '%', (st.slaYes + st.slaNo) ? st.slaYes + ' of ' + (st.slaYes + st.slaNo) + ' on time' : 'no answers yet', st.slaPct == null ? 'var(--text3)' : pctColor(st.slaPct), st.slaPct)
     + dbTile('Awaiting rating', awaiting.length, 'filled in, not yet rated', awaiting.length ? '#D97706' : '#16A34A')
     + dbTile('Below 50%', low, 'needs support', low ? '#DC2626' : '#16A34A')
     + '</div>';
@@ -1304,7 +1388,7 @@ function dbRenderReview() {
   // ── quantity and quality side by side ──
   var qvBody = st.rated
     ? '<div class="db-qv"><div class="db-qvr"><span>Quantity</span>' + dbMeter(st.donePct) + '</div><div class="db-qvr"><span>Quality</span>' + dbMeter(st.qualityPct) + '</div></div>'
-      + '<p class="db-note">An activity\u2019s points are its max score \u00D7 quantity \u00D7 quality. Low quantity means work is missing. Low quality means the work that was done is weak.</p>'
+      + '<p class="db-note">From the activities, for reference. They do not change the score. Low quantity means work is missing. Low quality means the work that was done is weak.</p>'
     : '<div class="db-empty">Nothing has been rated with a letter yet.</div>';
   var trend = AY_MONTHS.map(function (m) {
     var sc = _annReviews(inDept.filter(function (r) { return r.month === m; })).filter(function (x) { return x.status === 'scored'; });
@@ -1359,39 +1443,24 @@ function dbRenderReview() {
       if (r.s.gap != null && r.s.gap >= 20) r.flags.push(['warn', 'Rates self high']);
     });
     rowsR.sort(function (x, y) { return (y.flags.length - x.flags.length) || ((x.a == null ? 101 : x.a) - (y.a == null ? 101 : y.a)); });
-    table = '<div class="db-scroll"><table class="db-tbl"><thead><tr><th>' + (tDept ? 'Person' : 'Department') + '</th><th class="c">' + refMonth + '</th><th class="c">' + (p1 || '\u2014') + '</th><th class="c">Change</th><th class="c">Quantity' + hpTip(HP_TIPS['Quantity']) + '</th><th class="c">Quality' + hpTip(HP_TIPS['Quality']) + '</th><th class="c">SLA' + hpTip(HP_TIPS['SLA on time']) + '</th><th class="c">Self vs manager</th></tr></thead><tbody>'
+    table = '<div class="db-scroll"><table class="db-tbl"><thead><tr><th>' + (tDept ? 'Person' : 'Department') + '</th><th class="c">' + refMonth + '</th><th class="c">' + (p1 || '\u2014') + '</th><th class="c">Change</th><th class="c">Quantity' + hpTip(HP_TIPS['Quantity']) + '</th><th class="c">Quality' + hpTip(HP_TIPS['Quality']) + '</th><th class="c">Self vs manager</th></tr></thead><tbody>'
       + rowsR.map(function (r) {
         var tr = (r.a != null && r.b != null) ? (r.a === r.b ? '<span style="color:var(--text3)">\u2014</span>' : (r.a > r.b ? '<span class="db-d up">\u25B2 +' + (r.a - r.b) + '</span>' : '<span class="db-d down">\u25BC ' + (r.a - r.b) + '</span>')) : '<span style="color:var(--text3)">\u2014</span>';
-        var sla = r.s.slaPct == null ? '<span style="color:var(--text3)">\u2014</span>' : '<b style="color:' + pctColor(r.s.slaPct) + '" title="' + r.s.slaYes + ' of ' + (r.s.slaYes + r.s.slaNo) + ' on time">' + r.s.slaYes + '/' + (r.s.slaYes + r.s.slaNo) + '</b>';
         var gap = r.s.gap == null ? '<span style="color:var(--text3)">\u2014</span>' : '<span class="db-gap ' + (r.s.gap >= 20 ? 'up' : '') + '" title="Self score minus the points the manager gave, out of 100">' + (r.s.gap > 0 ? '+' : '') + r.s.gap + '</span>';
-        return '<tr><td>' + r.o.label + r.flags.map(function (f) { return ' <span class="db-pill ' + f[0] + '">' + f[1] + '</span>'; }).join('') + '</td><td class="c">' + dbPctText(r.a) + '</td><td class="c">' + dbPctText(r.b) + '</td><td class="c">' + tr + '</td><td class="c">' + dbPctText(r.s.donePct) + '</td><td class="c">' + dbPctText(r.s.qualityPct) + '</td><td class="c">' + sla + '</td><td class="c">' + gap + '</td></tr>';
+        return '<tr><td>' + r.o.label + r.flags.map(function (f) { return ' <span class="db-pill ' + f[0] + '">' + f[1] + '</span>'; }).join('') + '</td><td class="c">' + dbPctText(r.a) + '</td><td class="c">' + dbPctText(r.b) + '</td><td class="c">' + tr + '</td><td class="c">' + dbPctText(r.s.donePct) + '</td><td class="c">' + dbPctText(r.s.qualityPct) + '</td><td class="c">' + gap + '</td></tr>';
       }).join('') + '</tbody></table></div>';
   }
 
   el.innerHTML = '<div class="db-ins">' + ins.join('') + '</div>' + tiles
-    + '<div class="db-grid">' + dbCard('Quantity and quality', esc(scopeTxt), qvBody) + dbCard('Average performance by month', 'academic year, ' + (S.dept ? esc(S.dept) : 'all departments'), dbCols(trend, S.month)) + '</div>'
-    + '<div class="db-grid">' + dbCard('Ratings given', 'how the manager rated each activity', letters) + dbCard('Goals', 'average result of each SMART Goal', goalsHtml) + '</div>'
+    + '<div class="db-grid">' + dbCard('Activities: quantity and quality', 'for reference \u00B7 ' + esc(scopeTxt), qvBody) + dbCard('Average performance by month', 'academic year, ' + (S.dept ? esc(S.dept) : 'all departments'), dbCols(trend, S.month)) + '</div>'
+    + '<div class="db-grid">' + dbCard('Ratings given', 'how the manager rated each activity, for reference', letters) + dbCard('Goals', 'average result of each SMART Goal, from its measures', goalsHtml) + '</div>'
     + dbCard('Needs attention', 'waiting for a rating, or not started', aw)
-    + dbCard(tDept ? 'People in ' + esc(tDept) : 'Departments', refMonth ? 'results for ' + refMonth + ', with quantity, quality and SLA' : '', table);
+    + dbCard(tDept ? 'People in ' + esc(tDept) : 'Departments', refMonth ? 'results for ' + refMonth + ', with activity quantity and quality' : '', table);
 }
 
 // Only an admin can look at other departments on the Dashboard: everyone else is kept to their own, and sees it as a label.
 function dashLockDept() {
-  var dEl = document.getElementById('dash-dept-filter'); if (!dEl) return;
-  var w = dEl.closest ? dEl.closest('.sgp-f') : null, st = document.getElementById('dash-dept-static');
-  if (currentUser.role !== ROLES.ADMIN) {
-    var depts = DB.settings.depts || [], own = depts.indexOf(currentUser.dept) > -1 ? currentUser.dept : '';
-    if (dEl.value !== own) dEl.value = own;
-    if (w) {
-      if (!st) {
-        st = document.createElement('div'); st.id = 'dash-dept-static'; st.className = 'sgp-f';
-        st.innerHTML = '<span>Department</span><div class="sgp-static"></div>';
-        w.parentNode.insertBefore(st, w.nextSibling);
-      }
-      st.querySelector('.sgp-static').textContent = own || currentUser.dept || '—';
-      w.hidden = true; st.hidden = false;
-    }
-  } else if (w) { w.hidden = false; if (st) st.hidden = true; }
+  hpDeptLock(document.getElementById('dash-dept-filter'), 'dash-dept-static', { any: true });
 }
 function renderDashboard() {
   dashLockDept();
@@ -1458,7 +1527,7 @@ function sgpPick(name) {
 document.addEventListener('keydown', function (e) {
   if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
   var t = e.target; if (!t || t.tagName !== 'INPUT') return;
-  var m = t.closest && t.closest('#add-goal-modal, #goalgroup-modal, #goal-modal, #task-modal'); if (!m) return;
+  var m = t.closest && t.closest('#add-goal-modal, #goalgroup-modal, #goal-modal, #task-modal, #measure-modal'); if (!m) return;
   var go = m.querySelector('.modal-foot .btn-primary'); if (go) { e.preventDefault(); go.click(); }
 });
 function sgpToggle(hd) { var c = hd.closest('.sgp-card'); if (c) c.classList.toggle('is-open'); }
@@ -1489,7 +1558,7 @@ function renderSgPeople() {
 function sgpDeptList() {
   var all = DB.settings.depts || [];
   if (currentUser.role === ROLES.ADMIN) return all;
-  return all.filter(function (d) { return d === currentUser.dept; });
+  return myDepts();
 }
 function sgpDept(name) {
   var el = document.getElementById('sg-dept-filter'); if (!el) return;
@@ -1502,20 +1571,9 @@ function renderSmartGoals() {
   var depts = sgpDeptList();
   // open on a department, and on a person, so the page is never an empty box
   if (!deptEl.value || depts.indexOf(deptEl.value) < 0) { deptEl.value = depts[0] || ''; setSgMemberOptions(); memEl.value = ''; }
-  // Only an admin can look at other departments here, so everyone else gets their department as a plain label, not a dropdown.
-  var _dw = deptEl.closest ? deptEl.closest('.sgp-f') : null;
-  if (_dw) {
-    var _st = document.getElementById('sg-dept-static');
-    if (currentUser.role !== ROLES.ADMIN) {
-      if (!_st) {
-        _st = document.createElement('div'); _st.id = 'sg-dept-static'; _st.className = 'sgp-f';
-        _st.innerHTML = '<span>Department</span><div class="sgp-static"></div>';
-        _dw.parentNode.insertBefore(_st, _dw.nextSibling);
-      }
-      _st.querySelector('.sgp-static').textContent = deptEl.value || currentUser.dept || '—';
-      _dw.hidden = true; _st.hidden = false;
-    } else { _dw.hidden = false; if (_st) _st.hidden = true; }
-  }
+  // A non-admin sees only their own department(s): a plain label for one, a short dropdown for more.
+  var _before = deptEl.value; hpDeptLock(deptEl, 'sg-dept-static');
+  if (deptEl.value !== _before) { setSgMemberOptions(); memEl.value = ''; }
   var dept = deptEl.value;
   if (dept && !memEl.value) {
     var names = scopedMemberNames(dept).slice().sort(function (x, y) { return x.localeCompare(y); });
@@ -1560,15 +1618,28 @@ function renderSgDetail() {
 
   groups.forEach(function (grp, i) {
     var r0 = grp.rows[0];
-    var maxTotal = grp.rows.reduce(function (t, r) { return t + (parseFloat(r.maxScore) || 0); }, 0);
+    var ms = sgMeasuresOf(r0.year, r0.dept, r0.member, grp.goal);
+    var mTotal = ms.reduce(function (t, m) { return t + (parseFloat(m.maxScore) || 0); }, 0);
+    var ctx = '\'' + escJs(r0.year) + '\',\'' + escJs(r0.dept) + '\',\'' + escJs(r0.member) + '\',\'' + escJs(grp.goal) + '\'';
+    var mHtml = '<div class="sgp-sec"><b>Measures</b><span>how this goal is scored</span></div>'
+      + (ms.length
+        ? '<div class="sgp-ms is-h"><span>Measure</span><span style="text-align:center">Max score</span><span class="sgp-ac"></span></div>'
+          + ms.map(function (m) {
+              return '<div class="sgp-ms"><b>' + esc(m.name) + '</b><span class="sgp-mx">' + m.maxScore + '</span><span class="sgp-ac">'
+                + (canEdit ? '<button class="btn btn-secondary btn-sm" title="Edit measure" onclick="openMeasureModal(\'' + escJs(m.id) + '\')">' + sgIc('edit') + '</button><button class="btn btn-danger btn-sm" title="Delete measure" onclick="deleteMeasureRow(\'' + escJs(m.id) + '\')">' + sgIc('trash') + '</button>' : '') + '</span></div>';
+            }).join('')
+          + '<div class="sgp-ms sgp-ms-t"><span>Total</span><span class="sgp-mx">' + (Math.round(mTotal * 100) / 100) + '</span><span class="sgp-ac"></span></div>'
+        : '<div class="sgp-nom">' + sgIc('alert') + ' <span><b>No measures yet.</b> This goal cannot be scored until it has at least one measure.</span></div>')
+      + (canEdit ? '<button class="btn btn-secondary btn-sm sgp-add" onclick="openMeasureModal(null,' + ctx + ')">+ Add measure</button>' : '')
+      + '<div class="sgp-sec sgp-sec2"><b>Activities</b><span>the work planned for this goal, for reference only, not scored</span></div>';
     html += '<article class="sgp-card is-open"><div class="sgp-ch" onclick="sgpToggle(this)">'
       + '<span class="sgp-dot" style="background:' + SGP_COLORS[i % SGP_COLORS.length] + '"></span>'
-      + '<div class="sgp-ct"><h3>' + esc(grp.goal) + '</h3><p>' + esc(grp.rows.length + (grp.rows.length === 1 ? ' activity' : ' activities') + ' \u00B7 max score ' + maxTotal) + '</p></div>'
+      + '<div class="sgp-ct"><h3>' + esc(grp.goal) + '</h3><p>' + esc((ms.length ? ms.length + (ms.length === 1 ? ' measure' : ' measures') + ', max score ' + (Math.round(mTotal * 100) / 100) : 'No measures') + ' \u00B7 ' + grp.rows.length + (grp.rows.length === 1 ? ' activity' : ' activities')) + '</p></div>'
       + '<span class="sgp-w">' + grp.weightage + '%</span>'
       + '<span class="sgp-actions" onclick="event.stopPropagation()">' + (canEdit ? '<button class="btn btn-secondary btn-sm" title="Edit goal" onclick="editGoalGroup(\'' + escJs(r0.year) + '\',\'' + escJs(r0.dept) + '\',\'' + escJs(r0.member) + '\',\'' + escJs(grp.goal) + '\')">' + sgIc('edit') + '</button>'
         + '<button class="btn btn-danger btn-sm" title="Delete goal" onclick="deleteGoalGroup(\'' + escJs(r0.year) + '\',\'' + escJs(r0.dept) + '\',\'' + escJs(r0.member) + '\',\'' + escJs(grp.goal) + '\')">' + sgIc('trash') + '</button>' : '')
       + '</span><span class="sgp-chev">\u203A</span></div>'
-      + '<div class="sgp-body"><div class="sgp-act is-h"><span>Activity</span><span>Particulars</span><span style="text-align:center" title="How much is expected, as a number. Empty means it cannot be counted.">Target</span><span style="text-align:center" title="The most marks this activity can give">Max marks</span><span></span></div>'
+      + '<div class="sgp-body">' + mHtml + '<div class="sgp-act is-h"><span>Activity</span><span>Particulars</span><span style="text-align:center" title="How much is expected, as a number. Empty means it cannot be counted.">Target</span><span style="text-align:center" title="The most marks this activity can give">Max marks</span><span></span></div>'
       + grp.rows.map(function (r) {
           return '<div class="sgp-act"><b>' + esc(r.cat) + '</b><span class="sgp-pt">' + esc(r.particulars || '\u2014') + '</span><span class="sgp-tg' + (r.target === '' || r.target == null ? ' is-none' : '') + '">' + (r.target === '' || r.target == null ? '\u2014' : r.target) + '</span><span class="sgp-mx">' + r.maxScore + '</span>'
             + '<span class="sgp-ac">' + (canEdit ? '<button class="btn btn-secondary btn-sm" title="Edit" onclick="openGoalModal(\'' + r.id + '\')">' + sgIc('edit') + '</button><button class="btn btn-danger btn-sm" title="Delete" onclick="deleteGoal(\'' + r.id + '\')">' + sgIc('trash') + '</button>' : '') + '</span></div>';
@@ -1653,6 +1724,11 @@ function sgFollowRename(year, dept, member, oldGoal, newGoal, oldCat, newCat) {
       if (newGoal != null) i.goal = newGoal;
       if (newCat != null) i.cat = newCat;
     });
+    if (newGoal != null && oldCat == null) (r.measures || []).forEach(function (m) { if (m.goal === oldGoal) m.goal = newGoal; });
+  });
+  // a renamed goal keeps its measures
+  if (newGoal != null && oldCat == null) (DB.measures || []).forEach(function (m) {
+    if (m.year === year && m.dept === dept && m.member === member && m.goal === oldGoal) m.goal = newGoal;
   });
 }
 function sgAgLeft(year, dept, member) {
@@ -1672,6 +1748,8 @@ function openAddGoalModal() {
   Array.prototype.forEach.call(document.querySelectorAll('#add-goal-modal .is-bad'), function (x) { x.classList.remove('is-bad'); });
   document.getElementById('ag-acts').innerHTML = '';
   sgAgRow();
+  var msHost = document.getElementById('ag-ms');
+  if (msHost) { msHost.innerHTML = ''; sgAmRow(); }
   openModal('add-goal-modal');
   setTimeout(function () { var g = document.getElementById('ag-goal'); if (g) g.focus(); }, 60);
 }
@@ -1705,11 +1783,29 @@ function saveNewGoal() {
   if (badTarget) { sgErr('ag-err', 'A target must be a number, 0 or more.', badTarget); return; }
   if (!HAS_MEASURES && acts.some(function (a) { return a.target !== ''; })) { sgErr('ag-err', sgMigrateMsg()); return; }
   if (!acts.length) { sgErr('ag-err', 'Add at least one activity.', document.querySelector('#ag-acts .ag-cat')); return; }
+  // the measures: how the goal is scored
+  var mss = [], badMName = null, badMMax = null, mSeen = {}, mDup = null;
+  Array.prototype.forEach.call(document.querySelectorAll('#ag-ms .sgp-am-r'), function (r) {
+    var nEl = r.querySelector('.am-name'), xEl = r.querySelector('.am-max');
+    var nm = nEl.value.trim(), mx = parseFloat(xEl.value);
+    if (!nm && xEl.value.trim() === '') return;      // empty row: ignore
+    if (!nm) { if (!badMName) badMName = nEl; return; }
+    if (isNaN(mx) || mx <= 0) { if (!badMMax) badMMax = xEl; return; }
+    var k = nm.toLowerCase(); if (mSeen[k] && !mDup) mDup = nEl; mSeen[k] = 1;
+    mss.push({ name: nm, maxScore: mx });
+  });
+  if (badMName) { sgErr('ag-err', 'Give each measure a name.', badMName); return; }
+  if (badMMax) { sgErr('ag-err', 'Give each measure a max score above 0.', badMMax); return; }
+  if (mDup) { sgErr('ag-err', 'Two measures have the same name. Give each one its own name.', mDup); return; }
+  if (!HAS_GOAL_MEASURES) { sgErr('ag-err', sgMigrateMsg('goal')); return; }
+  if (!mss.length) { sgErr('ag-err', 'Add at least one measure. The goal is scored on its measures.', document.querySelector('#ag-ms .am-name')); return; }
   if (!DB.settings.goalNames.includes(goal)) DB.settings.goalNames.push(goal);
   acts.forEach(function (a) {
     if (!DB.settings.categories.includes(a.cat)) DB.settings.categories.push(a.cat);
     DB.goals.push({ id: uid(), year: year, dept: dept, member: member, goal: goal, weightage: weightage, description: '', cat: a.cat, particulars: a.particulars, maxScore: a.maxScore, target: a.target });
   });
+  if (!DB.measures) DB.measures = [];
+  mss.forEach(function (m, k) { DB.measures.push({ id: uid(), year: year, dept: dept, member: member, goal: goal, name: m.name, maxScore: m.maxScore, sort: k + 1 }); });
   save(); populateAllSelects(); closeModal('add-goal-modal'); renderSmartGoals(); renderSidebar(); hpFlashNow('.sgp-meter');
   toast('Goal added');
 }
@@ -1891,9 +1987,94 @@ function deleteGoalGroup(year, dept, member, goal) {
   sgConfirm(`Delete the goal "${goal}" and its ${rows.length} activit${rows.length===1?'y':'ies'}? This cannot be undone.` + sgDeleteNote(rows[0], true), {title:'Delete goal', danger:true, okText:'Delete'}).then(function (ok) {
     if (!ok) return;
     DB.goals = DB.goals.filter(g => !(g.year===year && g.dept===dept && g.member===member && g.goal===goal));
+    DB.measures = (DB.measures || []).filter(m => !(m.year===year && m.dept===dept && m.member===member && m.goal===goal));
     save(); populateAllSelects(); renderSmartGoals(); renderSidebar();
     toast('Goal deleted');
   });
+}
+
+// ── Measures: how a goal is scored. Each has a name and a max score; the manager fills in what was achieved in the review. ──
+let editingMeasure = null;   // { id } when editing, or { year, dept, member, goal } when adding
+function openMeasureModal(id, year, dept, member, goal) {
+  var m = id ? (DB.measures || []).find(function (x) { return x.id === id; }) : null;
+  var ref = m || { year: year, dept: dept, member: member, goal: goal };
+  if (!canEditGoal({ dept: ref.dept, member: ref.member })) { toast('You can only change measures on your own SMART Goals'); return; }
+  editingMeasure = m ? { id: m.id } : { year: year, dept: dept, member: member, goal: goal };
+  document.getElementById('measure-modal-title').textContent = m ? 'Edit measure' : 'Add measure';
+  document.getElementById('mf-context').textContent = [ref.member, ref.goal].filter(Boolean).join(' · ');
+  document.getElementById('mf-name').value = m ? m.name : '';
+  document.getElementById('mf-max').value = m ? m.maxScore : '';
+  document.getElementById('mf-err').hidden = true;
+  Array.prototype.forEach.call(document.querySelectorAll('#measure-modal .is-bad'), function (x) { x.classList.remove('is-bad'); });
+  openModal('measure-modal');
+  setTimeout(function () { var n = document.getElementById('mf-name'); if (n) n.focus(); }, 60);
+}
+function saveMeasureForm() {
+  if (!editingMeasure) return;
+  var nEl = document.getElementById('mf-name'), xEl = document.getElementById('mf-max');
+  var name = nEl.value.trim(), mx = parseFloat(xEl.value);
+  var m = editingMeasure.id ? (DB.measures || []).find(function (x) { return x.id === editingMeasure.id; }) : null;
+  var ref = m || editingMeasure;
+  if (!canEditGoal({ dept: ref.dept, member: ref.member })) { sgErr('mf-err', 'You can only change measures on your own SMART Goals.'); return; }
+  if (!HAS_GOAL_MEASURES) { sgErr('mf-err', sgMigrateMsg('goal')); return; }
+  if (!name) { sgErr('mf-err', 'Give the measure a name.', nEl); return; }
+  if (isNaN(mx) || mx <= 0) { sgErr('mf-err', 'Give the measure a max score above 0.', xEl); return; }
+  var siblings = sgMeasuresOf(ref.year, ref.dept, ref.member, ref.goal);
+  if (siblings.some(function (x) { return x.id !== (m && m.id) && x.name.trim().toLowerCase() === name.toLowerCase(); })) { sgErr('mf-err', 'This goal already has a measure called "' + name + '".', nEl); return; }
+  if (!DB.measures) DB.measures = [];
+  if (m) {
+    var i = DB.measures.indexOf(m);
+    DB.measures[i] = Object.assign({}, m, { name: name, maxScore: mx });
+    // reviews where this measure is not filled in yet take the new name and max; filled-in ones keep what they were scored against
+    (DB.reviews || []).forEach(function (r) {
+      (r.measures || []).forEach(function (rm) { if (rm.measureId === m.id && !sgScoreEntered(rm.achieved)) { rm.name = name; rm.maxScore = mx; } });
+    });
+  } else {
+    var sort = siblings.reduce(function (t, x) { return Math.max(t, x.sort || 0); }, 0) + 1;
+    DB.measures.push({ id: uid(), year: ref.year, dept: ref.dept, member: ref.member, goal: ref.goal, name: name, maxScore: mx, sort: sort });
+  }
+  editingMeasure = null;
+  save(); closeModal('measure-modal'); renderSmartGoals();
+  toast(m ? 'Measure updated' : 'Measure added');
+}
+function deleteMeasureRow(id) {
+  var m = (DB.measures || []).find(function (x) { return x.id === id; });
+  if (!m) return;
+  if (!canEditGoal({ dept: m.dept, member: m.member })) { toast('You can only change measures on your own SMART Goals'); return; }
+  var used = (DB.reviews || []).filter(function (r) { return (r.measures || []).some(function (rm) { return rm.measureId === id && sgScoreEntered(rm.achieved); }); }).length;
+  sgConfirm('Delete the measure "' + m.name + '"? This cannot be undone.' + (used ? ' ' + used + (used === 1 ? ' review has' : ' reviews have') + ' a score for it. Those reviews keep it.' : ''), { title: 'Delete measure', danger: true, okText: 'Delete' }).then(function (ok) {
+    if (!ok) return;
+    DB.measures = DB.measures.filter(function (x) { return x.id !== id; });
+    save(); renderSmartGoals();
+    toast('Measure deleted');
+  });
+}
+
+// Measure rows inside the Add SMART Goal pop-up.
+function sgAmRow(vals) {
+  vals = vals || {};
+  var host = document.getElementById('ag-ms'); if (!host) return;
+  var d = document.createElement('div'); d.className = 'sgp-am-r';
+  d.innerHTML = '<div class="field"><label>Measure <span class="req">*</span></label><input class="am-name" placeholder="e.g. Reports approved" value="' + esc(vals.name || '') + '" autocomplete="off" oninput="sgErrClear(this)"></div>'
+    + '<div class="field"><label>Max score <span class="req">*</span></label><input class="am-max" type="number" min="0" step="any" placeholder="e.g. 10" value="' + esc(vals.max == null ? '' : vals.max) + '" oninput="sgErrClear(this);sgAmSum()"></div>'
+    + '<button type="button" class="hp-x" title="Remove this measure" aria-label="Remove this measure" onclick="sgAmRemoveRow(this)">✕</button>';
+  host.appendChild(d);
+  sgAmSum();
+}
+function sgAmRemoveRow(btn) {
+  var host = document.getElementById('ag-ms');
+  if (host.children.length <= 1) { sgErr('ag-err', 'A goal needs at least one measure.'); return; }
+  btn.closest('.sgp-am-r').remove();
+  sgAmSum();
+}
+function sgAmSum() {
+  var rows = document.querySelectorAll('#ag-ms .sgp-am-r'), tot = 0;
+  Array.prototype.forEach.call(rows, function (r) {
+    var v = parseFloat(r.querySelector('.am-max').value); if (!isNaN(v)) tot += v;
+    r.querySelector('.hp-x').style.visibility = rows.length > 1 ? '' : 'hidden';
+  });
+  var el = document.getElementById('ag-ms-sum');
+  if (el) el.textContent = rows.length + (rows.length === 1 ? ' measure' : ' measures') + ' · total max score ' + (Math.round(tot * 100) / 100);
 }
 
 // ── Manager Grade / Comment + review helpers ──
@@ -1964,24 +2145,13 @@ function renderPlan() {
   mpFillYearMonth();
   var depts = DB.settings.depts || [];
   if (!dEl.value || depts.indexOf(dEl.value) < 0) {
-    dEl.value = (currentUser.role !== ROLES.ADMIN && depts.indexOf(currentUser.dept) > -1) ? currentUser.dept : (depts[0] || '');
+    var _md = currentUser.role !== ROLES.ADMIN ? myDepts() : depts;
+    dEl.value = _md.indexOf(currentUser.dept) > -1 ? currentUser.dept : (_md[0] || '');
     refreshMpDeptScopedDropdowns();
   }
-  // Only an admin can look at other departments here: everyone else is kept to their own, and sees it as a label.
-  var _mw = dEl.closest ? dEl.closest('.sgp-f') : null, _ms = document.getElementById('mp-dept-static');
-  if (currentUser.role !== ROLES.ADMIN) {
-    var own = depts.indexOf(currentUser.dept) > -1 ? currentUser.dept : '';
-    if (dEl.value !== own) { dEl.value = own; mpPerson = ''; refreshMpDeptScopedDropdowns(); }
-    if (_mw) {
-      if (!_ms) {
-        _ms = document.createElement('div'); _ms.id = 'mp-dept-static'; _ms.className = 'sgp-f';
-        _ms.innerHTML = '<span>Department</span><div class="sgp-static"></div>';
-        _mw.parentNode.insertBefore(_ms, _mw.nextSibling);
-      }
-      _ms.querySelector('.sgp-static').textContent = own || currentUser.dept || '—';
-      _mw.hidden = true; _ms.hidden = false;
-    }
-  } else if (_mw) { _mw.hidden = false; if (_ms) _ms.hidden = true; }
+  // A non-admin sees only their own department(s): a plain label for one, a short dropdown for more.
+  var _mb = dEl.value; hpDeptLock(dEl, 'mp-dept-static');
+  if (dEl.value !== _mb) { mpPerson = ''; refreshMpDeptScopedDropdowns(); }
   var year = yEl.value, month = mEl.value, dept = dEl.value;
 
   var people = membersInDept(dept).slice().sort(function (x, y) { return x.name.localeCompare(y.name); });
@@ -2441,29 +2611,40 @@ function rvPeopleList(dept) {
 function rvOf(year, month, p) {
   return DB.reviews.find(function (r) { return r.year === year && r.month === month && r.member === p.name && (!p.dept || r.dept === p.dept) && canViewReview(r); }) || null;
 }
-// One review's numbers: each SMART Goal's performance = manager score / max score x weightage.
+// One review's numbers: each SMART Goal's result comes from its measures, times its weightage.
 function rvCalc(r) {
-  var items = r.items || [], m = sgReviewMath(items);
-  return { rows: m.rows, total: m.total, exact: m.exact, wTotal: m.wTotal, mgrDone: m.rated,
-           memDone: items.some(function (i) { return sgScoreEntered(i.memberScore) || sgPure(i.actual) != null; }) };
+  var items = r.items || [], m = sgReviewMath(items, r.measures);
+  return { rows: m.rows, total: m.total, exact: m.exact, wTotal: m.wTotal, mgrDone: m.rated, act: m.act,
+           memDone: items.some(function (i) { return sgScoreEntered(i.memberScore) || sgPure(i.actual) != null || !!i.quality; }) };
+}
+// The measures a review shows for one goal: the goal's measures today, plus any measure that was scored in this review and has since been deleted.
+// A measure that was scored keeps the name and max it was scored against.
+function rvMeasuresFor(r, year, dept, member, goal) {
+  var saved = ((r && r.measures) || []).filter(function (m) { return m.goal === goal; });
+  var out = sgMeasuresOf(year, dept, member, goal).map(function (m) {
+    var s = saved.find(function (x) { return x.measureId === m.id; });
+    if (s && sgScoreEntered(s.achieved)) return { measureId: m.id, goal: goal, name: s.name || m.name, maxScore: s.maxScore, achieved: s.achieved };
+    return { measureId: m.id, goal: goal, name: m.name, maxScore: m.maxScore, achieved: null };
+  });
+  saved.forEach(function (s) { if (sgScoreEntered(s.achieved) && !out.some(function (o) { return o.measureId === s.measureId; })) out.push(s); });
+  return out;
 }
 // How the Performance number is worked out, with the person's own figures.
 function rvHow(c) {
-  var short = '<b>max score \u00D7 how much was done \u00D7 how well</b>. How much is the actual \u00F7 the target (never above 100%). How well is the manager\u2019s letter: A 100%, B 60%, C 20%, D 0.';
-  if (!c.mgrDone) return '<div class="rv-how muted"><b>How the score is worked out.</b> For each activity: ' + short + ' The sums appear here once the manager has rated.</div>';
+  var short = 'Each goal is scored on its <b>measures</b>: the achieved added up \u00F7 the max scores added up = the goal\u2019s result. The result \u00D7 the goal\u2019s weightage = its points. Then the goals are added up. Activities are shown for reference and do not change the score.';
+  if (!c.mgrDone) return '<div class="rv-how muted"><b>How the score is worked out.</b> ' + short + ' The sums appear here once the manager fills in the measures.</div>';
   var rows = c.rows.map(function (g) {
-    return '<tr><td>' + esc(g.grp.goal) + '</td><td class="c">' + sgR1(g.gPts) + ' of ' + sgR1(g.gMax) + '</td><td class="c">' + Math.round(g.share * 100) + '%</td><td class="c">' + g.w + '%</td><td class="c"><b>' + sgR1(g.perf) + '</b></td></tr>';
+    return '<tr><td>' + esc(g.grp.goal) + '</td><td class="c">' + (g.hasMeasures ? sgR1(g.mAch) + ' of ' + sgR1(g.mMax) : '<span style="color:var(--text3)">No measures</span>') + '</td><td class="c">' + Math.round(g.share * 100) + '%</td><td class="c">' + g.w + '%</td><td class="c"><b>' + sgR1(g.perf) + '</b></td></tr>';
   }).join('');
-  return '<details class="rv-how"><summary>How is this worked out?</summary><div class="rv-howb"><p>For each activity: ' + short + '</p>'
-    + '<p>For each goal: the points earned \u00F7 the most it could earn = its result. The result \u00D7 the goal\u2019s weightage = its points. Then the goals are added up.</p>'
-    + '<div class="db-scroll"><table class="db-tbl"><thead><tr><th>Goal</th><th class="c">Points earned</th><th class="c">Result</th><th class="c">Weightage</th><th class="c">Goal points</th></tr></thead><tbody>' + rows
+  return '<details class="rv-how"><summary>How is this worked out?</summary><div class="rv-howb"><p>' + short + '</p>'
+    + '<div class="db-scroll"><table class="db-tbl"><thead><tr><th>Goal</th><th class="c">Achieved</th><th class="c">Result</th><th class="c">Weightage</th><th class="c">Goal points</th></tr></thead><tbody>' + rows
     + '<tr><td><b>Performance</b></td><td></td><td></td><td class="c">' + c.wTotal + '%</td><td class="c"><b>' + c.total + '%</b></td></tr></tbody></table></div></div></details>';
 }
 function rvStatus(r) {
   if (!r) return { cls: 'none', txt: 'Not started', pill: '' };
   var c = rvCalc(r);
   if (c.mgrDone) return { cls: c.total >= 80 ? 'ok' : (c.total >= 50 ? 'part' : 'over'), txt: c.total + '%', pill: '<span class="rv-st ok">Manager scored</span>' };
-  if (c.memDone) return { cls: 'wait', txt: 'Awaiting', pill: '<span class="rv-st wait">Awaiting manager rating</span>' };
+  if (c.memDone) return { cls: 'wait', txt: 'Awaiting', pill: '<span class="rv-st wait">Awaiting manager scores</span>' };
   return { cls: 'none', txt: 'Draft', pill: '<span class="rv-st draft">Draft</span>' };
 }
 
@@ -2533,25 +2714,36 @@ function renderRvMain(year, month, p) {
 
   html += rvHow(c);
   c.rows.forEach(function (g) {
-    var grp = g.grp, pc = g.share * 100;
+    var grp = g.grp, pc = g.share * 100, a = g.act || { gPts: 0, gMax: 0, gMem: 0 };
+    var shown = rvMeasuresFor(r, r.year, r.dept, r.member, grp.goal);
+    var mBlock = '<div class="rv-sec"><b>Measures</b><span>the goal is scored on these</span></div>'
+      + (shown.length
+        ? '<div class="rv-mrow rv-hd"><span>Measure</span><span class="c">Max score</span><span class="c">Achieved</span><span class="c">Result</span></div>'
+          + shown.map(function (m) {
+              var got = sgMeasureGot(m), mx = parseFloat(m.maxScore) || 0, res = got == null || !(mx > 0) ? null : Math.round(got / mx * 100);
+              return '<div class="rv-mrow"><span class="rv-act"><b>' + esc(m.name) + '</b></span><span class="c"><small class="rv-lb">Max score</small>' + m.maxScore + '</span>'
+                + '<span class="c" style="font-weight:700"><small class="rv-lb">Achieved</small>' + (got == null ? '\u2014' : sgR1(got)) + '</span>'
+                + '<span class="c"><small class="rv-lb">Result</small>' + (res == null ? '\u2014' : '<b style="color:' + pctColor(res) + '">' + res + '%</b>') + '</span></div>';
+            }).join('')
+          + '<div class="rv-mrow rv-tot"><span>Goal result</span><span class="c"><small class="rv-lb">Max score</small>' + sgR1(g.mMax || shown.reduce(function (t, m) { return t + (parseFloat(m.maxScore) || 0); }, 0)) + '</span><span class="c"><small class="rv-lb">Achieved</small>' + (g.rated ? sgR1(g.mAch) : '\u2014') + '</span><span class="c"><small class="rv-lb">Result</small>' + (c.mgrDone ? Math.round(pc) + '%' : '\u2014') + '</span></div>'
+        : '<div class="sgp-nom">' + sgIc('alert') + ' <span><b>No measures.</b> This goal cannot earn points. Add measures to it in the SMART Goals tab.</span></div>')
+      + '<div class="rv-sec rv-sec2"><b>Activities</b><span>for reference only, not part of the score</span></div>';
     html += '<article class="rv-gcard"><div class="rv-gh" onclick="rvToggle(this)"><h3>' + esc(grp.goal) + '</h3><span class="rv-wt">Weightage ' + g.w + '%</span>'
-      + '<span class="score-badge" style="background:' + pctColor(pc) + '22;color:' + (c.mgrDone ? pctColor(pc) : 'var(--text3)') + '">' + (c.mgrDone ? sgR1(g.perf) + ' of ' + g.w + ' points' : 'Not rated') + '</span>'
+      + '<span class="score-badge" style="background:' + pctColor(pc) + '22;color:' + (c.mgrDone ? pctColor(pc) : 'var(--text3)') + '">' + (c.mgrDone ? sgR1(g.perf) + ' of ' + g.w + ' points' : 'Not scored') + '</span>'
       + '<span class="sgp-chev">\u203A</span></div>'
-      + '<div class="rv-gbody"><div class="rv-row rv-hd"><span>Activity</span><span class="c" title="How much was expected, as a number">Target</span><span class="c" title="How much was really done">Actual</span><span class="c" title="The manager’s rating of how well it was done: A 100%, B 60%, C 20%, D 0">Quality</span><span class="c" title="Was it done on time? Yes or No. Shown for information only, not part of the score.">SLA</span><span class="c">Self score</span><span class="c">Points</span></div>'
+      + '<div class="rv-gbody">' + mBlock + '<div class="rv-row rv-hd"><span>Activity</span><span class="c" title="How much was expected, as a number">Target</span><span class="c" title="How much was really done">Actual</span><span class="c" title="The manager’s rating of how well it was done: A 100%, B 60%, C 20%, D 0">Quality</span><span class="c">Self score</span><span class="c">Points</span></div>'
       + grp.rows.map(function (i) {
           var idx = items.indexOf(i), hasR = !!(i.remark && String(i.remark).trim()), tgt = rvTargetOf(i), act = sgPure(i.actual), pts = sgItemPoints(i);
-          var slaChip = i.sla === 'Yes' ? '<span class="rv-slav y">Yes</span>' : (i.sla === 'No' ? '<span class="rv-slav n">No</span>' : '<span style="color:var(--text3)">\u2014</span>');
           var qChip = i.quality ? '<span class="rv-q q-' + esc(i.quality) + '" title="' + esc(QUALITY_WORDS[i.quality] || '') + '">' + esc(i.quality) + '</span>' : '<span style="color:var(--text3)">\u2014</span>';
           return '<div class="rv-row"><span class="rv-act"><b>' + esc(i.cat) + '</b><small>' + esc(i.particulars || '') + '</small>'
             + (hasR || canRemark ? '<span class="rv-rm">' + (hasR ? esc(i.remark) : '<span style="color:var(--text3)">No remark</span>') + (canRemark ? '<button type="button" title="' + (hasR ? 'Edit remark' : 'Add remark') + '" onclick="sgOpenItemRemarkModal(\'' + r.id + '\',' + idx + ')">' + sgIc('edit') + '</button>' : '') + '</span>' : '') + '</span>'
             + '<span class="c"><small class="rv-lb">Target</small>' + (tgt == null ? '\u2014' : tgt) + '</span>'
             + '<span class="c"><small class="rv-lb">Actual</small>' + (tgt == null || act == null ? '\u2014' : act) + '</span>'
             + '<span class="c"><small class="rv-lb">Quality</small>' + qChip + '</span>'
-            + '<span class="c"><small class="rv-lb">SLA</small>' + slaChip + '</span>'
             + '<span class="c"><small class="rv-lb">Self score</small><span class="score-badge ' + scoreClass(i.memberScore, i.maxScore) + '">' + (sgScoreEntered(i.memberScore) ? i.memberScore : '\u2014') + '</span></span>'
             + '<span class="c" style="font-weight:700"><small class="rv-lb">Points</small>' + (pts == null ? '\u2014' : sgR1(pts) + ' / ' + i.maxScore) + '</span></div>';
         }).join('')
-      + '<div class="rv-row" style="font-weight:700;background:var(--surface2);border-radius:8px;padding-left:8px;padding-right:8px"><span style="grid-column:1/6">Total</span><span class="c"><small class="rv-lb">Self score</small>' + g.gMem + '</span><span class="c"><small class="rv-lb">Points</small>' + (c.mgrDone ? sgR1(g.gPts) + ' / ' + sgR1(g.gMax) : '\u2014') + '</span></div>'
+      + '<div class="rv-row" style="font-weight:700;background:var(--surface2);border-radius:8px;padding-left:8px;padding-right:8px"><span style="grid-column:1/5">Activities total (reference)</span><span class="c"><small class="rv-lb">Self score</small>' + a.gMem + '</span><span class="c"><small class="rv-lb">Points</small>' + (c.act && c.act.rated ? sgR1(a.gPts) + ' / ' + sgR1(a.gMax) : '\u2014') + '</span></div>'
       + '</div></article>';
   });
 
@@ -2638,11 +2830,28 @@ function loadGoalsForReview() {
   const memberDisabled = canMem ? '' : 'disabled';
   const actualDisabled = (canMem || canMgr) ? '' : 'disabled';
   const qualityDisabled = canMgr ? '' : 'disabled';
+  const achDisabled = canMgr ? '' : 'disabled';
 
   let html = '';
   groupByGoal(goalRows).forEach(grp => {
+    const ms = rvMeasuresFor(existing, year, dept, member, grp.goal);
     html += `<div class="rv-mg"><div class="rv-mgh">${esc(grp.goal)} <span>Weightage ${grp.weightage}%</span></div>
-      <div class="rv-row rv-hd" style="padding:8px 14px 0"><span>Activity</span><span class="c" title="How much was expected, as a number">Target</span><span class="c" title="How much was really done">Actual</span><span class="c" title="The manager’s rating of how well it was done: A 100%, B 60%, C 20%, D 0">Quality</span><span class="c" title="Was it done on time? Yes or No. Shown for information only, not part of the score.">SLA</span><span class="c">Self score</span><span class="c">Points</span></div>`;
+      <div class="rv-sec" style="padding:10px 14px 0"><b>Measures</b><span>${canMgr ? 'fill in what was achieved; the goal is scored on these' : 'the manager fills these in; the goal is scored on them'}</span></div>`;
+    if (ms.length) {
+      html += `<div class="rv-mrow rv-hd" style="padding:8px 14px 0"><span>Measure</span><span class="c">Max score</span><span class="c">Achieved</span><span class="c">Result</span></div>`;
+      ms.forEach(m => {
+        html += `<div class="rv-mrow review-measure-row" data-mid="${esc(m.measureId)}" data-goal="${esc(grp.goal)}" data-name="${esc(m.name)}" data-max="${m.maxScore}">
+          <span class="rv-act"><b>${esc(m.name)}</b></span>
+          <span class="c rv-t"><small class="rv-lb">Max score</small>${m.maxScore}</span>
+          <label class="rv-f"><small>Achieved</small><input type="number" min="0" max="${m.maxScore}" step="any" class="m-ach" value="${sgScoreEntered(m.achieved) ? m.achieved : ''}" ${achDisabled} oninput="sgErrClear(this);rvPreview()"></label>
+          <span class="c rv-pt"><small class="rv-lb">Result</small><b class="m-res">—</b></span>
+        </div>`;
+      });
+    } else {
+      html += `<div class="sgp-nom" style="margin:8px 14px 0">${sgIc('alert')} <span><b>No measures.</b> This goal cannot earn points until measures are added to it in the SMART Goals tab.</span></div>`;
+    }
+    html += `<div class="rv-sec rv-sec2" style="padding:12px 14px 0"><b>Activities</b><span>for reference only, not part of the score</span></div>
+      <div class="rv-row rv-hd" style="padding:8px 14px 0"><span>Activity</span><span class="c" title="How much was expected, as a number">Target</span><span class="c" title="How much was really done">Actual</span><span class="c" title="The manager’s rating of how well it was done: A 100%, B 60%, C 20%, D 0">Quality</span><span class="c">Self score</span><span class="c">Points</span></div>`;
     grp.rows.forEach(g => {
       const ex = existing?.items?.find(i => i.goalItemId === g.id) || null;
       const maxVal = (ex && typeof ex.maxScore !== 'undefined') ? ex.maxScore : g.maxScore;
@@ -2650,13 +2859,11 @@ function loadGoalsForReview() {
       const tgt = (ex && ex.quality && sgPure(ex.target) != null) ? sgPure(ex.target) : sgPure(g.target);
       const act = ex ? sgPure(ex.actual) : null;
       const q = (ex && ex.quality) || '';
-      const sl = (ex && ex.sla) || '';
       html += `<div class="rv-row review-score-row" data-goal-id="${g.id}" data-goal-name="${esc(g.goal)}" data-weightage="${g.weightage}" data-max="${maxVal}" data-target="${tgt == null ? '' : tgt}" data-legacy="${(ex && sgScoreEntered(ex.mgrScore)) ? ex.mgrScore : ''}">
         <span class="rv-act"><b>${esc(g.cat)}</b><small>${esc(g.particulars||'')}</small></span>
         <span class="c rv-t"><small class="rv-lb">Target</small>${tgt == null ? '\u2014' : tgt}</span>
         ${tgt == null ? '<span class="c rv-t"><small class="rv-lb">Actual</small>\u2014</span>' : `<label class="rv-f"><small>Actual</small><input type="number" min="0" step="any" class="item-actual" value="${act == null ? '' : act}" ${actualDisabled} oninput="sgErrClear(this);rvPreview()"></label>`}
         <div class="rv-f"><small>Quality</small><span class="rv-qs" role="group" aria-label="Quality rating" data-q="${q}">${['A','B','C','D'].map(l => `<button type="button" class="rv-qb${q === l ? ' on' : ''}" aria-pressed="${q === l}" data-v="${l}" title="${esc(QUALITY_WORDS[l])}" ${qualityDisabled} onclick="rvQ(this)">${l}</button>`).join('')}</span></div>
-        <div class="rv-f"><small>SLA</small><span class="rv-sl" role="group" aria-label="SLA, was it on time" data-s="${sl}">${['Yes','No'].map(v => `<button type="button" class="rv-sb${sl === v ? ' on' : ''}" aria-pressed="${sl === v}" data-v="${v}" title="${v === 'Yes' ? 'Done on time' : 'Delayed'}" ${actualDisabled} onclick="rvSla(this)">${v}</button>`).join('')}</span></div>
         <label class="rv-f"><small>Self score</small><input type="number" min="0" class="item-memberscore" value="${(ex && sgScoreEntered(ex.memberScore))?ex.memberScore:''}" ${memberDisabled} oninput="rvPreview()"></label>
         <span class="c rv-pt"><small class="rv-lb">Points</small><b class="item-pts">\u2014</b><span class="rv-of"> / ${maxVal}</span></span>
         <label class="rv-f rv-remark"><small>Remark</small><input type="text" class="item-remark" placeholder="Remark (optional)" value="${esc(ex?.remark||'')}"></label>
@@ -2697,8 +2904,24 @@ function rvPreview() {
     row.querySelector('.item-pts').textContent = p == null ? '\u2014' : sgR1(p);
   });
   if (!items.length) { box.innerHTML = ''; return; }
-  const m = sgReviewMath(items);
-  box.innerHTML = m.rated ? `Performance so far <b>${m.total}%</b><span>from the ratings entered</span>` : `Performance <b>\u2014</b><span>appears once the manager rates an activity</span>`;
+  const measures = rvFormMeasures();
+  document.querySelectorAll('#review-score-table .review-measure-row').forEach(row => {
+    const m = measures.find(x => x.measureId === row.dataset.mid && x.goal === row.dataset.goal) || {};
+    const got = sgMeasureGot(m), mx = parseFloat(row.dataset.max) || 0;
+    row.querySelector('.m-res').textContent = got == null || !(mx > 0) ? '\u2014' : Math.round(got / mx * 100) + '%';
+  });
+  const m = sgReviewMath(items, measures);
+  box.innerHTML = m.rated ? `Performance so far <b>${m.total}%</b><span>from the measures filled in</span>` : `Performance <b>\u2014</b><span>appears once the manager fills in the measures</span>`;
+}
+// The measures as they are in the review pop-up right now.
+function rvFormMeasures() {
+  const out = [];
+  document.querySelectorAll('#review-score-table .review-measure-row').forEach(row => {
+    const v = row.querySelector('.m-ach').value.trim();
+    out.push({ measureId: row.dataset.mid, goal: row.dataset.goal, name: row.dataset.name, maxScore: parseFloat(row.dataset.max) || 0,
+               achieved: v === '' || isNaN(Number(v)) ? null : Number(v) });
+  });
+  return out;
 }
 
 function saveReview() {
@@ -2727,12 +2950,11 @@ function saveReview() {
     const ai = row.querySelector('.item-actual');
     const actualRaw = ai ? ai.value.trim() : '';
     const quality = row.querySelector('.rv-qs').dataset.q || '';
-    const sla = row.querySelector('.rv-sl').dataset.s || '';
+    const sla = old.sla || '';   // SLA is no longer asked in the review; an answer saved earlier is kept
     const tgt = row.dataset.target;
     if (ai && actualRaw !== '' && (isNaN(Number(actualRaw)) || Number(actualRaw) < 0)) { problem = { el: ai, msg: 'The actual must be a number, 0 or more.' }; return; }
     if (quality && tgt !== '' && actualRaw === '') { problem = { el: ai, msg: 'Enter the actual number for \u201C' + g.cat + '\u201D before rating it.' }; return; }
     if (quality && !HAS_MEASURES) { problem = { el: null, msg: sgMigrateMsg() }; return; }
-    if (sla && !HAS_SLA) { problem = { el: null, msg: sgMigrateMsg('sla') }; return; }
     const mx = parseFloat(row.dataset.max);
     items.push({
       goalItemId: gid, goal: g.goal, weightage: g.weightage, description: g.description||'', cat: g.cat, particulars: g.particulars,
@@ -2745,11 +2967,24 @@ function saveReview() {
   });
   if (problem) { sgErr('rv-err', problem.msg, problem.el); return; }
 
+  // the measures: what each one achieved (this is what the score comes from)
+  document.querySelectorAll('#review-score-table .review-measure-row').forEach(row => {
+    if (problem) return;
+    const inp = row.querySelector('.m-ach'), v = inp.value.trim(), mx = parseFloat(row.dataset.max) || 0;
+    if (v === '') return;
+    if (isNaN(Number(v)) || Number(v) < 0) { problem = { el: inp, msg: 'What “' + row.dataset.name + '” achieved must be a number, 0 or more.' }; return; }
+    if (Number(v) > mx) { problem = { el: inp, msg: '“' + row.dataset.name + '” can achieve at most ' + mx + '.' }; return; }
+    if (!HAS_GOAL_MEASURES && !inp.disabled) { problem = { el: null, msg: sgMigrateMsg('goal') }; return; }
+  });
+  if (problem) { sgErr('rv-err', problem.msg, problem.el); return; }
+  const measures = rvFormMeasures();
+
   const rec = {
     id: existingId||uid(), year, month, dept, member,
     // The reviewer is whoever rates the work; the date is the day it was saved.
     reviewer: (function () {
-      var rated = [].some.call(document.querySelectorAll('#review-score-table .rv-qs'), function (el) { var b = el.querySelector('button'); return el.dataset.q && b && !b.disabled; });
+      var rated = [].some.call(document.querySelectorAll('#review-score-table .rv-qs'), function (el) { var b = el.querySelector('button'); return el.dataset.q && b && !b.disabled; })
+        || [].some.call(document.querySelectorAll('#review-score-table .m-ach'), function (el) { return !el.disabled && el.value.trim() !== ''; });
       return rated ? currentUser.name : ((prev && prev.reviewer) || '');
     })(),
     date: new Date().toISOString().split('T')[0],
@@ -2757,6 +2992,7 @@ function saveReview() {
     sheetBLink: (document.getElementById('rf-sheetb').value||'').trim(),
     helpNeeded: (document.getElementById('rf-helpneeded').value||'').trim(),
     areasOfImprovement: (document.getElementById('rf-areas').value||'').trim(),
+    measures,
     items
   };
   if (existingId) { const i=DB.reviews.findIndex(x=>x.id===existingId); if(i>-1) DB.reviews[i]=rec; }
@@ -3438,7 +3674,10 @@ function resolveUser() {
     if ((members[i].email || '').toLowerCase() === currentEmail) { m = members[i]; break; }
   }
   if (m) currentUser = { name: m.name, dept: m.dept || '', role: ROLES.MEMBER };
-  else   currentUser = { name: (u.email || 'Viewer'), dept: '', role: ROLES.MEMBER };
+  else {
+    var e = _hpByEmail[currentEmail];   // in Employees but not in an HO department, e.g. a manager from another team
+    currentUser = { name: (e && e.name) || u.email || 'Viewer', dept: '', role: ROLES.MEMBER };
+  }
 }
 
 // ── DATA LOAD ──
@@ -3472,7 +3711,7 @@ function _snapKey() {
 function saveSnapshot() {
   try {
     localStorage.setItem(_snapKey(), JSON.stringify({
-      settings: DB.settings, goals: DB.goals, tasks: DB.tasks, reviews: DB.reviews
+      settings: DB.settings, goals: DB.goals, measures: DB.measures, tasks: DB.tasks, reviews: DB.reviews
     }));
   } catch (e) { /* quota / serialize issue — ignore; we just lose the fast-paint boost */ }
 }
@@ -3493,6 +3732,7 @@ function loadAll(fresh) {
     data = data || {};
     HAS_MEASURES = !(data.features && data.features.measures === false);
     HAS_SLA = !(data.features && data.features.sla === false);
+    HAS_GOAL_MEASURES = !(data.features && data.features.goalMeasures === false);
     var s = data.settings || {};
     var next = {
       settings: {
@@ -3503,6 +3743,7 @@ function loadAll(fresh) {
         categories: s.categories || []
       },
       goals:   data.goals   || [],
+      measures: data.measures || [],
       tasks:   data.tasks   || [],
       reviews: data.reviews || [],
       uiPrefs: loadUiPrefs()
@@ -3735,6 +3976,8 @@ function applyOutboxTo(db) {
     try {
       if (a === 'saveGoal') _upsertInto(db.goals, p);
       else if (a === 'deleteGoal') _removeFrom(db.goals, p.id);
+      else if (a === 'saveMeasure') _upsertInto(db.measures || (db.measures = []), p);
+      else if (a === 'deleteMeasure') _removeFrom(db.measures || (db.measures = []), p.id);
       else if (a === 'saveTask') _upsertInto(db.tasks, p);
       else if (a === 'deleteTask') _removeFrom(db.tasks, p.id);
       else if (a === 'saveReview') _upsertInto(db.reviews, p);
@@ -3776,7 +4019,9 @@ function diffById(saveAction, delAction, kind, cur, prev) {
   // SAFETY GUARD: real deletions happen one row at a time via the UI. A pass
   // that would delete many rows at once (or wipe a whole collection) is almost
   // certainly a bad refresh or bug, so we refuse it — no saved data is lost.
-  if (dels.length >= 5 || (cur.length === 0 && prev.length >= 3)) {
+  // A goal can have several measures that go together when the goal is deleted, so measures get a higher limit.
+  var bulk = kind === 'measure' ? 25 : 5, wipe = kind === 'measure' ? 25 : 3;
+  if (dels.length >= bulk || (cur.length === 0 && prev.length >= wipe)) {
     console.warn('[SmartGoals] safety: skipped bulk delete of ' + dels.length + ' ' + kind + ' record(s)');
     try { toast('Safety guard: skipped an unexpected bulk delete (' + dels.length + ' ' + kind + '). Your data is intact.'); } catch (e) {}
     return;
@@ -3793,6 +4038,7 @@ function syncDiff() {
   var _obBefore = {}; try { var _oB = outbox(); Object.keys(_oB).forEach(function (k) { _obBefore[k] = _oB[k].ts; }); } catch (e) {}
   try {
     diffById('saveGoal', 'deleteGoal', 'goal', DB.goals, _shadow.goals);
+    diffById('saveMeasure', 'deleteMeasure', 'measure', DB.measures, _shadow.measures);
     diffById('saveTask', 'deleteTask', 'task', DB.tasks, _shadow.tasks);
     diffById('saveReview', 'deleteReview', 'review', DB.reviews, _shadow.reviews);
     diffById('saveAdmin', 'removeAdmin', 'admin', DB.settings.admins, _shadow.settings.admins);
@@ -3833,7 +4079,7 @@ importData = function () { try { toast('Import is disabled in shared mode.'); } 
 // ── MOUNT / PUBLIC API ──
 // The two new database columns come from sql/ho-plan-new-measures.sql. Until it has been run, targets and ratings cannot be saved.
 function sgMigrateMsg(kind) {
-  var f = kind === 'sla' ? 'sql/ho-plan-new-sla.sql' : 'sql/ho-plan-new-measures.sql';
+  var f = kind === 'sla' ? 'sql/ho-plan-new-sla.sql' : (kind === 'goal' ? 'sql/ho-plan-new-goal-measures.sql' : 'sql/ho-plan-new-measures.sql');
   return 'A database update is needed first. Run ' + f + ' in Supabase, then refresh.';
 }
 function sgMigrateNotice() {
@@ -3841,6 +4087,7 @@ function sgMigrateNotice() {
   var need = [];
   if (!HAS_MEASURES) need.push('<code>sql/ho-plan-new-measures.sql</code> (targets and quality ratings)');
   if (!HAS_SLA) need.push('<code>sql/ho-plan-new-sla.sql</code> (the SLA answer)');
+  if (!HAS_GOAL_MEASURES) need.push('<code>sql/ho-plan-new-goal-measures.sql</code> (goal measures, which the score comes from)');
   el.hidden = !need.length;
   if (need.length) el.innerHTML = '<b>A database update is needed.</b> Run ' + need.join(' and ') + ' in the Supabase SQL editor. Until then those cannot be saved. Everything else works as before.';
 }
@@ -3882,6 +4129,7 @@ function mount() {
         categories: (snap.settings && snap.settings.categories) || []
       },
       goals:   snap.goals   || [],
+      measures: snap.measures || [],
       tasks:   snap.tasks   || [],
       reviews: snap.reviews || [],
       uiPrefs: loadUiPrefs()
@@ -4006,6 +4254,7 @@ try { window.selectDept = selectDept; } catch(e){}
 try { window.selectSettingsDept = selectSettingsDept; } catch(e){}
 try { window.selectDeptAndMember = selectDeptAndMember; } catch(e){}
 try { window.showPage = showPage; } catch(e){}
+try { window.openMeasureModal = openMeasureModal; window.saveMeasureForm = saveMeasureForm; window.deleteMeasureRow = deleteMeasureRow; window.sgAmRow = sgAmRow; window.sgAmRemoveRow = sgAmRemoveRow; window.sgAmSum = sgAmSum; } catch(e){}
 try { window.hpHowOpen = hpHowOpen; } catch(e){}
 try { window.switchRole = switchRole; } catch(e){}
 try { window.toggleDept = toggleDept; } catch(e){}
