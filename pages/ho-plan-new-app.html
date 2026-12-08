@@ -1158,14 +1158,7 @@
 #sg-app .rv-qb.on[data-v="C"], #sg-app .rv-q.q-C { background: #FEF3C7; border-color: #FCD34D; color: #92400E; }
 #sg-app .rv-qb.on[data-v="D"], #sg-app .rv-q.q-D { background: #FEE2E2; border-color: #FCA5A5; color: #991B1B; }
 #sg-app .rv-q { display: inline-grid; place-items: center; min-width: 28px; padding: 2px 8px; border-radius: 20px; border: 1px solid transparent; font-weight: 700; }
-#sg-app .rv-sl { display: inline-flex; gap: 4px; }
-#sg-app .rv-sb { height: 30px; padding: 0 9px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text2); font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
-#sg-app .rv-sb:hover:not(:disabled) { background: var(--brand-lt); border-color: var(--brand-border); }
-#sg-app .rv-sb:disabled { opacity: .5; cursor: default; }
-#sg-app .rv-sb.on[data-v="Yes"], #sg-app .rv-slav.y { background: #DCFCE7; border-color: #86EFAC; color: #166534; }
-#sg-app .rv-sb.on[data-v="No"], #sg-app .rv-slav.n { background: #FEE2E2; border-color: #FCA5A5; color: #991B1B; }
-#sg-app .rv-slav { display: inline-block; padding: 2px 9px; border-radius: 20px; border: 1px solid transparent; font-size: 12px; font-weight: 700; }
-#sg-app .rv-qb:focus-visible, #sg-app .rv-sb:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+#sg-app .rv-qb:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 #sg-app .rv-of { color: var(--text3); font-weight: 500; }
 #sg-app .sg-notice { margin: 0 0 12px; padding: 10px 14px; border-radius: 12px; background: #FEF3C7; border: 1px solid #FCD34D; color: #92400E; font-size: 13px; line-height: 1.5; }
 #sg-app .sg-notice[hidden] { display: none; }
@@ -1203,8 +1196,8 @@
   #sg-app .rv-lb, #sg-app .rv-f small { display: block; font-size: 10px; font-weight: 700; color: var(--text3); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 2px; }
   #sg-app .rv-mg .rv-row { padding: 12px 14px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
   #sg-app .rv-mg .rv-row > .rv-f:nth-child(4) { grid-column: 1 / -1; }
-  #sg-app .rv-qs, #sg-app .rv-sl { display: flex; width: 100%; }
-  #sg-app .rv-qb, #sg-app .rv-sb { flex: 1; height: 36px; }
+  #sg-app .rv-qs { display: flex; width: 100%; }
+  #sg-app .rv-qb { flex: 1; height: 36px; }
   #sg-app .rv-info { grid-template-columns: minmax(0, 1fr); }
   #sg-app .rv-bar-r { grid-template-columns: minmax(0, 1fr) 46px; }
   #sg-app .rv-bar-t { grid-column: 1 / -1; order: 3; }
