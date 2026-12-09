@@ -2030,7 +2030,7 @@ async function getPageHtml(page) {
     // which looks like a broken page rather than a cached one. Hosting already
     // sends no-cache for HTML, so in production this costs a 304 and nothing
     // more; locally it is the difference between seeing an edit and not.
-    const res  = await fetch(`pages/${page}.html?v=2026-12-04d`, { cache: "no-cache" });
+    const res  = await fetch(`pages/${page}.html?v=2026-12-09c`, { cache: "no-cache" });
     const html = await res.text();
     return html;
 }
@@ -3159,7 +3159,7 @@ async function initHomePage() {
     // Field snapshot: headline numbers from the Field Review System
     renderHomeFacts();
 
-    // Review Pulse: this month's HO Plan & Review and Field Review completion
+    // Review Pulse: HO Plan & Review and Field Review completion (this month, or the month picked in its head)
     renderHomePulse();
 
     // Local weather: the banner's sky follows it (refreshed every 30 minutes while Home is open)
@@ -3390,20 +3390,29 @@ async function renderHomeFacts() {
 }
 
 /* ── Home: Review Pulse ─────────────────────────────────────────────────
-   This calendar month's planning and review completion, as four cards. Each card
+   One month's planning and review completion, as four cards. The month picker in
+   the head offers this month (the default on every Home visit) and the 11 before
+   it; past months are counted against today's team lists. Each card
    splits its whole team into three groups (red / amber / green) that add up to
    the total; Admins can click a number to see the people in that group.
      HO Monthly Plan      0 tasks · 1–10 tasks · more than 10 tasks
      HO Monthly Review    not filled · filled, not fully scored by manager · every goal scored by manager
      Field Weekly Review  0 weeks Done · some weeks · all weeks so far   (Weekly Summary rule)
      Field Monthly Review not filled / incomplete · waiting for manager · done   (Monthly Summary rule)
-   Shared snapshot: the result is saved in home_pulse (Field Review project) and
-   reused by everyone for 30 minutes, so only one visit in 30 minutes reads the
-   review tables. Without that table each visitor works it out (10-minute page cache). */
+   Shared snapshot: the result is saved in home_pulse (Field Review project, one row
+   per month) and reused by everyone for 30 minutes, so only one visit in 30 minutes
+   reads the review tables for a month. Without that table each visitor works it
+   out (10-minute page cache per month). */
 const PULSE_TTL = 30 * 60 * 1000;
 const PULSE_VERSION = 3;   // bump when the saved shape or rules change, so old snapshots are recomputed
-let homePulseCache = null;
+const PULSE_BACK = 12;     // months in the picker: this one and the 11 before it
+let homePulseCache = {};   // 'YYYYMM' -> { t, data }
+let homePulseShown = null; // the month's data now on screen (the Admin pop-up reads it)
+let homePulseSeq = 0;      // counts loads, so a slow answer for an earlier pick is dropped
 const PULSE_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const pulseYm = (y, m) => String(y) + String(m).padStart(2, "0");
+const pulseThisYm = () => { const n = new Date(); return pulseYm(n.getFullYear(), n.getMonth() + 1); };
+const pulseLabel = (ym) => `${PULSE_MONTHS[Number(String(ym).slice(4, 6)) - 1] || ""} ${String(ym).slice(0, 4)}`;
 
 async function loadHoPulse(y, m) {
     const sb = window.SG_SUPA && window.SG_SUPA._client;
@@ -3473,7 +3482,7 @@ async function loadHoPulse(y, m) {
         const n = taskCount[k] || 0;
         plan[n === 0 ? "zero" : (n <= 10 ? "few" : "many")].push({ ...p, note: n + (n === 1 ? " task" : " tasks") });
         const b = best[k];
-        if (!b) review.none.push({ ...p, note: "No review this month" });
+        if (!b) review.none.push({ ...p, note: `No ${month} review` });
         else if (b.st === 2) review.mgr.push({ ...p, note: `All ${b.total} goal rows scored by manager` });
         else review.self.push({ ...p, note: b.total ? `${b.scored} of ${b.total} goal rows scored by manager` : "Filled, no goal rows yet" });
     });
@@ -3482,9 +3491,8 @@ async function loadHoPulse(y, m) {
     return { members: people.size, plan, review };
 }
 
-async function loadHomePulse() {
-    const now = new Date(), y = now.getFullYear(), m = now.getMonth() + 1;
-    const ym = String(y) + String(m).padStart(2, "0");
+async function loadHomePulse(ym) {
+    const y = Number(ym.slice(0, 4)), m = Number(ym.slice(4, 6));
     const fsb = window.posSupabase;
     let snap = null;
     if (fsb) {
@@ -3524,7 +3532,8 @@ function homePulseCards(d) {
     }
     if (d.field && d.field.people > 0 && d.field.weekGroups) {
         const f = d.field, n = f.people, wk = (f.weeks || []).length;
-        if (wk) cards.push({ id: "fWeek", team: "field", title: "Field Weekly Review", sub: `${wk} week${wk > 1 ? "s" : ""} so far this month · ${n} PO · PM · DM`, total: n, groups: f.weekGroups,
+        const when = String(d.ym) === pulseThisYm() ? "so far this month" : `in ${mon}`;
+        if (wk) cards.push({ id: "fWeek", team: "field", title: "Field Weekly Review", sub: `${wk} week${wk > 1 ? "s" : ""} ${when} · ${n} PO · PM · DM`, total: n, groups: f.weekGroups,
             segs: [["none", "red", "completed 0 weeks"], ["some", "amber", "completed some weeks"], ["all", "green", `completed all ${wk} week${wk > 1 ? "s" : ""}`]] });
         cards.push({ id: "fMon", team: "field", title: "Field Monthly Review", sub: `${mon} review · ${n} PO · PM · DM`, total: n, groups: f.monthGroups,
             segs: [["none", "red", "not filled / incomplete"], ["partial", "amber", "filled, waiting for manager"], ["done", "green", "filled and reviewed by manager"]] });
@@ -3532,21 +3541,78 @@ function homePulseCards(d) {
     return cards;
 }
 
+// The month picker: this month first, then the 11 before it. Filled once per Home visit.
+function fillPulseMonths(sel) {
+    if (!sel || sel.options.length) return;
+    const n = new Date();
+    let y = n.getFullYear(), m = n.getMonth() + 1;
+    const opts = [];
+    for (let i = 0; i < PULSE_BACK; i++) {
+        const ym = pulseYm(y, m);
+        opts.push(`<option value="${ym}">${pulseLabel(ym)}</option>`);
+        if (--m < 1) { m = 12; y--; }
+    }
+    sel.innerHTML = opts.join("");
+    sel.value = pulseThisYm();
+}
+
+function wirePulse(box, grid, sel) {
+    // Clicking anywhere on the head opens / closes the cards, except on the month picker.
+    const head = document.getElementById("homePulseHead") || document.getElementById("homePulseToggle");
+    const toggle = document.getElementById("homePulseToggle");
+    if (head && !head.dataset.wired) {
+        head.dataset.wired = "1";
+        head.addEventListener("click", (e) => {
+            if (e.target.closest("select")) return;
+            const open = !box.classList.contains("is-open");
+            box.classList.toggle("is-open", open);
+            grid.hidden = !open;
+            if (toggle) toggle.setAttribute("aria-expanded", String(open));
+        });
+    }
+    if (sel && !sel.dataset.wired) {
+        sel.dataset.wired = "1";
+        sel.addEventListener("change", () => renderHomePulse());
+    }
+}
+
 async function renderHomePulse() {
     const box = document.getElementById("homePulse"), grid = document.getElementById("homePulseGrid");
     if (!box || !grid) return;
+    const sel = document.getElementById("homePulseMonth");
+    fillPulseMonths(sel);
+    wirePulse(box, grid, sel);
+    const ym = (sel && sel.value) || pulseThisYm();
+    const seq = ++homePulseSeq;
+    const first = box.hidden;                       // the first load on this visit: nothing on screen yet
+    const peek = document.getElementById("homePulsePeek"), upd = document.getElementById("homePulseUpd");
+    if (!first) {
+        box.classList.add("is-loading");
+        if (upd) upd.textContent = `Loading ${pulseLabel(ym)}…`;
+    }
+    let d = null;
     try {
-        if (!homePulseCache || Date.now() - homePulseCache.t > 10 * 60 * 1000) {
-            homePulseCache = { t: Date.now(), data: await loadHomePulse() };
+        const c = homePulseCache[ym];
+        if (c && Date.now() - c.t <= 10 * 60 * 1000) d = c.data;
+        else {
+            d = await loadHomePulse(ym);
+            if (d) homePulseCache[ym] = { t: Date.now(), data: d };
         }
     } catch (err) {
         console.warn("Review Pulse not loaded:", err);
+    }
+    if (seq !== homePulseSeq || !document.body.contains(box)) return;   // a later pick (or another page) took over
+    box.classList.remove("is-loading");
+    const cards = d ? homePulseCards(d) : [];
+    if (!cards.length) {
+        if (first) return;                          // keep the block hidden, as before
+        homePulseShown = null;
+        grid.innerHTML = `<div class="hm-pulse-empty">Could not load the Review Pulse for ${escHtml(pulseLabel(ym))}. Pick the month again to retry.</div>`;
+        if (peek) peek.innerHTML = `<span class="hm-peek">No data for ${escHtml(pulseLabel(ym))}</span>`;
+        if (upd) upd.textContent = "";
         return;
     }
-    const d = homePulseCache.data;
-    if (!d || !document.body.contains(box)) return;
-    const cards = homePulseCards(d);
-    if (!cards.length) return;
+    homePulseShown = d;
 
     const fmt = (v) => Number(v || 0).toLocaleString("en-IN");
     const canOpen = currentRole === "Admin";
@@ -3564,33 +3630,21 @@ async function renderHomePulse() {
             + `<div class="hm-pc-stats">${stats}</div><div class="hm-pc-bar" aria-hidden="true">${bar}</div></article>`;
     }).join("");
 
-    const [yy, mm] = [Number(String(d.ym).slice(0, 4)), Number(String(d.ym).slice(4, 6))];
-    document.getElementById("homePulseWhen").textContent = `${PULSE_MONTHS[mm - 1] || ""} ${yy}`;
     const at = d.at ? new Date(d.at) : null;
-    document.getElementById("homePulseUpd").textContent = (at && !isNaN(at)
+    if (upd) upd.textContent = (at && !isNaN(at)
         ? "Updated " + at.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit", hour12: true }) : "")
         + (canOpen ? " · click a number to see who" : "");
 
     // Collapsed by default (every visit). While closed, the head shows one small
     // red / amber / green bar per card; clicking the head opens the four cards.
     const short = { hoPlan: "HO Plan", hoRev: "HO Review", fWeek: "Field Weekly", fMon: "Field Monthly" };
-    document.getElementById("homePulsePeek").innerHTML = cards.map(c => {
+    if (peek) peek.innerHTML = cards.map(c => {
         const bar = c.segs.map(s => {
             const n = (c.groups[s[0]] || []).length;
             return n ? `<i class="is-${s[1]}" style="flex:${n}"></i>` : "";
         }).join("");
         return `<span class="hm-peek">${escHtml(short[c.id] || c.title)}<span class="hm-peek-bar">${bar}</span></span>`;
     }).join("");
-    const toggle = document.getElementById("homePulseToggle");
-    if (toggle && !toggle.dataset.wired) {
-        toggle.dataset.wired = "1";
-        toggle.addEventListener("click", () => {
-            const open = !box.classList.contains("is-open");
-            box.classList.toggle("is-open", open);
-            grid.hidden = !open;
-            toggle.setAttribute("aria-expanded", String(open));
-        });
-    }
     box.hidden = false;
 
     if (canOpen && !grid.dataset.wired) {
@@ -3599,7 +3653,7 @@ async function renderHomePulse() {
             const btn = e.target.closest("[data-pulse]");
             if (!btn) return;
             const [cid, seg] = btn.dataset.pulse.split("|");
-            const card = homePulseCards(homePulseCache.data).find(c => c.id === cid);
+            const card = homePulseShown && homePulseCards(homePulseShown).find(c => c.id === cid);
             const s = card && card.segs.find(x => x[0] === seg);
             if (card && s) openPulseList(card, s);
         });

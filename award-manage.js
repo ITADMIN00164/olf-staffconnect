@@ -1136,9 +1136,9 @@ function canAddDetails() {
 
 function renderNameCell(index) {
   const r = currentRecords[index];
-  // Under the name: a teacher's mobile and school; for Top Clusters, the cluster head's mobile,
+  // Under the name: a teacher's mobile, school and block; for Top Clusters, the cluster head's mobile,
   // cluster (Circle name) and block, since a cluster award is for the cluster, not a school.
-  const parts = isClusterAward(r) ? [r.mobile, r.circleName, r.blockName] : [r.mobile, r.schoolName];
+  const parts = isClusterAward(r) ? [r.mobile, r.circleName, r.blockName] : [r.mobile, r.schoolName, r.blockName];
   const sub = parts.filter(v => !blankVal(v)).map(esc).join(" · ");
   const miss = missingDetails(r);
   let note = "";

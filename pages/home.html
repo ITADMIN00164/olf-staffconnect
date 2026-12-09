@@ -46,16 +46,18 @@
          Happening next). On narrow screens both fold into one column in that order. ── -->
     <div class="hm-dash">
         <div class="hm-main">
-            <!-- ── Review Pulse: this month's HO Plan & Review and Field Review completion, four cards (app.js renderHomePulse) ── -->
+            <!-- ── Review Pulse: a chosen month's HO Plan & Review and Field Review completion, four cards (app.js renderHomePulse) ── -->
             <section class="hm-pulse" id="homePulse" aria-label="Review Pulse" hidden>
-                <!-- Collapsed by default: the head is the toggle; while closed it shows a small split bar per card -->
-                <button type="button" class="hm-pulse-head" id="homePulseToggle" aria-expanded="false" aria-controls="homePulseGrid">
+                <!-- Collapsed by default: clicking the head (or the arrow button) opens it; while closed it shows a small
+                     split bar per card. The month picker sits in the head; app.js fills it with this month and the 11 before. -->
+                <div class="hm-pulse-head" id="homePulseHead">
                     <span class="hm-pulse-ico" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 12h4l2.5-6 5 12 2.5-6h4"/></svg></span>
-                    <span class="hm-pulse-title">Review Pulse<small id="homePulseWhen"></small></span>
+                    <span class="hm-pulse-title">Review Pulse</span>
+                    <select class="hm-pulse-month" id="homePulseMonth" aria-label="Review Pulse month"></select>
                     <span class="hm-pulse-peek" id="homePulsePeek" aria-hidden="true"></span>
                     <span class="hm-pulse-upd" id="homePulseUpd"></span>
-                    <span class="hm-pulse-chev" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span>
-                </button>
+                    <button type="button" class="hm-pulse-chev" id="homePulseToggle" aria-expanded="false" aria-controls="homePulseGrid" aria-label="Show or hide the Review Pulse cards"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+                </div>
                 <div class="hm-pulse-grid" id="homePulseGrid" hidden></div>
             </section>
 
@@ -447,15 +449,30 @@ html[data-theme="dark"] .hm .upcoming-card { border-color: var(--hairline); box-
 }
 .hm-pulse[hidden] { display: none; }
 .hm-pulse-head {
-    display: flex; align-items: center; gap: 10px; width: 100%; padding: 12px 16px 11px 14px;
+    display: flex; align-items: center; gap: 10px; width: 100%; box-sizing: border-box; padding: 12px 16px 11px 14px;
     font: inherit; color: inherit; text-align: left; cursor: pointer; border: 0;
     background: linear-gradient(90deg, rgba(124,58,237,.07), rgba(14,165,233,.04));
 }
-.hm-pulse-head:focus-visible { outline: 2px solid #8B5CF6; outline-offset: -2px; border-radius: 18px; }
+.hm-pulse-chev:focus-visible { outline: 2px solid #8B5CF6; outline-offset: 2px; }
+/* month picker: a small chip in the head (the list that opens is olf-select's themed one) */
+.hm-pulse-month {
+    flex: none; height: 26px; padding: 0 26px 0 10px; border-radius: 8px; cursor: pointer;
+    -webkit-appearance: none; appearance: none;
+    font: inherit; font-size: 11.5px; font-weight: 700; letter-spacing: .01em; color: #6D28D9;
+    border: 1px solid rgba(124,58,237,.22);
+    background: rgba(255,255,255,.75) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238B5CF6' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 8px center / 12px;
+    transition: border-color .15s, box-shadow .15s;
+}
+.hm-pulse-month:hover { border-color: rgba(124,58,237,.45); }
+.hm-pulse-month:focus-visible { outline: none; border-color: #8B5CF6; box-shadow: 0 0 0 3px rgba(139,92,246,.18); }
+/* while another month loads */
+.hm-pulse-peek, .hm-pulse-grid { transition: opacity .15s; }
+.hm-pulse.is-loading .hm-pulse-peek, .hm-pulse.is-loading .hm-pulse-grid { opacity: .4; pointer-events: none; }
+.hm-pulse-empty { grid-column: 1 / -1; padding: 18px; text-align: center; font-size: 12.5px; font-weight: 600; color: var(--text-faint, #7A8599); }
 .hm-pulse.is-open .hm-pulse-head { border-bottom: 1px solid rgba(15,23,42,.07); }
 .hm-pulse-grid[hidden] { display: none; }
-.hm-pulse-chev { width: 28px; height: 28px; flex: none; display: grid; place-items: center; border-radius: 9px;
-    color: var(--text-soft, #475467); background: rgba(15,23,42,.05); transition: background .15s; }
+.hm-pulse-chev { width: 28px; height: 28px; flex: none; display: grid; place-items: center; border-radius: 9px; padding: 0; border: 0; cursor: pointer;
+    font: inherit; color: var(--text-soft, #475467); background: rgba(15,23,42,.05); transition: background .15s; }
 .hm-pulse-chev svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; transition: transform .25s ease; }
 .hm-pulse-head:hover .hm-pulse-chev { background: rgba(124,58,237,.12); color: #6D28D9; }
 .hm-pulse.is-open .hm-pulse-chev svg { transform: rotate(180deg); }
@@ -520,6 +537,8 @@ button.hm-pc-stat .hm-pc-num b { text-decoration: underline; text-decoration-col
 .hm-pl-empty { padding: 24px; text-align: center; color: var(--text-faint, #7A8599); font-size: 13px; }
 
 html[data-theme="dark"] .hm-pulse-head { border-bottom-color: var(--hairline); }
+html[data-theme="dark"] .hm-pulse-month { color: #C4B5FD; background-color: rgba(255,255,255,.06); border-color: rgba(196,181,253,.25); }
+html[data-theme="dark"] .hm-pulse-month:hover { border-color: rgba(196,181,253,.5); }
 html[data-theme="dark"] .hm-pc { border-color: var(--hairline); border-top-color: var(--tc); }
 html[data-theme="dark"] .hm-pc { --r: #FB7185; --a: #FBBF24; --g: #4ADE80; }
 
