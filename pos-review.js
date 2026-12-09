@@ -200,7 +200,20 @@
     }
   }
 
-  /* ---------- org structure (assignments + locations), cached per page load ---------- */
+  /* ---------- org structure (people + locations), cached per page load ----------
+     People come from the Employees page (Dec 2026): Active Program Implementation
+     staff with their districts and blocks, built by emp-locations.js in the same
+     shape as the old assignments table. A person with no blocks covers the whole
+     district. The old table is only read if the Employees list can't be loaded;
+     set PEOPLE_FROM_EMPLOYEES to false to go back to it entirely. */
+  var PEOPLE_FROM_EMPLOYEES = true;
+  async function loadPeople() {
+    if (PEOPLE_FROM_EMPLOYEES && window.EmpLocations && window.EmpLocations.fieldTeam) {
+      try { return await window.EmpLocations.fieldTeam(); }
+      catch (err) { console.warn("Field Review: could not read the Employees page, using the assignments table", err); }
+    }
+    return fetchAll(function () { return db().from("assignments").select("*").eq("status", "active"); });
+  }
   var ORG = null;
   async function loadOrg(force) {
     if (ORG && !force) return ORG;
@@ -208,7 +221,7 @@
       fetchAll(function () { return db().from("states").select("id,name"); }),
       fetchAll(function () { return db().from("districts").select("id,name,state_id,division"); }),
       fetchAll(function () { return db().from("blocks").select("id,name,district_id"); }),
-      fetchAll(function () { return db().from("assignments").select("*").eq("status", "active"); })
+      loadPeople()
     ]);
     var stateById = {}; r[0].forEach(function (s) { stateById[s.id] = s.name; });
     var distById = {}, distByKey = {};

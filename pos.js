@@ -20,8 +20,26 @@ const posData = {
     districts: [],
     blocks: [],
     assignments: [],
+    team: null,          // the field team from the Employees page (see posFieldTeam() below)
     loaded: false
 };
+
+/* The field team, from the Employees page (Dec 2026).
+   Field Review now takes people - who is a PO / PM / DM / COO, their districts
+   and blocks - from the Employees page (emp-locations.js builds the list in the
+   shape of the old assignments table). Every tool on this page that looks people
+   up - name mapping, academic plan, targets - uses it. The Assignments tab still
+   shows the old table as it was, for reference, until it is removed.
+   Falls back to the old table if the Employees list could not be loaded. */
+async function posLoadFieldTeam() {
+    try {
+        posData.team = (window.EmpLocations && window.EmpLocations.fieldTeam) ? await window.EmpLocations.fieldTeam(true) : null;
+    } catch (err) {
+        console.warn("Org Admin: could not read the field team from the Employees page; using the assignments table", err);
+        posData.team = null;
+    }
+}
+function posFieldTeam() { return posData.team || posData.assignments; }
 
 let posActiveTopTab = "dashboard"; // "dashboard" | "admin"
 let posActiveTab = "locations";    // sub-tab within admin: "locations" | "assignments"
@@ -181,6 +199,7 @@ async function loadAll() {
 
         renderBlocksTable();
         renderAssignmentsTable();
+        await posLoadFieldTeam();
     } catch (err) {
         console.error("Org Admin load failed:", err);
         setMeta("posLocMeta", "Failed to load.");
@@ -275,7 +294,7 @@ function renderAssignmentsTable() {
     }
 
     const activeCount = posData.assignments.filter(a => a.status !== "resigned").length;
-    setMeta("posAssignMeta", `${activeCount} active assignment${activeCount === 1 ? "" : "s"}`);
+    setMeta("posAssignMeta", `${activeCount} active assignment${activeCount === 1 ? "" : "s"} · old list, kept for reference - Field Review now takes people from the Employees page`);
 }
 
 /* ====================================
@@ -1823,7 +1842,7 @@ function aliasSquash(s) { return String(s || "").toLowerCase().replace(/[^a-z]/g
 function suggestAssignment(sourceName) {
     const st = aliasTokens(sourceName), sq = aliasSquash(sourceName);
     if (!st.length) return null;
-    const live = posData.assignments.filter(a => a.status !== "resigned");
+    const live = posFieldTeam().filter(a => a.status !== "resigned");
 
     for (const a of live) {                                   // exact, ignoring case/punctuation
         if (aliasTokens(a.name).join(" ") === st.join(" ")) return a;
@@ -1893,7 +1912,7 @@ async function resolveNames(source, names, counts) {
 }
 
 function aliasEmpOptions() {
-    return posData.assignments
+    return posFieldTeam()
         .filter(a => a.status !== "resigned")
         .sort((a, b) => a.name.localeCompare(b.name))
         .map(a => `<option value="${escHtml(a.emp_id)}">${escHtml(a.name)} (${escHtml(a.emp_id)})</option>`)
@@ -1985,7 +2004,7 @@ async function saveAliases() {
 
     if (clashes.length) {
         const byId = {};
-        posData.assignments.forEach(a => { byId[String(a.emp_id || "").trim().toUpperCase()] = a.name; });
+        posData.assignments.concat(posFieldTeam()).forEach(a => { byId[String(a.emp_id || "").trim().toUpperCase()] = a.name; });
         const detail = clashes.map(([emp, names]) =>
             `${byId[String(emp).trim().toUpperCase()] || emp} (${emp})\n    ${names.join("\n    ")}`
         ).join("\n\n");
@@ -2046,7 +2065,7 @@ function renderAliasTable() {
     });
 
     const byId = {};
-    posData.assignments.forEach(a => { byId[String(a.emp_id || "").trim().toUpperCase()] = a.name; });
+    posData.assignments.concat(posFieldTeam()).forEach(a => { byId[String(a.emp_id || "").trim().toUpperCase()] = a.name; });
 
     const bad = Object.values(dupe).filter(v => v.length > 1).length;
     setMeta("posAliasMeta", `${aliasRows.length} mapping${aliasRows.length === 1 ? "" : "s"}`
@@ -2674,7 +2693,7 @@ function openAcadModal(id = null) {
     const r = id ? acadRows.find(x => x.id === id) : null;
     document.getElementById("posAcadModalTitle").textContent = r ? "Edit exam" : "Add exam";
     const poList = document.getElementById("posAcadPoList");
-    poList.innerHTML = posData.assignments.filter(a => a.designation === "PO")
+    poList.innerHTML = posFieldTeam().filter(a => a.designation === "PO")
         .map(a => `<option value="${escHtml(a.emp_id)}">${escHtml(a.name)}</option>`).join("");
     const dsel = document.getElementById("posAcadDistrict");
     dsel.innerHTML = '<option value="">Select…</option>' + posData.districts.map(d => d.name).sort()
@@ -2696,7 +2715,7 @@ function openAcadModal(id = null) {
 }
 function onAcadPoIdChange() {
     const id = document.getElementById("posAcadPoId").value.trim();
-    const a = posData.assignments.find(x => x.emp_id === id);
+    const a = posFieldTeam().find(x => x.emp_id === id);
     if (a) document.getElementById("posAcadPoName").value = a.name;
 }
 function closeAcadModal() { document.getElementById("posAcadModal").classList.remove("open"); acadEditingId = null; }
@@ -2976,7 +2995,7 @@ function tgtBlockCheck(rows) {
         const dist = posData.districts.find(d => nd(d.name) === dk);
         const dBlocks = dist ? posData.blocks.filter(b => b.district_id === dist.id).map(b => nb(b.name)) : [];
         const cand = byDist[dk].map(r => {
-            const a = posData.assignments.find(x => x.emp_id === r.po_id);
+            const a = posFieldTeam().find(x => x.emp_id === r.po_id);
             const blocks = a ? (a.assigned_blocks || []).map(nb).filter(b => dBlocks.includes(b)) : [];
             return { r, a, blocks };
         }).sort((x, y) => y.blocks.length - x.blocks.length);
@@ -3088,7 +3107,7 @@ async function uploadTargets() {
         json.forEach((r, i) => {
             const poId = String(r["PO ID"] || "").trim();
             if (!poId && expected.every(h => String(r[h] || "").trim() === "")) return;   // blank line
-            const a = posData.assignments.find(x => x.emp_id === poId);
+            const a = posFieldTeam().find(x => x.emp_id === poId);
             if (a && a.designation !== "PO") { skipped.push(`${poId} ${a.name} (${a.designation})`); return; }
             const o = { year, month };
             TGT_TEXT.forEach(c => { o[c.db] = String(r[c.excel] || "").trim(); });
@@ -3199,7 +3218,7 @@ function openTgtModal(id = null) {
     tgtEditingId = id;
     const r = id ? tgtRows.find(x => x.id === id) : null;
     document.getElementById("posTgtModalTitle").textContent = (r ? "Edit targets · " : "Add PO · ") + tgtCurLabel();
-    document.getElementById("posTgtPoList").innerHTML = posData.assignments.filter(a => a.designation === "PO")
+    document.getElementById("posTgtPoList").innerHTML = posFieldTeam().filter(a => a.designation === "PO")
         .map(a => `<option value="${escHtml(a.emp_id)}">${escHtml(a.name)}</option>`).join("");
     const dsel = document.getElementById("posTgtDistrict");
     dsel.innerHTML = '<option value="">Select…</option>' + posData.districts.map(d => d.name).sort().map(n => `<option value="${escHtml(n)}">${escHtml(n)}</option>`).join("");
@@ -3214,7 +3233,7 @@ function openTgtModal(id = null) {
     document.getElementById("posTgtModal").classList.add("open");
 }
 function onTgtPoIdChange() {
-    const a = posData.assignments.find(x => x.emp_id === document.getElementById("posTgtPoId").value.trim());
+    const a = posFieldTeam().find(x => x.emp_id === document.getElementById("posTgtPoId").value.trim());
     if (a) document.getElementById("posTgtPoName").value = a.name;
 }
 function closeTgtModal() { document.getElementById("posTgtModal").classList.remove("open"); tgtEditingId = null; }
@@ -3654,7 +3673,7 @@ async function uploadQyTargets() {
             text.forEach(c => { o[c.db] = String(r[c.excel] || "").trim(); });
             if (level === "PO") {
                 if (!o.po_id) { bad.push(`Row ${i + 2}: PO ID is empty`); return; }
-                const a = posData.assignments.find(x => x.emp_id === o.po_id);
+                const a = posFieldTeam().find(x => x.emp_id === o.po_id);
                 if (a && a.designation !== "PO") { skipped.push(`${o.po_id} ${a.name} (${a.designation})`); return; }
             } else {
                 const known = distNames.get(o.district.replace(/\s+/g, " ").toLowerCase());

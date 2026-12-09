@@ -80,7 +80,11 @@ let newsRefreshInterval = null;
  * @param {Object} details  - action-specific payload (see callers below)
  */
 async function logAudit(action, details = {}) {
-    if (String(action).startsWith("employee-")) { orgGeography = null; staffDirectory = null; }
+    if (String(action).startsWith("employee-")) {
+        orgGeography = null; staffDirectory = null;
+        // Field Review takes its people from the Employees list: read it again next time
+        try { window.EmpLocations?.invalidate?.(); window.FTRDashboard?.orgChanged?.(); } catch (err) { console.warn(err); }
+    }
     try {
         await addDoc(collection(db, "audittrail"), {
             action,
@@ -1564,6 +1568,46 @@ window.olfStaffDirectory = async function () {
     list.sort((a, b) => a.name.localeCompare(b.name));
     staffDirectory = list;
     return list;
+};
+
+/* ====================================
+   LOCATION CHANGES FROM THE LOCATIONS TAB
+
+   emp-locations.js renames a state, district or block in the one list of
+   places, and every Employees record that holds the old name has to follow
+   it. It hands over just the fields that change ({ id, name, before,
+   changed }); each is written with merge, so nothing else on the record is
+   touched, and logged like any other edit. IT Admin only - the tab hides
+   the buttons from everyone else, and this checks again.
+==================================== */
+window.olfPatchEmployees = async function (patches, source) {
+    if (!isItAdmin()) throw new Error("Only IT Admin can change locations.");
+    const done = [], failed = [];
+    for (const p of patches || []) {
+        if (!p || !p.id || !p.changed || !Object.keys(p.changed).length) continue;
+        try {
+            await setDoc(doc(db, "Employees", p.id), p.changed, { merge: true });
+            await logAudit("employee-edited", {
+                employeeId:    p.id,
+                employeeName:  p.name || p.id,
+                source:        source || "locations-tab",
+                changedFields: Object.keys(p.changed).map(k => ({
+                    field: k,
+                    from:  String((p.before || {})[k] ?? ""),
+                    to:    String(p.changed[k] ?? "")
+                }))
+            });
+            done.push(p.id);
+        } catch (err) {
+            console.error("Location update failed for", p.id, err);
+            failed.push(`${p.name || p.id} (${p.id}): ${err.message}`);
+        }
+    }
+    // The Employees table on screen shows the old names until it is read again.
+    if (done.length && document.getElementById("employeeTable")) {
+        try { await loadEmployees(); } catch (err) { console.warn(err); }
+    }
+    return { done, failed };
 };
 
 /* Strictly 100% read-only fetch of full Employees records for Team Performance */
@@ -3709,6 +3753,9 @@ async function initEmployeesPage() {
         });
     }
 
+    // Employees | Locations tabs (emp-locations.js)
+    if (window.EmpLocations) window.EmpLocations.init();
+
     await loadEmployees();
 }
 
@@ -4648,7 +4695,24 @@ function buildModalForm(empData = {}, isEdit = false) {
     const remaining = schemaFields.filter(f => f.key !== "Name");
     let pending = null;
 
+    // State / Division / District / Block are picked from the Locations list
+    // (emp-locations.js), never typed. The picker writes the four hidden inputs
+    // below, which saveEmployee() reads like any other field. Without the
+    // script the old text boxes are used.
+    const GEO_KEYS = ["State", "Division", "District", "Block"];
+    const useGeo   = !!(window.EmpLocations && window.EmpLocations.mountPicker);
+
     for (const field of remaining) {
+        if (useGeo && GEO_KEYS.includes(field.key)) {
+            if (field.key !== "State") continue;          // the picker covers all four
+            if (pending) { html += `<div class="form-row">${fieldHtml(pending, empData)}</div>`; pending = null; }
+            html += `<div class="form-row form-row-full"><div class="form-group">
+                <label>Where they work</label>
+                <div id="empGeoPicker" class="geo-host"></div>
+                ${GEO_KEYS.map(k => `<input type="hidden" id="field__${k}" data-fieldkey="${k}" value="${escHtml(String(empData[k] ?? ""))}">`).join("")}
+            </div></div>`;
+            continue;
+        }
         if (field.multiline) {
             if (pending) {
                 html += `<div class="form-row">${fieldHtml(pending, empData)}</div>`;
@@ -4667,6 +4731,7 @@ function buildModalForm(empData = {}, isEdit = false) {
     if (pending) html += `<div class="form-row">${fieldHtml(pending, empData)}</div>`;
 
     modalBody.innerHTML = html;
+    if (useGeo) window.EmpLocations.mountPicker(document.getElementById("empGeoPicker"), empData);
 
     const saveBtn = document.getElementById("saveEmployeeBtn");
     if (saveBtn) {
@@ -5011,6 +5076,18 @@ async function handleExcelUpload(e) {
 
         const dataRows   = rows.slice(1).filter(r => r.some(c => String(c).trim() !== ""));
         const errors     = [];
+
+        // State / Division / District / Block must be names from the Locations list
+        // (emp-locations.js). Spelling is put right; unknown names stop the upload.
+        let geo = null;
+        if (window.EmpLocations?.master && ["State", "Division", "District", "Block"].some(k => headers.includes(k))) {
+            try { geo = await window.EmpLocations.master(); }
+            catch (err) {
+                await showAppAlert({ title: "Upload stopped", type: "error",
+                    message: err.message + "\n\nThe State / District / Block columns can't be checked, so nothing was written." });
+                return;
+            }
+        }
         const seenInFile = new Set();
         const toAdd      = [];
         const toUpdate   = [];
@@ -5055,6 +5132,17 @@ async function handleExcelUpload(e) {
                 obj["Status"] = STATUS_VALUES.find(v => v.toLowerCase() === status.toLowerCase());
             }
 
+            let geoFixed = {};
+            if (geo) {
+                const g = geo.checkRow(obj);
+                if (g.errors.length) {
+                    errors.push(`Row ${rowNum} (${empId}): ${g.errors.join("; ")}`);
+                    return;
+                }
+                geoFixed = g.fixed;
+                Object.keys(geoFixed).forEach(k => { if (headers.includes(k) && geoFixed[k]) obj[k] = geoFixed[k]; });
+            }
+
             // Only recognised columns are written; anything else in the file is
             // ignored (the admin was warned about those above).
             const fields = {};
@@ -5062,6 +5150,10 @@ async function handleExcelUpload(e) {
                 if (col === "Employee ID") return;
                 if (!headers.includes(col)) return;
                 fields[col] = obj[col];
+            });
+            // State / Division worked out from the districts, when the file has no column for them
+            Object.keys(geoFixed).forEach(k => {
+                if (!headers.includes(k) && geoFixed[k] && expectedCols.includes(k)) fields[k] = geoFixed[k];
             });
 
             const current = existing.get(empId);
@@ -5235,6 +5327,18 @@ async function saveEmployee() {
         const empIdInput = document.getElementById("field__empId");
         const empId      = empIdInput?.value.trim();
         if (!empId) { notify("Employee ID is required.", "error"); return; }
+
+        // A place that is not in the Locations list cannot be saved (see emp-locations.js)
+        const geoProblems = window.EmpLocations?.pickerProblems ? window.EmpLocations.pickerProblems() : [];
+        if (geoProblems.length) {
+            await showAppAlert({
+                title:   "Fix the places first",
+                message: "These are on the record but not in the list of places. Take them off in the form, or ask IT Admin to add them under Employees › Locations.",
+                type:    "error",
+                list:    geoProblems
+            });
+            return;
+        }
 
         const employeeData = {};
         document.querySelectorAll("#modalBody input[data-fieldkey], #modalBody textarea[data-fieldkey], #modalBody select[data-fieldkey]").forEach(input => {

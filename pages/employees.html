@@ -12,10 +12,10 @@
             </div>
         </div>
         <div class="pg-hero-actions header-actions">
-            <button class="pg-btn" id="orgChartBtn" title="View the reporting structure">
+            <button class="pg-btn emp-only" id="orgChartBtn" title="View the reporting structure">
                 <svg class="pg-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="5" rx="1.2"/><rect x="3" y="16" width="6" height="5" rx="1.2"/><rect x="15" y="16" width="6" height="5" rx="1.2"/><path d="M12 8v4M6 16v-2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v2"/></svg>Org Chart
             </button>
-            <div id="adminToolbar" style="display:none;">
+            <div id="adminToolbar" class="emp-only" style="display:none;">
                 <div class="admin-btn-group">
                     <button class="pg-btn pg-btn--solid" id="addEmployeeBtn"><svg class="pg-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add Employee</button>
                     <button class="pg-btn" id="downloadSampleExcelBtn"><svg class="pg-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10m0 0 4-4m-4 4-4-4M5 19h14"/></svg>Sample Format</button>
@@ -29,8 +29,19 @@
         </div>
     </section>
 
+    <!-- Employees | Locations. Locations is the one list of states, districts and blocks
+         (emp-locations.js); everyone can read it, only IT Admin can change it. -->
+    <div class="emp-tabs" role="tablist" aria-label="Employees page">
+        <button type="button" class="emp-tab is-active" data-emp-tab="people" role="tab" aria-selected="true">
+            <svg class="emp-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6"/><circle cx="17" cy="9" r="2.6"/><path d="M16.5 14.2c2.9.3 5 2.4 5 5.3"/></svg>Employees
+        </button>
+        <button type="button" class="emp-tab" data-emp-tab="locations" role="tab" aria-selected="false">
+            <svg class="emp-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21Z"/><circle cx="12" cy="9.5" r="2.5"/></svg>Locations
+        </button>
+    </div>
+
     <!-- A glance at the directory -->
-    <div class="pg-stats" id="empStats">
+    <div class="pg-stats emp-only" id="empStats">
         <div class="pg-stat" style="--tint:#4F8EF7">
             <div class="pg-stat-icon"><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="21.5" cy="10.5" r="4.3" fill="#FCD9A8"/><path d="M13.5 27c0-5.2 3.4-8.5 8-8.5s8 3.3 8 8.5z" fill="#3B82F6"/><circle cx="11" cy="12" r="4.8" fill="#FFD3A1"/><path d="M2.5 28.5c0-5.8 3.7-9.5 8.5-9.5s8.5 3.7 8.5 9.5z" fill="#8B5CF6"/></svg></div>
             <div class="pg-stat-info"><div class="pg-stat-value" id="empStatTotal">—</div><div class="pg-stat-label">Total Employees</div></div>
@@ -101,7 +112,7 @@
         </div>
     </div>
 
-    <div class="card">
+    <div class="card emp-only">
         <div class="table-toolbar">
             <div class="toolbar-left">
                 <div class="search-wrap">
@@ -136,6 +147,41 @@
         </div>
     </div>
 
+
+    <!-- LOCATIONS: State > Division > District > Block, and who covers each block -->
+    <div class="card loc-only" id="locCard">
+        <div class="table-toolbar">
+            <div class="toolbar-left">
+                <div class="search-wrap">
+                    <svg class="emp-i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+                    <input type="text" id="locSearch" class="search-input" placeholder="Search state, division, district or block…" autocomplete="off">
+                </div>
+                <select id="locStateFilter" class="loc-filter" aria-label="State"><option value="">All states</option></select>
+                <select id="locDistrictFilter" class="loc-filter" aria-label="District"><option value="">All districts</option></select>
+                <label class="loc-check"><input type="checkbox" id="locNoPO"> Blocks with no PO</label>
+            </div>
+            <div class="toolbar-right">
+                <button class="btn-excel" id="locDownloadBtn"><svg class="emp-i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10m0 0 4-4m-4 4-4-4M5 19h14"/></svg>Download Excel</button>
+            </div>
+        </div>
+        <div class="loc-subbar">
+            <div class="loc-note"><span class="table-meta" id="locMeta"></span><span id="locNote"></span></div>
+            <span class="loc-admin-btns" id="locAdminBtns" hidden>
+                <button type="button" class="loc-add" data-loc-add="state">+ State</button>
+                <button type="button" class="loc-add" data-loc-add="district">+ District</button>
+                <button type="button" class="loc-add loc-add--main" data-loc-add="block">+ Block</button>
+            </span>
+        </div>
+        <div class="table-wrap">
+            <table class="loc-table">
+                <thead>
+                    <tr><th>State</th><th>Division</th><th>District</th><th>Block</th><th>People</th><th class="col-actions loc-col-actions">Actions</th></tr>
+                </thead>
+                <tbody id="locTbody"></tbody>
+            </table>
+        </div>
+    </div>
+
 </div>
 
 <!-- Employee Modal — body is injected dynamically based on Firebase schema -->
@@ -155,6 +201,22 @@
             <button class="btn-save"   id="saveEmployeeBtn">Save</button>
         </div>
 
+    </div>
+</div>
+
+<!-- Locations add / edit window (emp-locations.js fills the body) -->
+<div id="locModal" class="modal-overlay">
+    <div class="modal-box loc-modal-box" role="dialog" aria-modal="true" aria-labelledby="locModalTitle">
+        <div class="modal-header">
+            <h2 id="locModalTitle">Location</h2>
+            <button class="modal-close" id="locModalClose" aria-label="Close">✕</button>
+        </div>
+        <div class="modal-body" id="locModalBody"></div>
+        <div class="modal-footer">
+            <button type="button" class="loc-danger" id="locModalDelete" hidden>Delete</button>
+            <button class="btn-cancel" id="locModalCancel">Cancel</button>
+            <button class="btn-save" id="locModalSave">Save</button>
+        </div>
     </div>
 </div>
 
@@ -1364,6 +1426,149 @@ html[data-theme="dark"] .employees-page { --row-hover: #283042; --row-line: rgba
 .emp-sheet-actions button { flex: 1; min-height: 44px; border-radius: 12px; border: 1px solid rgba(100,116,139,.3); font: inherit; font-weight: 700; cursor: pointer; background: transparent; color: inherit; }
 .emp-sheet-actions .is-danger { color: #DC2626; border-color: rgba(220,38,38,.4); }
 @media (prefers-reduced-motion: reduce) { .emp-sheet, .emp-sheet-overlay { animation: none; } }
+
+/* ---- the location picker in the Add / Edit Employee form (emp-locations.js) ---- */
+.geo-host { display: flex; flex-direction: column; gap: 12px; padding: 12px; border: 1px solid #e5e7eb; border-radius: 12px; background: #fafbfc; }
+.geo-loading { display: flex; align-items: center; gap: 10px; font-size: 13px; color: #6b7280; }
+.geo-loading .emp-spin { width: 18px; height: 18px; margin: 0; border-width: 2px; }
+.geo-sec { display: flex; flex-direction: column; gap: 7px; }
+.geo-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.geo-title { font-size: 11px; font-weight: 800; letter-spacing: .07em; text-transform: uppercase; color: #6b7280; }
+.geo-count { font-size: 11.5px; font-weight: 700; color: #4f8ef7; background: rgba(79,142,247,.1); padding: 1px 8px; border-radius: 999px; }
+.geo-new { margin-left: auto; border: 0; background: none; padding: 2px 4px; font: inherit; font-size: 12px; font-weight: 700; color: #3567d4; cursor: pointer; }
+.geo-new:hover { text-decoration: underline; }
+.form-group .geo-search, .geo-search {
+    width: auto; flex: 1 1 140px; max-width: 220px; height: 30px; padding: 0 10px; border: 1px solid #e5e7eb; border-radius: 8px;
+    font: inherit; font-size: 12.5px; background: #fff; outline: none;
+}
+.geo-search:focus { border-color: #4f8ef7; box-shadow: 0 0 0 3px rgba(79,142,247,.12); }
+.geo-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.geo-scroll { max-height: 168px; overflow-y: auto; padding-right: 4px; display: flex; flex-direction: column; gap: 6px; }
+.geo-sub { font-size: 11px; font-weight: 700; color: #9ca3af; margin-top: 2px; }
+.geo-chip {
+    display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px 5px 8px; border-radius: 999px; border: 1px solid #d9dee7;
+    background: #fff; color: #374151; font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; line-height: 1.2;
+    transition: background-color .12s ease, border-color .12s ease, color .12s ease;
+}
+.geo-chip:hover { border-color: #4f8ef7; }
+.geo-tick { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid #c3cad6; flex: none; position: relative; }
+.geo-chip.is-on { background: rgba(79,142,247,.12); border-color: #4f8ef7; color: #2457c5; }
+.geo-chip.is-on .geo-tick { background: #4f8ef7; border-color: #4f8ef7; }
+.geo-chip.is-on .geo-tick::after { content: ""; position: absolute; left: 4px; top: 1.5px; width: 3.5px; height: 7px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.geo-chip--bad { background: #fef2f2; border-color: #fca5a5; color: #b91c1c; padding-left: 11px; }
+.geo-chip--bad:hover { border-color: #ef4444; }
+.geo-group { border: 1px solid #e5e7eb; border-radius: 10px; background: #fff; }
+.geo-group-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; }
+.geo-fold { flex: 1; display: inline-flex; align-items: center; gap: 8px; min-width: 0; border: 0; background: none; padding: 2px; font: inherit; font-size: 13px; font-weight: 700; color: #1f2937; cursor: pointer; text-align: left; }
+.geo-caret { width: 7px; height: 7px; flex: none; border-right: 2px solid #9ca3af; border-bottom: 2px solid #9ca3af; transform: rotate(-45deg); transition: transform .15s ease; }
+.geo-group.is-open .geo-caret { transform: rotate(45deg); }
+.geo-status { margin-left: 6px; font-size: 11.5px; font-weight: 600; color: #6b7280; }
+.geo-status.is-whole { color: #15803d; }
+.geo-mini { border: 1px solid #e5e7eb; background: #fff; border-radius: 7px; padding: 2px 9px; font: inherit; font-size: 11.5px; font-weight: 700; color: #4b5563; cursor: pointer; }
+.geo-mini:hover { border-color: #4f8ef7; color: #2457c5; }
+.geo-group .geo-chips { padding: 2px 10px 10px; }
+.geo-empty { font-size: 12.5px; color: #9ca3af; font-style: italic; }
+.geo-hint { font-size: 11.5px; color: #9ca3af; line-height: 1.45; }
+.geo-division { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; padding-top: 8px; border-top: 1px dashed #e5e7eb; }
+.geo-division-val { font-size: 13px; font-weight: 700; color: #1f2937; }
+.geo-warn { padding: 10px 12px; border-radius: 10px; background: #fff7ed; border: 1px solid #fed7aa; font-size: 12.5px; color: #9a3412; display: flex; flex-direction: column; gap: 8px; }
+
+/* ---- Employees | Locations tabs ---- */
+.employees-page .emp-tabs {
+    display: inline-flex; gap: 4px; padding: 4px; margin: 0 0 14px; border-radius: 14px;
+    background: var(--glass-strong); border: 1px solid var(--hairline); box-shadow: 0 2px 8px rgba(15,23,42,.05);
+}
+.employees-page .emp-tab {
+    display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 16px; border: 0; border-radius: 10px;
+    background: transparent; color: var(--text-soft); font: inherit; font-size: 13.5px; font-weight: 700; cursor: pointer;
+    transition: background-color .15s ease, color .15s ease, box-shadow .2s ease;
+}
+.employees-page .emp-tab:hover { color: var(--text); background: var(--row-hover); }
+.employees-page .emp-tab.is-active { background: var(--brand, #4F8EF7); color: #fff; box-shadow: 0 6px 14px rgba(79,142,247,.30); }
+.employees-page .emp-tab:focus-visible { outline: 3px solid rgba(79,142,247,.45); outline-offset: 2px; }
+.employees-page.is-loc .emp-only { display: none !important; }
+.employees-page:not(.is-loc) .loc-only { display: none !important; }
+
+/* ---- Locations list ---- */
+.employees-page .loc-filter {
+    height: 40px; max-width: 190px; padding: 0 34px 0 14px; border-radius: 12px; border: 1px solid var(--hairline);
+    color: var(--text); font: inherit; font-size: 13.5px; cursor: pointer; appearance: none;
+    background: var(--glass-strong) url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath fill='%236b7280' d='M1 1l5 5 5-5'/%3E%3C/svg%3E") no-repeat right 12px center;
+}
+.employees-page .loc-filter:focus { outline: none; border-color: var(--brand, #4F8EF7); box-shadow: 0 0 0 4px rgba(79,142,247,.16); }
+.employees-page .loc-check { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; font-weight: 600; color: var(--text-soft); cursor: pointer; white-space: nowrap; }
+.employees-page .loc-check input { width: 16px; height: 16px; accent-color: var(--brand, #4F8EF7); cursor: pointer; }
+.employees-page .loc-admin-btns { display: inline-flex; gap: 6px; }
+.employees-page .loc-admin-btns[hidden] { display: none; }
+.employees-page .loc-add {
+    height: 40px; padding: 0 14px; border-radius: 12px; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer; white-space: nowrap;
+    border: 1px solid color-mix(in srgb, var(--brand, #4F8EF7) 35%, transparent);
+    background: color-mix(in srgb, var(--brand, #4F8EF7) 10%, transparent); color: var(--chrome-accent, #3567d4);
+    transition: background-color .15s ease, transform .18s ease;
+}
+.employees-page .loc-add:hover { background: color-mix(in srgb, var(--brand, #4F8EF7) 18%, transparent); transform: translateY(-1px); }
+.employees-page .loc-add--main { background: var(--brand, #4F8EF7); border-color: var(--brand, #4F8EF7); color: #fff; box-shadow: 0 6px 14px rgba(79,142,247,.28); }
+.employees-page .loc-add--main:hover { background: #3a7de8; }
+.employees-page .loc-subbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; margin: -2px 0 10px; }
+.employees-page .loc-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-soft); min-width: 0; }
+.employees-page #locNote { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.employees-page .loc-table td { white-space: nowrap; }
+.employees-page .loc-table tbody tr.loc-group td { border-top: 1px solid var(--row-line); }
+.employees-page .loc-table td.loc-rep { color: var(--text-faint); }
+.employees-page .loc-table td.loc-rep .loc-name { color: var(--text-faint); font-weight: 600; }
+.employees-page .loc-name {
+    display: inline-flex; align-items: center; gap: 5px; padding: 0; border: 0; background: none;
+    font: inherit; font-weight: 700; color: inherit; cursor: pointer; text-align: left;
+}
+.employees-page .loc-name .emp-i { width: 13px; height: 13px; opacity: 0; transition: opacity .15s ease; }
+.employees-page .loc-name:hover { color: var(--chrome-accent, #3567d4); }
+.employees-page tr:hover .loc-name .emp-i, .employees-page .loc-name:focus-visible .emp-i { opacity: .7; }
+.employees-page .loc-muted { color: var(--text-faint); font-style: italic; }
+.employees-page .loc-people { cursor: pointer; }
+.employees-page .loc-nobody { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; background: rgba(239,68,68,.12); color: #DC2626; }
+.employees-page .loc-nopo { display: inline-block; margin-left: 6px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 800; letter-spacing: .02em; background: rgba(245,158,11,.15); color: #B45309; }
+.employees-page .loc-hint { color: var(--text-faint); }
+.employees-page:not(.loc-can-edit) .loc-col-actions { display: none; }
+.employees-page .loc-col-actions { width: 1%; white-space: nowrap; }
+.employees-page .loc-row-add { height: 28px; margin-right: 6px; padding: 0 10px; border-radius: 9px; border: 1px solid color-mix(in srgb, var(--brand, #4F8EF7) 35%, transparent); background: color-mix(in srgb, var(--brand, #4F8EF7) 10%, transparent); color: var(--chrome-accent, #3567d4); font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
+.employees-page .loc-row-add:hover { background: color-mix(in srgb, var(--brand, #4F8EF7) 18%, transparent); }
+
+/* the add / edit window */
+.loc-modal-box { width: 560px; }
+.loc-modal-box .modal-body { max-height: 70vh; }
+.loc-modal-box .form-group input[disabled] { background: #f3f4f6; color: #6b7280; cursor: not-allowed; }
+.loc-danger {
+    margin-right: auto; padding: 9px 16px; border-radius: 8px; border: 1px solid rgba(220,38,38,.35);
+    background: transparent; color: #DC2626; font: inherit; font-size: 13px; font-weight: 700; cursor: pointer;
+}
+.loc-danger:hover { background: rgba(220,38,38,.08); }
+.loc-danger[hidden] { display: none; }
+
+@media (max-width: 640px) {
+    .employees-page #locCard .toolbar-left { flex-wrap: wrap; }
+    .employees-page #locCard .search-wrap { flex: 1 1 100%; }
+    .employees-page #locCard .loc-filter { flex: 1 1 calc(50% - 4px); max-width: none; min-width: 0; }
+    .employees-page #locCard .loc-check { flex: 1 1 auto; }
+    .employees-page #locCard .toolbar-right { justify-content: flex-end; }
+    .employees-page #locCard .loc-hint { display: none; }
+    .employees-page #locCard .loc-admin-btns { width: 100%; }
+    .employees-page #locCard .loc-add { flex: 1; }
+    /* a block per card: block, then district; who covers it on the right */
+    .employees-page #locCard tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 10px; cursor: default; }
+    .employees-page #locCard tbody tr::after { display: none; }
+    .employees-page #locCard tbody td:nth-child(4) { display: block !important; grid-column: 1; grid-row: 1; font-size: 14.5px; font-weight: 700; }
+    .employees-page #locCard tbody td:nth-child(3) { display: block !important; grid-column: 1; grid-row: 2; font-size: 12.5px; color: var(--text-soft); }
+    .employees-page #locCard tbody td.loc-ppl { display: block !important; grid-column: 2; grid-row: 1; text-align: right; }
+    .employees-page #locCard tbody td.loc-col-actions { grid-column: 2; grid-row: 2; text-align: right; }
+    .employees-page.loc-can-edit #locCard tbody td.loc-col-actions { display: block !important; }
+    .employees-page #locCard tbody td[colspan] { display: block !important; grid-column: 1 / -1; }
+}
+@media (max-width: 768px) {
+    .employees-page .emp-tabs { display: flex; }
+    .employees-page .emp-tab { flex: 1; justify-content: center; }
+    .employees-page .loc-filter { max-width: none; flex: 1 1 140px; }
+    .employees-page .loc-table th:nth-child(2), .employees-page .loc-table td:nth-child(2) { display: none; }
+}
 
 </style>
 
