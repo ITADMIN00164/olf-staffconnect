@@ -200,6 +200,72 @@
     }
   }
 
+  /* ---------- shared reads for the Progress tab (Team Performance) ----------
+     getMonthlyGoalNumbers runs once per person for lists of 100+ people. Most of what each
+     run reads is the same for the whole month (periods, week dates, removed weeks, targets,
+     academic plan), and the per-person tables can be read for the whole list in a few
+     requests (prefetchGoalNumbers). GOALS_BULK keeps those reads for one month for a few
+     minutes, so a list costs a few dozen requests instead of about 15 per person.
+     The Weekly / Monthly screens share only the small month-wide reads, for 90 seconds
+     (SHORT), so flipping between people or weeks doesn't re-read them; the person's own
+     data and review answers are always read fresh there. Any save here clears both.
+     Rows are filtered exactly as the single-person query would; anyone not covered by
+     the prefetch is read on their own, as before. */
+  var GOALS_BULK = null, GOALS_BULK_MS = 5 * 60 * 1000;
+  var SHORT = { at: 0, memo: {} }, SHORT_MS = 90 * 1000;
+  function goalsBulk(month) {
+    if (!GOALS_BULK || GOALS_BULK.month !== month || Date.now() - GOALS_BULK.at > GOALS_BULK_MS)
+      GOALS_BULK = { month: month, at: Date.now(), memo: {}, pre: {}, chain: Promise.resolve() };
+    return GOALS_BULK;
+  }
+  function clearGoalsBulk() { GOALS_BULK = null; SHORT = { at: 0, memo: {} }; }
+  function viaBulk(bulk, key, fn) {
+    if (!bulk) {                                         // Weekly / Monthly screens: the short-lived share
+      if (Date.now() - SHORT.at > SHORT_MS) SHORT = { at: Date.now(), memo: {} };
+      bulk = SHORT;
+    }
+    if (!bulk.memo[key]) bulk.memo[key] = Promise.resolve().then(fn).catch(function (e) { delete bulk.memo[key]; throw e; });
+    return bulk.memo[key];
+  }
+  // Rows of a prefetched table for these keys, or null when any key wasn't prefetched.
+  function preRows(bulk, kind, keys) {
+    var t = bulk && bulk.pre && bulk.pre[kind];
+    if (!t) return null;
+    for (var i = 0; i < keys.length; i++) if (!t.have[keys[i]]) return null;
+    var want = {}; keys.forEach(function (k) { want[k] = 1; });
+    return t.rows.filter(function (r) { return want[r[t.field]] === 1; });
+  }
+  function fromPre(bulk, kind, keys, fallback) {
+    var got = preRows(bulk, kind, keys);
+    return got ? Promise.resolve(got) : fallback();
+  }
+  // .in() reads in chunks. Each request must come back below one page (1000 rows), so no
+  // row can be skipped or repeated between pages; a chunk that fills a page is split in two
+  // and read again, down to a single key, which is paged exactly like the per-person read.
+  async function readInChunks(build, keys, size) {
+    var out = [];
+    async function part(ks) {
+      var res = await build(ks).range(0, 999);
+      if (res.error) throw res.error;
+      var rows = res.data || [];
+      if (rows.length < 1000) { out = out.concat(rows); return; }
+      if (ks.length === 1) { out = out.concat(await fetchAll(function () { return build(ks); })); return; }
+      var h = Math.ceil(ks.length / 2);
+      await part(ks.slice(0, h)); await part(ks.slice(h));
+    }
+    for (var i = 0; i < keys.length; i += size) await part(keys.slice(i, i + size));
+    return out;
+  }
+  // Same, for a query ordered on a unique key: paging is safe, so chunks can be bigger.
+  async function readOrderedInChunks(build, keys, size) {
+    var out = [];
+    for (var i = 0; i < keys.length; i += size) {
+      var ks = keys.slice(i, i + size);
+      out = out.concat(await fetchAll(function () { return build(ks); }));
+    }
+    return out;
+  }
+
   /* ---------- org structure (people + locations), cached per page load ----------
      People come from the Employees page (Dec 2026): Active Program Implementation
      staff with their districts and blocks, built by emp-locations.js in the same
@@ -288,7 +354,7 @@
   }
 
   /* ---------- the weekly view ---------- */
-  async function sbGetWeeklyView(unit, value, month) {
+  async function sbGetWeeklyView(unit, value, month, bulk) {
     await loadOrg();
     var y = Number(month.substring(0, 4)), m = Number(month.substring(4, 6));
     var self = null, districts, blockNames, team = [];
@@ -318,18 +384,19 @@
     for (var w2 = 0; w2 <= 5; w2++) prevCodes.push(pm + pad2(w2));   // 00 = previous monthly review
 
     var NONE = Promise.resolve([]);
+    // bulk (Progress tab only): month-wide reads are shared and per-person rows come from the prefetch.
     var q = await Promise.all([
-      fetchAll(function () { return db().from("data_periods").select("week").eq("year", y).eq("month", m); }),
-      blockKeys.length ? fetchAll(function () { return db().from("vinoba_v").select("*").eq("year", y).eq("month", m).in("block_key", blockKeys); }) : NONE,
-      distKeys.length  ? fetchAll(function () { return db().from("staffconnect_v").select("*").eq("year", y).eq("month", m).in("district_key", distKeys); }) : NONE,
-      unitEmpId ? fetchAll(function () { return db().from("keka_data").select("*").eq("year", y).eq("month", m).eq("employee_id", unitEmpId); }) : NONE,
-      unitEmpId ? fetchAll(function () { return db().from("er_data").select("*").eq("year", y).eq("month", m).eq("employee_id", unitEmpId); }) : NONE,
-      unitEmpId ? fetchAll(function () { return db().from("nimble_data").select("*").eq("year", y).eq("month", m).eq("emp_id", unitEmpId); }) : NONE,
-      unitEmpId ? fetchAll(function () { return db().from("visitandactivity_data").select("*").eq("year", y).eq("month", m).eq("emp_id", unitEmpId); }) : NONE,
-      unitEmpId ? fetchAll(function () { return db().from("review_responses").select("*").eq("emp_id", unitEmpId).in("period_code", codes.concat(prevCodes)); }) : NONE,
-      sbGetWeekDates(y, m),
-      sbGetRemovedWeeks(y, m),
-      sbGetRemovedWeeks(Number(pm.substring(0, 4)), Number(pm.substring(4, 6)))
+      viaBulk(bulk, "periods|" + y + "|" + m, function () { return fetchAll(function () { return db().from("data_periods").select("week").eq("year", y).eq("month", m); }); }),
+      blockKeys.length ? fromPre(bulk, "vinoba", blockKeys, function () { return fetchAll(function () { return db().from("vinoba_v").select("*").eq("year", y).eq("month", m).in("block_key", blockKeys); }); }) : NONE,
+      distKeys.length  ? fromPre(bulk, "staffconnect", distKeys, function () { return fetchAll(function () { return db().from("staffconnect_v").select("*").eq("year", y).eq("month", m).in("district_key", distKeys); }); }) : NONE,
+      unitEmpId ? fromPre(bulk, "keka", [unitEmpId], function () { return fetchAll(function () { return db().from("keka_data").select("*").eq("year", y).eq("month", m).eq("employee_id", unitEmpId); }); }) : NONE,
+      unitEmpId ? fromPre(bulk, "er", [unitEmpId], function () { return fetchAll(function () { return db().from("er_data").select("*").eq("year", y).eq("month", m).eq("employee_id", unitEmpId); }); }) : NONE,
+      unitEmpId ? fromPre(bulk, "nimble", [unitEmpId], function () { return fetchAll(function () { return db().from("nimble_data").select("*").eq("year", y).eq("month", m).eq("emp_id", unitEmpId); }); }) : NONE,
+      unitEmpId ? fromPre(bulk, "visit", [unitEmpId], function () { return fetchAll(function () { return db().from("visitandactivity_data").select("*").eq("year", y).eq("month", m).eq("emp_id", unitEmpId); }); }) : NONE,
+      unitEmpId ? fromPre(bulk, "rr", [unitEmpId], function () { return fetchAll(function () { return db().from("review_responses").select("*").eq("emp_id", unitEmpId).in("period_code", codes.concat(prevCodes)); }); }) : NONE,
+      viaBulk(bulk, "wdates|" + y + "|" + m, function () { return sbGetWeekDates(y, m); }),
+      viaBulk(bulk, "removed|" + y + "|" + m, function () { return sbGetRemovedWeeks(y, m); }),
+      viaBulk(bulk, "removed|" + pm, function () { return sbGetRemovedWeeks(Number(pm.substring(0, 4)), Number(pm.substring(4, 6))); })
     ]);
     var weekDates = q[8], removed = q[9], prevRemoved = q[10];
     var weeksWithData = {}; q[0].forEach(function (r) { weeksWithData[r.week] = 1; });
@@ -389,7 +456,12 @@
         ? team.map(function (p) { return { id: p.emp_id, name: p.name }; })
         : peopleOver("PM", districts).map(function (p) { return { id: p.emp_id, name: p.name }; });
       var ids = members.map(function (x) { return x.id; });
-      var rr = ids.length ? await fetchAll(function () { return db().from("review_responses").select("emp_id,period_code,section,field,value").in("emp_id", ids).in("period_code", codes); }) : [];
+      var rr = ids.length ? await fromPre(bulk, "rr", ids, function () { return fetchAll(function () { return db().from("review_responses").select("emp_id,period_code,section,field,value").in("emp_id", ids).in("period_code", codes); }); }) : [];
+      if (bulk) {                                       // prefetched rows hold every column and last month's codes too
+        var inMonth = {}; codes.forEach(function (c) { inMonth[c] = 1; });
+        rr = rr.filter(function (r) { return inMonth[r.period_code] === 1; })
+               .map(function (r) { return { emp_id: r.emp_id, period_code: r.period_code, section: r.section, field: r.field, value: r.value }; });
+      }
       var byEmp = {};
       rr.forEach(function (r) { (byEmp[r.emp_id] = byEmp[r.emp_id] || []).push(r); });
       var byWeek = {};
@@ -417,10 +489,12 @@
     } catch (e) { console.warn("week_removed:", e); return {}; }
   }
   async function sbSetWeekRemoved(y, m, wk, on) {
+    clearGoalsBulk();
     var res = on
       ? await db().from("week_removed").upsert({ year: y, month: m, week: wk, removed_by: currentEmail() || "unknown",
           removed_at: new Date().toISOString() }, { onConflict: "year,month,week" })
       : await db().from("week_removed").delete().eq("year", y).eq("month", m).eq("week", wk);
+    clearGoalsBulk();
     if (res.error) {
       if (/week_removed/.test(res.error.message || "") && /exist|schema cache|not find/i.test(res.error.message || ""))
         throw new Error("The week_removed table isn't set up yet. Run sql/field-review-removed-weeks.sql in Supabase first.");
@@ -441,14 +515,18 @@
     } catch (e) { console.warn("week_dates:", e); return {}; }
   }
   async function sbSaveWeekDates(y, m, wk, from, to) {
+    clearGoalsBulk();
     var res = await db().from("week_dates").upsert({
       year: y, month: m, week: wk, from_date: from, to_date: to,
       updated_by: currentEmail() || "unknown", updated_at: new Date().toISOString()
     }, { onConflict: "year,month,week" });
+    clearGoalsBulk();
     if (res.error) throw res.error;
   }
   async function sbClearWeekDates(y, m, wk) {
+    clearGoalsBulk();
     var res = await db().from("week_dates").delete().eq("year", y).eq("month", m).eq("week", wk);
+    clearGoalsBulk();
     if (res.error) throw res.error;
   }
 
@@ -638,7 +716,9 @@
                   value: fields[key], updated_by: by, updated_at: now });
     });
     if (!rows.length) return;
+    clearGoalsBulk();
     var res = await db().from("review_responses").upsert(rows, { onConflict: "emp_id,period_code,field" });
+    clearGoalsBulk();                                   // again after the write: nothing read meanwhile is kept
     if (res.error) throw res.error;
   }
 
@@ -646,7 +726,7 @@
   // Called by pos.js after an assignment is added, edited or marked resigned, so the
   // Dashboard stops using the org structure it cached when it first opened.
   var ORG_STALE = false;
-  function orgChanged() { ORG = null; ORG_STALE = true; MSUM.cache = {}; MSUM.data = null; QV = { quarterly: null, yearly: null, wholeyear: null }; }
+  function orgChanged() { clearGoalsBulk(); ORG = null; ORG_STALE = true; MSUM.cache = {}; MSUM.data = null; QV = { quarterly: null, yearly: null, wholeyear: null }; }
 
   function mount() {
     var root = $("ftrRoot"); if (!root) return;
@@ -2360,11 +2440,11 @@
     try { return { ok: true, rows: await fetchAll(function () { return db().from("academic_exam_done").select("*"); }) }; }
     catch (e) { console.warn("academic_exam_done not loaded (run sql/2026-11-25-academic-exam-done.sql):", e); return { ok: false, rows: [] }; }
   }
-  async function sbGetAcademic(unit, value, month) {
+  async function sbGetAcademic(unit, value, month, bulk) {
     await loadOrg();
     var r = await Promise.all([
-      fetchAll(function () { return db().from("academic_targets").select("*").eq("plan_month", month); }),
-      sbGetAcadDone()
+      viaBulk(bulk, "acad|" + month, function () { return fetchAll(function () { return db().from("academic_targets").select("*").eq("plan_month", month); }); }),
+      viaBulk(bulk, "acaddone", sbGetAcadDone)
     ]);
     var list = acadFromRows(r[0], unit, value, r[1], month);
     list.args = [unit, value, month];
@@ -2578,6 +2658,7 @@
     if (!on && !(await ask("Untick this exam?", name + " will show as not done for every PO, PM and DM of " + district + "."))) { cb.checked = true; return; }
     ACAD_BUSY = true;
     $("prListBody").querySelectorAll("input[data-akey]").forEach(function (x) { x.disabled = true; });
+    clearGoalsBulk();
     try {
       if (on) {
         var me = acadViewer();
@@ -2590,6 +2671,7 @@
         var del = await db().from("academic_exam_done").delete().eq("exam_key", key);
         if (del.error) throw del.error;
       }
+      clearGoalsBulk();
       toast(on ? "Marked completed for " + district + "." : "Unticked.");
     } catch (e) {
       console.error("Exam tick failed:", e);
@@ -2662,10 +2744,10 @@
     });
     return any ? { value: total > 0 ? total : null, parts: parts } : null;
   }
-  async function sbGetTargets(unit, value, month) {
+  async function sbGetTargets(unit, value, month, bulk) {
     await loadOrg();
     var y = Number(month.substring(0, 4)), m = Number(month.substring(4, 6));
-    var rows = await fetchAll(function () { return db().from("g1_g2_g3_target_sheet").select("*").eq("year", y).eq("month", m); });
+    var rows = await viaBulk(bulk, "tgt|" + y + "|" + m, function () { return fetchAll(function () { return db().from("g1_g2_g3_target_sheet").select("*").eq("year", y).eq("month", m); }); });
     var tnum = function (v) { var n = Number(v); return (v === null || v === undefined || v === "" || isNaN(n)) ? null : n; };
     var out = { cols: {}, unit: unit, rowsInMonth: rows.length };
 
@@ -2675,7 +2757,7 @@
       // column by column; a blank district cell (Kathawli, visits, case study...) keeps the PO row's value.
       var whole = poWholeDistricts(value), drs = [];
       if (whole) {
-        var dall = await fetchAll(function () { return db().from("district_targets").select("*").eq("year", y).eq("month", m); })
+        var dall = await viaBulk(bulk, "dtgt|" + y + "|" + m, function () { return fetchAll(function () { return db().from("district_targets").select("*").eq("year", y).eq("month", m); }); })
           .catch(function (e) { console.warn("district_targets not loaded (PO row is used):", e); return []; });
         drs = whole.map(function (d) { return dall.filter(function (x) { return normDist(x.district) === normDist(d); })[0]; });
         if (drs.some(function (x) { return !x; })) drs = [];             // every district needs its own row
@@ -2692,7 +2774,7 @@
 
     var districts = unit === "District" ? [value] : ((person(value) || {}).assigned_districts || []);
     var groups = [];                    // per district: its own target row (if any) + its PO rows after the block check
-    var drows = await fetchAll(function () { return db().from("district_targets").select("*").eq("year", y).eq("month", m); })
+    var drows = await viaBulk(bulk, "dtgt|" + y + "|" + m, function () { return fetchAll(function () { return db().from("district_targets").select("*").eq("year", y).eq("month", m); }); })
       .catch(function (e) { console.warn("district_targets not loaded (PO rows are used):", e); return []; });
     out.rowsInMonth += drows.length;
     districts.forEach(function (dn) {
@@ -4594,12 +4676,12 @@
       value = String(empId).replace(/^d-/, "");
     }
 
-    var savedMView = MVIEW;
+    var savedMView = MVIEW, bulk = goalsBulk(month);
     try {
       var res = await Promise.all([
-        sbGetWeeklyView(unit, value, month),
-        sbGetAcademic(unit, value, month).catch(function () { return null; }),
-        sbGetTargets(unit, value, month).catch(function () { return null; })
+        sbGetWeeklyView(unit, value, month, bulk),
+        sbGetAcademic(unit, value, month, bulk).catch(function () { return null; }),
+        sbGetTargets(unit, value, month, bulk).catch(function () { return null; })
       ]);
       var v = res[0];
       v.academic = res[1];
@@ -4781,5 +4863,68 @@
     return { ym: ym, people: people.length, weeks: wOut, monthly: mOut, weekGroups: wGroups, monthGroups: mGroups };
   }
 
-  window.FTRDashboard = { mount: mount, orgChanged: orgChanged, getMonthlyGoalNumbers: getMonthlyGoalNumbers, homePulse: homePulse };
+  // Reads the per-person tables for a whole list of people in a few requests (see GOALS_BULK).
+  // Safe to call more than once: keys already read are skipped, and calls run one after another.
+  function prefetchGoalNumbers(empIds, month) {
+    month = String(month || "").replace(/-/g, "").substring(0, 6);
+    if (!month || !empIds || !empIds.length) return Promise.resolve();
+    var bulk = goalsBulk(month);
+    var run = bulk.chain.then(function () { return prefetchInto(bulk, empIds, month); })
+      .catch(function (e) { console.warn("Progress prefetch failed (people are read one by one):", e); });
+    bulk.chain = run;
+    return run;
+  }
+  async function prefetchInto(bulk, empIds, month) {
+    await loadOrg();
+    var y = Number(month.substring(0, 4)), m = Number(month.substring(4, 6)), pm = prevMonthCode(month);
+    var codes = [];
+    for (var w = 0; w <= 5; w++) { codes.push(month + pad2(w)); codes.push(pm + pad2(w)); }
+    var need = { vinoba: {}, staffconnect: {}, emp: {}, rr: {} };
+    function addPerson(p) {
+      if (!p) return;
+      var unit = p.designation === "PM" ? "PM" : p.designation === "DM" ? "DM" : "PO";
+      var districts = p.assigned_districts || [];
+      var blocks = unit === "PO" ? (p.assigned_blocks || []) : blocksOfDistricts(districts);
+      blocks.forEach(function (b) { need.vinoba[normBlock(b)] = 1; });
+      districts.forEach(function (d) { need.staffconnect[normDist(d)] = 1; });
+      if (p.emp_id) { need.emp[p.emp_id] = 1; need.rr[p.emp_id] = 1; }
+      var team = unit === "PM" ? peopleOver("PO", districts) : unit === "DM" ? peopleOver("PM", districts) : [];
+      team.forEach(function (t) { if (t.emp_id) need.rr[t.emp_id] = 1; });     // PM / DM roster status
+    }
+    empIds.forEach(function (empId) {                    // the same lookup getMonthlyGoalNumbers makes
+      if (empId == null || empId === "") return;
+      var id = normId(empId), s = String(empId).toLowerCase();
+      var p = ORG.people.filter(function (x) { return normId(x.emp_id) === id; })[0]
+           || ORG.people.filter(function (x) { return (x.name && x.name.toLowerCase() === s) || (x.email && x.email.toLowerCase() === s); })[0];
+      if (p) { addPerson(person(p.emp_id)); return; }
+      if (String(empId).indexOf("d-") === 0) {
+        var dn = String(empId).replace(/^d-/, "");
+        need.staffconnect[normDist(dn)] = 1;
+        blocksOfDistricts([dn]).forEach(function (b) { need.vinoba[normBlock(b)] = 1; });
+      }
+    });
+    var TABLES = [
+      ["vinoba", "block_key", need.vinoba, 120, function (ks) { return db().from("vinoba_v").select("*").eq("year", y).eq("month", m).in("block_key", ks); }],
+      ["staffconnect", "district_key", need.staffconnect, 6, function (ks) { return db().from("staffconnect_v").select("*").eq("year", y).eq("month", m).in("district_key", ks); }],
+      ["keka", "employee_id", need.emp, 60, function (ks) { return db().from("keka_data").select("*").eq("year", y).eq("month", m).in("employee_id", ks); }],
+      ["er", "employee_id", need.emp, 100, function (ks) { return db().from("er_data").select("*").eq("year", y).eq("month", m).in("employee_id", ks); }],
+      ["nimble", "emp_id", need.emp, 40, function (ks) { return db().from("nimble_data").select("*").eq("year", y).eq("month", m).in("emp_id", ks); }],
+      ["visit", "emp_id", need.emp, 60, function (ks) { return db().from("visitandactivity_data").select("*").eq("year", y).eq("month", m).in("emp_id", ks); }],
+      // review_responses is unique on (emp_id, period_code, field), so ordering by it pages safely
+      ["rr", "emp_id", need.rr, 50, function (ks) { return db().from("review_responses").select("*").in("emp_id", ks).in("period_code", codes)
+                                                      .order("emp_id").order("period_code").order("field"); }, true]
+    ];
+    for (var i = 0; i < TABLES.length; i++) {
+      var T = TABLES[i], kind = T[0], field = T[1];
+      var t = bulk.pre[kind] = bulk.pre[kind] || { field: field, have: {}, rows: [] };
+      var keys = Object.keys(T[2]).filter(function (k) { return !t.have[k]; });
+      if (!keys.length) continue;
+      var rows = T[5] ? await readOrderedInChunks(T[4], keys, T[3]) : await readInChunks(T[4], keys, T[3]);
+      if (GOALS_BULK !== bulk) return;                   // cleared by a save meanwhile: don't fill a stale cache
+      t.rows = t.rows.concat(rows);
+      keys.forEach(function (k) { t.have[k] = 1; });     // only once the rows are in
+    }
+  }
+
+  window.FTRDashboard = { mount: mount, orgChanged: orgChanged, getMonthlyGoalNumbers: getMonthlyGoalNumbers, prefetchGoalNumbers: prefetchGoalNumbers, homePulse: homePulse };
 })();

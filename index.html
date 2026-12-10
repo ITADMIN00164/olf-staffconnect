@@ -3007,6 +3007,42 @@
         .app-body.sb-auto #appSidebar.sb-admin { width: 232px; }
     }
 
+    /* ── IT Admin: drag menu items into any order (app.js MENU ORDER) ── */
+    #appSidebar.sb-admin .nav-row--fixed > .nav-item { padding-right: 8px; }   /* Home: no switch */
+    /* a small grip on the row's left edge while pointing at it */
+    #appSidebar.sb-admin .nav-row::before {
+        content: ""; position: absolute; left: 0; top: 50%; z-index: 2; width: 6px; height: 12px; margin-top: -6px;
+        background: radial-gradient(circle, var(--chrome-faint, #8390A6) 1px, transparent 1.4px) 0 0 / 3px 4px;
+        opacity: 0; transition: opacity .15s ease; pointer-events: none;
+    }
+    #appSidebar.sb-admin .nav-row:hover::before { opacity: .85; }
+    #appSidebar.sb-admin .nav-row:has(> .nav-item.active)::before { display: none; }   /* its marker sits there */
+    /* the item being dragged lifts off the list */
+    #appSidebar .sidebar-nav .nav-dragging { position: relative; z-index: 30; }
+    #appSidebar .sidebar-nav .nav-dragging > .nav-item,
+    #appSidebar .sidebar-nav .nav-item.nav-dragging {
+        background: #fff !important; border-color: rgba(47,111,228,.35) !important;
+        box-shadow: 0 14px 28px -12px rgba(15,23,42,.45), 0 0 0 3px rgba(47,111,228,.14) !important;
+        transform: scale(1.03); transition: transform .15s ease, box-shadow .15s ease;
+    }
+    html[data-theme="dark"] #appSidebar .sidebar-nav .nav-dragging > .nav-item,
+    html[data-theme="dark"] #appSidebar .sidebar-nav .nav-item.nav-dragging {
+        background: #2A3242 !important; border-color: rgba(122,168,255,.4) !important;
+    }
+    #appSidebar .sidebar-nav.nav-sorting .nav-access-toggle { pointer-events: none; }
+    body.nav-sorting-on, body.nav-sorting-on * { cursor: grabbing !important; user-select: none !important; }
+    /* "Reset order" beside the Menu title (IT Admin, once an order is saved) */
+    #appSidebar .nav-order-reset {
+        margin-left: auto; padding: 2px 8px; border: 0; border-radius: 7px; background: transparent; cursor: pointer;
+        font: inherit; font-size: 10.5px; font-weight: 700; letter-spacing: .02em; color: var(--chrome-faint, #6f7b93);
+    }
+    #appSidebar .nav-order-reset:hover { color: #2F6FE4; background: rgba(47,111,228,.08); }
+    #appSidebar .nav-order-reset:focus-visible { outline: 2px solid var(--chrome-accent, #2F6FE4); outline-offset: 1px; }
+    #appSidebar .nav-order-reset[hidden] { display: none; }
+    @media (min-width: 769px) {
+        .app-body.sb-auto:not(.sb-open) #appSidebar .nav-row::before { display: none; }
+    }
+
     /* ======================================================================
        Using the space: the menu rests as a slim icon rail (the pages get
        almost the full width) and opens over the page when you point at it;
@@ -4407,7 +4443,7 @@
     </div>
 </div>
 
-<script type="module" src="app.js?v=2026-12-09c"></script>
+<script type="module" src="app.js?v=2026-12-10a"></script>
 <script src="profile.js"></script>
 <script src="pom.js"></script>
 <script src="calendar.js?v=2026-11-19a"></script>
@@ -4415,14 +4451,14 @@
 <script src="rooms.js?v=2026-11-28e"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="sg-supabase.js"></script>
-<script src="smartgoal.js?v=2026-11-27a"></script>
+<script src="smartgoal.js?v=2026-12-10a"></script>
 <script src="gr.js?v=2026-11-30a"></script>
 <script src="forms.js"></script>
 <!-- ARCHIVED 2026-10-07: <script src="po.js"></script> - old PO Review page, no longer loaded. -->
 <script src="pos-supabase.js"></script>
 <script src="emp-locations.js?v=2026-12-09b"></script>
 <script src="pos.js?v=2026-12-09b"></script>
-<script src="pos-review.js?v=2026-12-09b"></script>
+<script src="pos-review.js?v=2026-12-10a"></script>
 <script src="award.js?v=2026-11-30a"></script>
 <script src="award-manage.js?v=2026-11-24a"></script>
 <script src="award-dash.js?v=2026-11-17c"></script>
@@ -4444,7 +4480,7 @@
 <script src="weekly-ops-data.js?v=20261106f"></script>
 <script src="weekly-ops-module.js?v=20261117j"></script>
 <script src="progress-data.js?v=20261116a"></script>
-<script src="progress-module.js?v=20261201C"></script>
+<script src="progress-module.js?v=20261210A"></script>
 <script src="orgchart-data.js?v=20261118U"></script>
 <script src="team-performance-data.js?v=20261106a"></script>
 <script src="team-performance.js?v=2026-12-07d"></script>

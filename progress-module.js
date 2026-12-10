@@ -41,8 +41,64 @@
     ? [...window.FIELD_REVIEW_PRECACHED_ASSIGNMENTS]
     : [];
 
-  // Verified live Field Review System monthly score cache
+  // Verified live Field Review System monthly score cache (scores of the month on screen)
   const liveScoreCache = {};
+
+  // Each score takes many database reads, so a person is looked up once per month (even when
+  // they turn out to have no score), never twice at the same time, and the results are kept in
+  // this browser for 20 minutes so a reload or a second visit doesn't read them all again.
+  // Refresh on the page clears them for the month.
+  const SCORE_STORE_KEY = 'tpProgScores_v1';
+  const SCORE_TTL = 20 * 60 * 1000;
+  let scoreMonth = null;
+  let scoreRun = 0;            // bumps when the month changes or scores are cleared: an older run stops
+  const scoreTried = {};       // empId -> looked up already for scoreMonth
+  const scoreBusy = {};        // empId -> being looked up now
+  let scoreSaveTimer = null;
+
+  function readScoreStore() {
+    try { const v = JSON.parse(localStorage.getItem(SCORE_STORE_KEY) || 'null'); return (v && typeof v === 'object') ? v : {}; }
+    catch (e) { return {}; }
+  }
+  function saveScoreStoreSoon() {
+    if (scoreSaveTimer) return;
+    scoreSaveTimer = setTimeout(function () {
+      scoreSaveTimer = null;
+      if (!scoreMonth) return;
+      try {
+        const all = readScoreStore(), now = Date.now(), keep = {};
+        Object.keys(all).forEach(m => { if (m !== scoreMonth && all[m] && now - all[m].at < SCORE_TTL) keep[m] = all[m]; });
+        const prev = all[scoreMonth];
+        keep[scoreMonth] = { at: (prev && now - prev.at < SCORE_TTL) ? prev.at : now, scores: Object.assign({}, liveScoreCache), tried: Object.assign({}, scoreTried) };
+        localStorage.setItem(SCORE_STORE_KEY, JSON.stringify(keep));
+      } catch (e) { /* storage full or blocked: scores just aren't kept */ }
+    }, 800);
+  }
+  // Point the cache at a month. Returns true when it changed (the caller repaints).
+  function switchScoreMonth(month) {
+    if (month === scoreMonth) return false;
+    scoreMonth = month;
+    scoreRun++;
+    [liveScoreCache, scoreTried, scoreBusy].forEach(o => Object.keys(o).forEach(k => { delete o[k]; }));
+    const saved = readScoreStore()[month];
+    if (saved && Date.now() - saved.at < SCORE_TTL) {
+      Object.assign(liveScoreCache, saved.scores || {});
+      Object.assign(scoreTried, saved.tried || {});
+    }
+    return true;
+  }
+  function forgetScoresForMonth() {
+    scoreMonth = null;
+    try { const all = readScoreStore(); delete all[state.activeMonth]; localStorage.setItem(SCORE_STORE_KEY, JSON.stringify(all)); } catch (e) {}
+    switchScoreMonth(state.activeMonth);
+  }
+  function progressOnScreen() {
+    // Tree view or table view, whichever is showing (the other one is hidden with display:none).
+    return ['tpProgTreeContainer', 'tpProgTableView'].some(id => {
+      const el = document.getElementById(id);
+      return !!(el && el.isConnected && el.offsetParent !== null);
+    });
+  }
 
   // Format score number: keep exact integer or exact decimal up to 2 decimal places matching inside modal (e.g. 13.58, 35.1)
   function formatScoreNumber(val) {
@@ -107,27 +163,50 @@
 
   function syncLiveScores(list) {
     if (typeof window === 'undefined') return;
+    if (switchScoreMonth(state.activeMonth)) {
+      Object.keys(liveScoreCache).forEach(id => updateScoreCellInDOM(id, liveScoreCache[id]));
+    }
     const maps = buildAssignmentMaps();
+    const open = id => id && liveScoreCache[id] == null && !scoreTried[id] && !scoreBusy[id];
     const toFetch = (list || []).filter(r => {
       if (!r || !r.staff) return false;
       if (r.evalRes && r.evalRes.status === 'unassigned') return false;
       const sId = r.staff.id;
       const evId = r.evalRes ? r.evalRes.empId : null;
-      return (sId && liveScoreCache[sId] == null) || (evId && liveScoreCache[evId] == null);
+      return open(sId) || open(evId);
     });
     if (!toFetch.length) return;
 
+    const run = scoreRun, month = state.activeMonth;
+    const targetOf = r => {
+      const staff = r.staff || {};
+      const id = (staff.id || '').trim().toUpperCase();
+      const email = (staff.Email || staff.email || '').trim().toLowerCase();
+      const name = (staff.Name || staff.name || '').trim().toLowerCase();
+      const assign = maps.byId[id] || maps.byEmail[email] || maps.byName[name];
+      return assign ? assign.emp_id : (r.evalRes && r.evalRes.empId ? r.evalRes.empId : (staff.id || staff.emp_id || staff.Name));
+    };
+    const idsOf = r => [r.staff && r.staff.id, r.evalRes && r.evalRes.empId].filter(Boolean);
+    toFetch.forEach(r => idsOf(r).forEach(id => { scoreBusy[id] = true; }));
+
     (async function () {
+      // Read the whole list's Field Review data in a few requests first; anyone it misses is read on their own.
+      if (window.FTRDashboard && typeof window.FTRDashboard.prefetchGoalNumbers === 'function') {
+        const ids = [];
+        toFetch.forEach(r => { const t = targetOf(r); if (t) ids.push(t); if (r.staff && r.staff.id && r.staff.id !== t) ids.push(r.staff.id); });
+        try { await window.FTRDashboard.prefetchGoalNumbers(ids, month); } catch (e) {}
+      }
       const concurrency = 3;
       for (let i = 0; i < toFetch.length; i += concurrency) {
+        if (run !== scoreRun || !progressOnScreen()) {
+          // Month changed, Refresh pressed or the page was left: stop here; the rest is read next time it is shown.
+          toFetch.slice(i).forEach(r => idsOf(r).forEach(id => { delete scoreBusy[id]; }));
+          return;
+        }
         const chunk = toFetch.slice(i, i + concurrency);
         await Promise.all(chunk.map(async r => {
           const staff = r.staff || {};
-          const id = (staff.id || '').trim().toUpperCase();
-          const email = (staff.Email || staff.email || '').trim().toLowerCase();
-          const name = (staff.Name || staff.name || '').trim().toLowerCase();
-          const assign = maps.byId[id] || maps.byEmail[email] || maps.byName[name];
-          const targetEmpId = assign ? assign.emp_id : (r.evalRes && r.evalRes.empId ? r.evalRes.empId : (staff.id || staff.emp_id || staff.Name));
+          const targetEmpId = targetOf(r);
 
           try {
             let res = null;
@@ -146,6 +225,7 @@
                 res = await fetchDirectGoalNumbers(targetEmpId, state.activeMonth, staff);
               } catch (e) {}
             }
+            if (run !== scoreRun) return;          // the month changed meanwhile: this answer is for the old one
             if (res && res.totalScore != null) {
               liveScoreCache[targetEmpId] = res.totalScore;
               if (staff.id) liveScoreCache[staff.id] = res.totalScore;
@@ -159,6 +239,11 @@
             }
           } catch (e) {
             // silent fallback
+          } finally {
+            if (run === scoreRun) {
+              idsOf(r).concat([targetEmpId]).forEach(id => { if (id) { scoreTried[id] = true; delete scoreBusy[id]; } });
+              saveScoreStoreSoon();
+            }
           }
         }));
       }
@@ -625,6 +710,7 @@
 
   // --- Initialize Module ---
   function init() {
+    switchScoreMonth(state.activeMonth);
     buildAssignmentMaps();
     bindControls();
     updateDistrictSelectOptions();
@@ -654,6 +740,7 @@
       monthSelect.value = state.activeMonth;
       monthSelect.onchange = function () {
         state.activeMonth = this.value;
+        switchScoreMonth(state.activeMonth);
         render();
       };
     }
@@ -785,6 +872,7 @@
 
   // --- Refresh from Supabase REST API ---
   async function refreshFromSupabase() {
+    forgetScoresForMonth();                  // Refresh reads this month's scores again
     const btn = document.getElementById('tpProgRefreshBtn');
     if (btn) {
       btn.disabled = true;
@@ -1735,6 +1823,23 @@
     loadStaffGoalNumbers(staff);
   }
 
+  // The fallback's three reads cover the whole month (every person's rows), so they are read
+  // once and shared by everyone in the list for 5 minutes instead of once per person.
+  const directReadCache = {};
+  function directMonthReads(sb, y, m, monthCode, periodCode) {
+    const key = [y, m, monthCode, periodCode].join('|');
+    const hit = directReadCache[key];
+    if (hit && Date.now() - hit.at < 5 * 60 * 1000) return hit.p;
+    const p = Promise.all([
+      sb.from('g1_g2_g3_target_sheet').select('*').eq('year', y).eq('month', m),
+      sb.from('academic_targets').select('*').eq('plan_month', monthCode),
+      sb.from('review_responses').select('*').eq('period_code', periodCode)
+    ]);
+    directReadCache[key] = { at: Date.now(), p };
+    p.then(r => { if (r.some(x => !x || x.error)) delete directReadCache[key]; }, () => { delete directReadCache[key]; });
+    return p;
+  }
+
   // --- Fetch Direct Goal Numbers from Supabase Fallback ---
   async function fetchDirectGoalNumbers(targetEmpId, activeMonth, staff) {
     const y = Number(String(activeMonth).substring(0, 4)) || 2026;
@@ -1750,11 +1855,7 @@
 
     if (sb) {
       try {
-        const [tRes, aRes, rRes] = await Promise.all([
-          sb.from('g1_g2_g3_target_sheet').select('*').eq('year', y).eq('month', m),
-          sb.from('academic_targets').select('*').eq('plan_month', monthCode),
-          sb.from('review_responses').select('*').eq('period_code', periodCode)
-        ]);
+        const [tRes, aRes, rRes] = await directMonthReads(sb, y, m, monthCode, periodCode);
 
         if (tRes && tRes.data) {
           tgt = tRes.data.find(r => (r.po_id && r.po_id.trim().toUpperCase() === String(targetEmpId).trim().toUpperCase()) ||
@@ -4917,7 +5018,9 @@
     const container = document.getElementById('tpProgProgramContent');
     if (!container) return;
 
-    if (!programState.liveSupabaseConnected && !programState.loadingSupabase) {
+    // Fetch once on open; after a failure, wait a minute before trying again on its own (Sync still works any time).
+    if (!programState.liveSupabaseConnected && !programState.loadingSupabase &&
+        !(programState.liveFailedAt && Date.now() - programState.liveFailedAt < 60000)) {
       fetchLiveProgramData();
     }
 
@@ -6400,6 +6503,7 @@
       }
       } catch (err) {
         console.warn('Live Supabase program data fetch failed:', err);
+        programState.liveFailedAt = Date.now();
       } finally {
         programState.loadingSupabase = false;
         liveFetchPromise = null;
