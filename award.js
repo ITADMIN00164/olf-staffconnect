@@ -506,8 +506,14 @@ window.AWARD_CONFIG = {
      addresses were recorded fall back to the name, which is all they carry. */
   function isMine(row) {
     var mine = myEmail();
-    var theirs = String((row && row.requester_email) || "").trim().toLowerCase();
-    if (theirs && mine) return theirs === mine;
+    var filed = String((row && row.requester_email) || "").trim().toLowerCase();
+    if (mine && filed && filed === mine) return true;
+
+    // The address on the row may be an old one: a renamed account, or one
+    // since corrected in Employees. Then the person is found by name.
+    var now = requesterEmailOf(row);
+    if (mine && now && now === mine) return true;
+    if (filed) return false;
 
     var myName = String((signedInUser() || {}).name || "").trim().toLowerCase();
     var theirName = String((row && row.requester_name) || "").trim().toLowerCase();
@@ -516,20 +522,40 @@ window.AWARD_CONFIG = {
 
   /* Whoever raised it, or anyone above them in the reporting line (their manager,
      that manager's manager, and so on), may say it arrived or that it did not.
-     The chain is read from the Reporting manager column in Employees. */
+     The chain is read from the Reporting manager column in Employees, starting
+     from the address on the row and, if that is no longer in Employees, from
+     the requester's current one. */
   function isAboveRequester(row) {
     var me = myEmail();
-    var cur = String((row && row.requester_email) || "").trim().toLowerCase();
-    if (!me || !cur) return false;
-    var seen = {};
-    for (var i = 0; i < 15 && cur && !seen[cur]; i++) {
-      seen[cur] = true;
-      cur = managerByEmail[cur] || "";
-      if (cur === me) return true;
+    if (!me) return false;
+    var filed = String((row && row.requester_email) || "").trim().toLowerCase();
+    var starts = [filed, requesterEmailOf(row)];
+    for (var s = 0; s < starts.length; s++) {
+      var cur = starts[s];
+      if (!cur || (s === 1 && cur === filed)) continue;
+      var seen = {};
+      for (var i = 0; i < 15 && cur && !seen[cur]; i++) {
+        seen[cur] = true;
+        cur = managerByEmail[cur] || "";
+        if (cur === me) return true;
+      }
     }
     return false;
   }
-  function canActOnArrival(row) { return isMine(row) || isAboveRequester(row); }
+
+  /* The requester cannot be found in Employees at all - neither by the
+     address on the row nor by name - so nobody can be shown the button.
+     Then the IT Admin may confirm, as with verifying, so it is not stuck. */
+  function requesterUnplaced(row) {
+    if (!managersAt) return false;                   // Employees not read: no way to tell
+    var now = requesterEmailOf(row);
+    return !now || !Object.prototype.hasOwnProperty.call(nameByEmail, now);
+  }
+
+  function canActOnArrival(row) {
+    return isMine(row) || isAboveRequester(row) ||
+           (isAppAdmin() && requesterUnplaced(row));
+  }
 
   function canConfirmReceipt(row) {
     return stageOf(row) === "dispatched" && canActOnArrival(row);
@@ -548,6 +574,7 @@ window.AWARD_CONFIG = {
      with nobody to act. */
   var managerByEmail = {};       // requester's email -> their reporting manager's email (all lower case)
   var nameByEmail = {};          // anyone's email -> their name, to show a manager by name
+  var emailByName = {};          // a name (lower case) -> that person's email, when only one person has it
   var managersAt = 0;            // when that list was last read
   var MANAGERS_FRESH_MS = 60000;
 
@@ -555,16 +582,29 @@ window.AWARD_CONFIG = {
     if (Date.now() - managersAt < MANAGERS_FRESH_MS) return Promise.resolve();
     if (typeof window.olfGetEmployees !== "function") return Promise.resolve();
     return window.olfGetEmployees().then(function (list) {
-      var map = {}, names = {};
+      var map = {}, names = {}, byName = {};
       (list || []).forEach(function (e) {
         var mine = String(e["Email"] || "").trim().toLowerCase();
         if (mine) {
           map[mine] = String(e["Reporting manager"] || e["Reporting Manager"] || "").trim().toLowerCase();
           names[mine] = String(e["Name"] || "").trim();
+          var key = nameKey(e["Name"]);
+          if (key) {
+            // Two people with one name cannot be told apart, so neither is used.
+            var active = String(e["Status"] || "Active").trim().toLowerCase() !== "inactive";
+            var had = byName[key];
+            if (!had) byName[key] = { email: mine, active: active };
+            else if (had.email !== mine) {
+              if (active && !had.active) byName[key] = { email: mine, active: true };
+              else if (active === had.active) had.email = "";
+            }
+          }
         }
       });
       managerByEmail = map;
       nameByEmail = names;
+      emailByName = {};
+      Object.keys(byName).forEach(function (k) { if (byName[k].email) emailByName[k] = byName[k].email; });
       managersAt = Date.now();
       applyStanding();                 // the note under the heading depends on who reports to me
     }).catch(function (err) {
@@ -572,8 +612,22 @@ window.AWARD_CONFIG = {
     });
   }
 
+  function nameKey(name) {
+    return String(name || "").trim().toLowerCase().replace(/\s+/g, " ");
+  }
+
+  /* The requester's address as Employees has it now. The address on the row
+     is kept when Employees still knows it; when it does not (an account
+     renamed or an Email corrected since the requisition was raised), the
+     requester is found by name instead. */
+  function requesterEmailOf(row) {
+    var filed = String((row && row.requester_email) || "").trim().toLowerCase();
+    if (filed && Object.prototype.hasOwnProperty.call(nameByEmail, filed)) return filed;
+    return emailByName[nameKey(row && row.requester_name)] || filed;
+  }
+
   function reportingManagerOf(row) {
-    var em = String((row && row.requester_email) || "").trim().toLowerCase();
+    var em = requesterEmailOf(row);
     return em ? (managerByEmail[em] || "") : "";
   }
 
@@ -1493,6 +1547,10 @@ window.AWARD_CONFIG = {
     }
     el.hoHeading.textContent = HEADINGS[action] || "Requisition";
     el.hoSub.textContent = SUBS[action] || "";
+    if ((action === "receive" || action === "issue") && !isMine(row)) {
+      el.hoSub.textContent = "You are saying this for " +
+        (String(row.requester_name || "").trim() || "the requester") + ", who it was sent to.";
+    }
 
     el.hoSummary.innerHTML = requisitionSummaryHtml(row);
 
