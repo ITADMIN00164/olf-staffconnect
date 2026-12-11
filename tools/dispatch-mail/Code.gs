@@ -1,5 +1,5 @@
 /**
- * OLF Staff Connect - "out for delivery" email.
+ * OLF Staff Connect - "HO dispatched" email.
  *
  * One copy of this script lives in each HO Gmail account (see README.md).
  * When Head Office dispatches a requisition, the database calls this script's
@@ -165,29 +165,49 @@ function esc_(s) {
   return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-// What was asked for and what is going, one line per kind of gift.
+// "Asked" is what the app calls it: the manager's verified numbers, or the requester's own.
+function asked_(req) {
+  var log = req.log || [];
+  for (var i = log.length - 1; i >= 0; i--) {
+    if (log[i].what === "approved" && log[i].gifts && log[i].gifts.length) return log[i].gifts;
+  }
+  return req.items || [];
+}
+
+// One line per kind of gift: how many were asked for and how many Head Office dispatched.
 function lines_(req) {
   var order = [], byType = {};
-  (req.items || []).forEach(function (it) {
+  var sentList = (req.dispatched_items && req.dispatched_items.length) ? req.dispatched_items : null;
+
+  function lineFor(it) {
     var key = String(it.award_type_id || it.code || it.name);
     if (!byType[key]) {
-      byType[key] = { label: LABELS[String(it.code || "").toUpperCase()] || it.name || it.code || "Gift", asked: 0, sent: 0, parts: [] };
+      byType[key] = { label: LABELS[String(it.code || "").toUpperCase()] || it.name || it.code || "Gift", asked: 0, sent: 0, want: [], going: [] };
       order.push(key);
     }
-    var q = Number(it.quantity) || 0;
-    byType[key].asked += q;
-    var cat = it.category === "Other" ? (it.category_other || "Other") : it.category;
-    if (cat) byType[key].parts.push(cat + " " + q);
+    return byType[key];
+  }
+  function category(it) { return it.category === "Other" ? (it.category_other || "Other") : it.category; }
+
+  asked_(req).forEach(function (it) {
+    var line = lineFor(it), q = Number(it.quantity) || 0, cat = category(it);
+    line.asked += q;
+    if (cat) line.want.push({ name: cat, n: q });
+  });
+  (sentList || []).forEach(function (it) {
+    var line = lineFor(it), q = Number(it.quantity) || 0, cat = category(it);
+    line.sent += q;
+    if (cat) line.going.push({ name: cat, n: q });
   });
 
-  var sentList = (req.dispatched_items && req.dispatched_items.length) ? req.dispatched_items : null;
-  order.forEach(function (key) {
-    if (!sentList) { byType[key].sent = byType[key].asked; return; }     // nothing recorded: it is going as asked
-    byType[key].sent = sentList.filter(function (d) {
-      return String(d.award_type_id || d.code || d.name) === key;
-    }).reduce(function (n, d) { return n + (Number(d.quantity) || 0); }, 0);
+  return order.map(function (k) {
+    var line = byType[k];
+    if (!sentList) line.sent = line.asked;                 // nothing recorded: it is going as asked
+    // The small line under a gift names its category; numbers only where there are two or more to tell apart.
+    var cats = line.going.length ? line.going : line.want;
+    line.note = cats.length === 1 ? cats[0].name : cats.map(function (c) { return c.name + " " + c.n; }).join(", ");
+    return line;
   });
-  return order.map(function (k) { return byType[k]; });
 }
 
 function whenText_(iso) {
@@ -201,71 +221,107 @@ function whenText_(iso) {
 }
 
 function firstName_(name) { return String(name || "").trim().split(/\s+/)[0] || "there"; }
+function gifts_(n) { return n + (n === 1 ? " gift" : " gifts"); }
 
 function buildEmail_(req, ctx) {
   var rows = lines_(req);
-  var anyShort = rows.some(function (r) { return r.sent < r.asked; });
+  var asked = rows.reduce(function (n, r) { return n + r.asked; }, 0);
+  var sent = rows.reduce(function (n, r) { return n + r.sent; }, 0);
+  var short = rows.filter(function (r) { return r.sent < r.asked; }).length;
   var place = [req.district_name, req.state_name].filter(Boolean).join(", ");
+  var district = req.district_name || "your district";
   var ref = String(req.id || "").slice(0, 8).toUpperCase();
   var by = req.dispatched_by || "Head Office";
   var when = whenText_(req.dispatched_at);
+  var asOn = whenText_(req.created_at);
   var note = String(req.ho_remark || "").trim();
   var hello = "Hi " + firstName_(ctx.name) + ",";
+  var path = "Awards & Gifts > Gifts > Requisitions";
+  var shortText = !short ? "" : (short === 1 ? "1 gift is" : short + " gifts are") + " fewer than asked.";
 
-  var subject = "Out for delivery: your gifts for " + (req.district_name || "your district");
+  var subject = "HO dispatched: " + gifts_(sent) + " for " + district;
 
   // plain text, for mail programs that do not show the styled one
   var text = [
     hello, "",
-    "Your gifts for " + place + " have been dispatched and are on their way.", "",
-    "Delivered / asked:"
+    "Head Office has dispatched " + gifts_(sent) + " to " + (place || district) + ".", "",
+    "Gift: HO dispatched (Asked)"
   ].concat(rows.map(function (r) {
-    return "  - " + r.label + ": " + r.sent + " / " + r.asked + (r.parts.length ? "  (" + r.parts.join(", ") + ")" : "");
+    return "  - " + r.label + ": " + r.sent + " (" + r.asked + ")" + (r.note ? "  " + r.note : "");
   })).concat([
-    "", note ? "Note from Head Office: " + note : "",
+    "  Total: " + sent + " (" + asked + ")",
+    shortText, "",
+    note ? "Note from Head Office: " + note : "", "",
+    "When the gifts arrive:",
+    "1. Count them.",
+    "2. Open " + path + " and click Confirm received.",
+    "3. Enter how many actually arrived.",
+    ctx.appUrl, "",
     "Dispatched by " + by + (when ? " on " + when : "") + ".",
     "Reference: " + ref, "",
-    "When they arrive, please open Staff Connect > Awards & Gifts > Gifts > Requisitions and click Confirm received:",
-    ctx.appUrl, "",
     "OLF Staff Connect"
   ]).filter(function (l, i, a) { return !(l === "" && a[i - 1] === ""); }).join("\n");
 
+  var cell = "padding:12px 14px;border-top:1px solid #E7ECF4;";
+  var head = "padding:10px 14px;background:#F6F8FC;font-size:11px;font-weight:700;letter-spacing:.06em;color:#64748B;";
+
   var lineHtml = rows.map(function (r) {
-    var short = r.sent < r.asked;
+    var less = r.sent < r.asked;
     return '<tr>' +
-      '<td style="padding:11px 14px;border-top:1px solid #E7ECF4;font-size:14px;color:#0F172A;">' + esc_(r.label) +
-        (r.parts.length ? '<div style="font-size:12px;color:#64748B;margin-top:2px;">' + esc_(r.parts.join(", ")) + '</div>' : '') + '</td>' +
-      '<td align="right" style="padding:11px 14px;border-top:1px solid #E7ECF4;font-size:15px;font-weight:700;white-space:nowrap;color:' + (short ? "#B45309" : "#0F172A") + ';">' +
-        r.sent + ' <span style="font-weight:500;color:#64748B;">/ ' + r.asked + '</span></td></tr>';
+      '<td style="' + cell + 'font-size:14px;font-weight:600;color:#0F172A;">' + esc_(r.label) +
+        (r.note ? '<div style="font-size:12px;font-weight:400;color:#64748B;margin-top:2px;">' + esc_(r.note) + '</div>' : '') + '</td>' +
+      '<td align="center" style="' + cell + 'font-size:15px;color:#64748B;">' + r.asked + '</td>' +
+      '<td align="center" style="' + cell + 'font-size:17px;font-weight:800;color:' + (less ? "#B45309" : "#0F172A") + ';">' + r.sent +
+        (less ? '<div style="font-size:11px;font-weight:700;margin-top:1px;">' + (r.asked - r.sent) + ' less</div>' : '') + '</td></tr>';
   }).join("");
 
+  var totalHtml = rows.length < 2 ? "" :
+    '<tr><td style="' + cell + 'background:#F6F8FC;font-size:13px;font-weight:800;color:#0F172A;">Total</td>' +
+      '<td align="center" style="' + cell + 'background:#F6F8FC;font-size:14px;font-weight:700;color:#64748B;">' + asked + '</td>' +
+      '<td align="center" style="' + cell + 'background:#F6F8FC;font-size:16px;font-weight:800;color:#0F172A;">' + sent + '</td></tr>';
+
+  function step(n, words) {
+    return '<tr><td valign="top" style="width:32px;padding:4px 0;"><div style="width:22px;height:22px;line-height:22px;border-radius:50%;background:#E8EEFB;color:#2457C5;font-size:12px;font-weight:800;text-align:center;">' + n + '</div></td>' +
+      '<td style="padding:5px 0;font-size:13.5px;line-height:1.5;color:#334155;">' + words + '</td></tr>';
+  }
+  function detail(label, value) {
+    return !value ? "" : '<tr><td style="padding:3px 0;color:#64748B;width:120px;">' + label + '</td><td style="padding:3px 0;font-weight:600;color:#0F172A;">' + esc_(value) + '</td></tr>';
+  }
+
   var html =
+    // the line the inbox shows beside the subject
+    '<div style="display:none;max-height:0;overflow:hidden;">' + esc_(gifts_(sent) + " are on the way. Click Confirm received when they arrive.") + '</div>' +
     '<div style="background:#EEF2F9;padding:28px 12px;font-family:Segoe UI,Roboto,Helvetica,Arial,sans-serif;">' +
     '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:18px;overflow:hidden;box-shadow:0 6px 24px rgba(15,23,42,.10);">' +
       '<tr><td bgcolor="#2F6FE4" style="background-color:#2F6FE4;background-image:linear-gradient(120deg,#2457C5,#2F6FE4 45%,#0B8F7A);padding:26px 28px;color:#ffffff;">' +
-        '<div style="font-size:13px;font-weight:600;letter-spacing:.04em;opacity:.9;">OLF STAFF CONNECT</div>' +
-        '<div style="font-size:24px;font-weight:800;margin-top:6px;letter-spacing:-.4px;">Out for delivery</div>' +
-        '<div style="font-size:14px;margin-top:4px;opacity:.95;">Your gifts for ' + esc_(place) + ' are on their way.</div>' +
+        '<div style="font-size:12px;font-weight:700;letter-spacing:.08em;opacity:.85;">OLF STAFF CONNECT</div>' +
+        '<div style="font-size:26px;font-weight:800;margin-top:8px;letter-spacing:-.4px;">HO dispatched</div>' +
+        '<div style="font-size:15px;margin-top:6px;line-height:1.45;">' + esc_(gifts_(sent)) + ' are on the way to ' + esc_(place || district) + '.</div>' +
       '</td></tr>' +
-      '<tr><td style="padding:26px 28px 8px;">' +
-        '<p style="margin:0 0 16px;font-size:15px;color:#0F172A;">' + esc_(hello) + '</p>' +
-        '<p style="margin:0 0 18px;font-size:14.5px;line-height:1.55;color:#334155;">Head Office has dispatched your requisition. Here is what is going:</p>' +
+      '<tr><td style="padding:24px 28px 0;">' +
+        '<p style="margin:0 0 16px;font-size:15px;line-height:1.55;color:#0F172A;">' + esc_(hello) + '<br><span style="color:#334155;font-size:14.5px;">Head Office has dispatched your requisition. Here is what is coming:</span></p>' +
         '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E7ECF4;border-radius:12px;overflow:hidden;">' +
-          '<tr><td style="padding:10px 14px;background:#F6F8FC;font-size:11.5px;font-weight:700;letter-spacing:.06em;color:#64748B;">GIFT</td>' +
-              '<td align="right" style="padding:10px 14px;background:#F6F8FC;font-size:11.5px;font-weight:700;letter-spacing:.06em;color:#64748B;white-space:nowrap;">DELIVERED / ASKED</td></tr>' +
-          lineHtml +
+          '<tr><td style="' + head + '">GIFT</td>' +
+              '<td align="center" style="' + head + 'width:56px;">ASKED</td>' +
+              '<td align="center" style="' + head + 'width:100px;">HO DISPATCHED</td></tr>' +
+          lineHtml + totalHtml +
         '</table>' +
-        (anyShort ? '<p style="margin:14px 0 0;padding:10px 14px;border-radius:10px;background:#FFF7E6;border:1px solid #FDE4B0;font-size:13px;color:#8A4B08;">Some gifts are fewer than you asked for.</p>' : '') +
-        (note ? '<div style="margin:16px 0 0;padding:12px 14px;border-radius:10px;background:#F6F8FC;border-left:3px solid #2F6FE4;font-size:13.5px;line-height:1.5;color:#334155;"><b style="display:block;font-size:11.5px;letter-spacing:.06em;color:#64748B;margin-bottom:3px;">NOTE FROM HEAD OFFICE</b>' + esc_(note) + '</div>' : '') +
-        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:18px;font-size:13px;color:#475569;">' +
-          '<tr><td style="padding:3px 0;color:#64748B;width:110px;">Dispatched by</td><td style="padding:3px 0;font-weight:600;color:#0F172A;">' + esc_(by) + '</td></tr>' +
-          (when ? '<tr><td style="padding:3px 0;color:#64748B;">On</td><td style="padding:3px 0;font-weight:600;color:#0F172A;">' + esc_(when) + '</td></tr>' : '') +
-          '<tr><td style="padding:3px 0;color:#64748B;">Reference</td><td style="padding:3px 0;font-weight:600;color:#0F172A;letter-spacing:.04em;">' + esc_(ref) + '</td></tr>' +
-        '</table>' +
+        (shortText ? '<p style="margin:14px 0 0;padding:10px 14px;border-radius:10px;background:#FFF7E6;border:1px solid #FDE4B0;font-size:13px;color:#8A4B08;">' + esc_(shortText) + '</p>' : '') +
+        (note ? '<div style="margin:16px 0 0;padding:12px 14px;border-radius:10px;background:#F6F8FC;border-left:3px solid #2F6FE4;font-size:13.5px;line-height:1.5;color:#334155;"><b style="display:block;font-size:11px;letter-spacing:.06em;color:#64748B;margin-bottom:3px;">NOTE FROM HEAD OFFICE</b>' + esc_(note) + '</div>' : '') +
       '</td></tr>' +
-      '<tr><td style="padding:20px 28px 28px;">' +
-        '<p style="margin:0 0 14px;font-size:13.5px;line-height:1.55;color:#475569;">When they arrive, please open <b>Awards &amp; Gifts &rsaquo; Gifts &rsaquo; Requisitions</b> and click <b>Confirm received</b>.</p>' +
-        '<a href="' + esc_(ctx.appUrl) + '" style="display:inline-block;padding:12px 22px;border-radius:12px;background:#2F6FE4;color:#ffffff;font-size:14px;font-weight:700;text-decoration:none;">Open Staff Connect</a>' +
+      '<tr><td style="padding:22px 28px 0;">' +
+        '<div style="font-size:15px;font-weight:800;color:#0F172A;margin-bottom:8px;">When the gifts arrive</div>' +
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0">' +
+          step(1, "Count them.") +
+          step(2, "Open <b>Awards &amp; Gifts &rsaquo; Gifts &rsaquo; Requisitions</b> and click <b>Confirm received</b>.") +
+          step(3, "Enter how many actually arrived.") +
+        '</table>' +
+        '<a href="' + esc_(ctx.appUrl) + '" style="display:inline-block;margin-top:14px;padding:13px 26px;border-radius:12px;background:#2F6FE4;color:#ffffff;font-size:14px;font-weight:700;text-decoration:none;">Open Staff Connect</a>' +
+      '</td></tr>' +
+      '<tr><td style="padding:22px 28px 26px;">' +
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-top:1px solid #E7ECF4;padding-top:12px;font-size:12.5px;">' +
+          detail("Requested on", asOn) + detail("Dispatched by", by) + detail("Dispatched on", when) + detail("Reference", ref) +
+        '</table>' +
       '</td></tr>' +
     '</table>' +
     '<p style="max-width:560px;margin:14px auto 0;text-align:center;font-size:11.5px;color:#94A3B8;">An automatic message from OLF Staff Connect. Reply to reach the Head Office team that dispatched it.</p>' +
@@ -289,6 +345,7 @@ function sendSample() {
   var me = Session.getEffectiveUser().getEmail();
   var req = {
     id: "3f9c1a52-0000-0000-0000-000000000000", district_name: "Pune", state_name: "Maharashtra",
+    created_at: new Date(Date.now() - 3 * 86400000).toISOString(),
     items: [
       { award_type_id: 1, code: "POM_BLOCK", name: "POM Block", quantity: 100, category: "POM" },
       { award_type_id: 2, code: "POM_DISTRICT", name: "POM District", quantity: 40, category: "Academic" }

@@ -2082,14 +2082,6 @@
 .award-page #requisitions-table tbody td + td, .award-page #delivery-table tbody td + td { border-left: 0; }
 .award-page #requisitions-table tbody tr:nth-child(even) td, .award-page #delivery-table tbody tr:nth-child(even) td { background: var(--surface-alt); }
 .award-page #requisitions-table tbody tr:hover td, .award-page #delivery-table tbody tr:hover td { background: var(--accent-soft); }
-.award-page tr.req-row { --tone: var(--text-muted); }
-.award-page tr.req-row.is-pending  { --tone: #94A3B8; }
-.award-page tr.req-row.is-approved { --tone: var(--good); }
-.award-page tr.req-row.is-progress { --tone: var(--accent); }
-.award-page tr.req-row.is-held     { --tone: var(--warn); }
-.award-page tr.req-row.is-done     { --tone: var(--good); }
-.award-page tr.req-row.is-declined { --tone: var(--danger); }
-.award-page tr.req-row td:first-child { box-shadow: inset 4px 0 0 var(--tone); }
 
 /* ---- delivered / asked, with a bar under it ---- */
 .award-page .qty-bar { display: block; height: 4px; margin-top: 6px; border-radius: 99px; background: var(--border); overflow: hidden; }
@@ -2212,7 +2204,6 @@
 .award-page #delivery-table tbody tr.needs-me td { background: var(--warn-soft); }
 .award-page #requisitions-table tbody tr.needs-me:hover td,
 .award-page #delivery-table tbody tr.needs-me:hover td { background: #FFF1D6; }
-.award-page tr.req-row.needs-me td:first-child { box-shadow: inset 6px 0 0 var(--warn); }
 
 .award-page .act-flag {
   display: inline-flex; align-items: center; gap: 7px; margin: 6px 0 0 0; padding: 3px 11px 3px 9px; border-radius: 99px;
@@ -2837,10 +2828,6 @@
 .award-page .chip-status.is-hoapproved  { background: rgba(79,70,229,.13);  color: #4F46E5; border-color: rgba(79,70,229,.38); }
 .award-page .chip-status.is-sent        { background: rgba(147,51,234,.13); color: #9333EA; border-color: rgba(147,51,234,.38); }
 .award-page .chip-status.is-mgrdeclined { background: rgba(234,88,12,.13);  color: #EA580C; border-color: rgba(234,88,12,.38); }
-.award-page tr.req-row.is-verified    { --tone: #2563EB; }
-.award-page tr.req-row.is-hoapproved  { --tone: #4F46E5; }
-.award-page tr.req-row.is-sent        { --tone: #9333EA; }
-.award-page tr.req-row.is-mgrdeclined { --tone: #EA580C; }
 
 /* Solid status chips: each status is a clearly different colour. */
 .award-page .chip-status.is-pending,
@@ -2859,16 +2846,8 @@
 .award-page .chip-status.is-done         { background: #16A34A; }
 .award-page .chip-status.is-mgrdeclined  { background: #EA580C; }
 .award-page .chip-status.is-declined     { background: #DC2626; }
-.award-page tr.req-row.is-pending     { --tone: #64748B; }
-.award-page tr.req-row.is-verified    { --tone: #0284C7; }
-.award-page tr.req-row.is-hoapproved  { --tone: #4F46E5; }
-.award-page tr.req-row.is-held        { --tone: #F59E0B; }
-.award-page tr.req-row.is-sent        { --tone: #9333EA; }
-.award-page tr.req-row.is-done        { --tone: #16A34A; }
-.award-page tr.req-row.is-mgrdeclined { --tone: #EA580C; }
-.award-page tr.req-row.is-declined    { --tone: #DC2626; }
 
-/* Requisition filters: three labelled groups - Where, Who, Requisition. */
+/* Requisition filters: the same four groups as the table - Where, Who, Gifts, Requisition. */
 .award-page .filters { display: flex; flex-wrap: wrap; gap: 14px 22px; align-items: flex-start; }
 .award-page .filters .filter-group { flex: 1 1 auto; min-width: 0; }
 .award-page .filters .filter-group:first-child { flex-grow: 3; }
@@ -2978,3 +2957,213 @@
 .award-page .kpi-dl i { font-style: normal; font-size: 1.1em; line-height: 1; transition: transform .15s; }
 .award-page .kpi-dl:hover i { transform: translateX(2px); }
 .award-page .kpi-ring { --k: #334155; --k-soft: #EEF2F7; }
+
+/* ---- gifts at each stage (requisition details and the step pop-ups) ---- */
+.award-page #levels-modal .aw-box,
+.award-page #ho-modal .aw-box,
+.award-page #review-modal .aw-box.review-box { width: min(760px, 100%); max-width: 760px; }
+.award-page textarea.is-asked, .award-page textarea.is-asked:focus { border-color: #D97706; background: #FFFBEB; }
+.award-page .log-change { display: block; font-size: 12px; font-weight: 700; color: var(--text); }
+.award-page .log-change.is-del { color: var(--danger); }
+.award-page .gs-editor { margin-top: 12px; }
+.award-page .gs-editor .award-add { align-self: flex-start; margin-top: 8px; }
+.award-page .gs-edit { margin: 14px 0 0; text-align: right; }
+.award-page #levels-body .cell-log { max-width: none; }
+.award-page tr[data-aw-detail] { cursor: pointer; }
+.award-page .gs-res { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 700; white-space: nowrap; }
+.award-page .gs-res.is-ok { background: #E7F6EC; color: #1B7F3B; }
+.award-page .gs-res.is-bad { background: #FDECEC; color: #B42318; }
+.award-page .gs-res.is-warn { background: #FFF4E0; color: #8A4B08; }
+.award-page .gs-res.is-info { background: #EAF0FF; color: #2447B0; }
+.award-page #ho-compare:not(:empty) { margin-top: 10px; }
+.award-page .short-line { display: block; white-space: nowrap; font-size: 12px; color: #B42318; }
+
+.award-page .rx-table { border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
+.award-page .rx-line { display: grid; grid-template-columns: minmax(0, 1fr) repeat(4, 76px); gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 13px; color: var(--text); }
+.award-page .rx-line:last-child { border-bottom: 0; }
+.award-page .rx-name { font-weight: 600; }
+.award-page .rx-num { text-align: right; font-variant-numeric: tabular-nums; }
+.award-page .rx-num .is-none { color: var(--text-muted); }
+.award-page .rx-th { background: var(--surface-alt); font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--text-muted); }
+.award-page .rx-th .rx-name { font-weight: 700; }
+.award-page .rx-line.is-short { background: #FEF5F5; }
+.award-page .rx-short { display: inline-block; min-width: 28px; padding: 1px 8px; border-radius: 999px; background: #B42318; color: #fff; text-align: center; }
+.award-page .rx-total { font-weight: 800; background: var(--surface-alt); }
+@media (max-width: 640px) {
+  .award-page .rx-line { grid-template-columns: minmax(0, 1fr) repeat(4, 42px); gap: 4px; padding: 7px 8px; font-size: 12px; }
+  .award-page .rx-th { font-size: 8.5px; letter-spacing: 0; }
+}
+
+/* Sent & Received */
+.award-page .rx-line { grid-template-columns: minmax(0, 1fr) repeat(3, 110px); }
+.award-page .rx-table.is-one .rx-line { grid-template-columns: minmax(0, 1fr) 90px; }
+@media (max-width: 640px) {
+  .award-page .rx-line { grid-template-columns: minmax(0, 1fr) repeat(3, 68px); }
+  .award-page .rx-table.is-one .rx-line { grid-template-columns: minmax(0, 1fr) 70px; }
+}
+.award-page .rx-th .rx-num { white-space: normal; line-height: 1.25; }
+
+/* Requisitions: the two figures added to the row, and the tables behind View */
+.award-page .rq-short { display: inline-block; min-width: 26px; padding: 1px 8px; border-radius: 999px; background: #B42318; color: #fff; font-weight: 800; text-align: center; }
+.award-page #levels-modal .aw-box.gv-box { width: min(1180px, calc(100vw - 32px)); max-width: none; }
+.award-page .gv-scroll { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.award-page .gv-table { width: 100%; min-width: 760px; table-layout: fixed; border-collapse: collapse; font-size: 13px; }
+.award-page .gv-table th, .award-page .gv-table td { position: static; padding: 8px 12px; text-align: left; vertical-align: top; white-space: normal; border: 0; border-bottom: 1px solid var(--border); background: transparent; color: var(--text); }
+.award-page .gv-table th { background: var(--surface-alt); font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--text-muted); }
+.award-page .gv-table tr:last-child td { border-bottom: 0; }
+.award-page .gv-dim { color: var(--text-muted); }
+.award-page .gv-table th:first-child { width: 20%; }
+.award-page .gv-table td + td, .award-page .gv-table th + th { border-left: 1px solid var(--border); }
+.award-page .gv-table td > b { display: block; }
+.award-page .gv-table small { display: block; margin-top: 2px; font-size: 11px; font-weight: 700; }
+.award-page .gv-table .gv-by { display: block; margin-top: 6px; font-size: 11.5px; font-weight: 700; color: var(--text); }
+.award-page .gv-table .gv-text { display: block; font-size: 11.5px; line-height: 1.35; color: var(--text-soft); overflow-wrap: anywhere; }
+.award-page .gv-table td.gv-add { background: #E3F4E8; }
+.award-page .gv-table td.gv-add > b, .award-page .gv-table td.gv-add small { color: #14532D; }
+.award-page .gv-table td.gv-mod { background: #FEF0D0; }
+.award-page .gv-table td.gv-mod > b, .award-page .gv-table td.gv-mod small { color: #8A5300; }
+.award-page .gv-table td.gv-del, .award-page .gv-table td.gv-short { background: #FDE2E2; }
+.award-page .gv-table td.gv-del > b, .award-page .gv-table td.gv-del small, .award-page .gv-table td.gv-short > b, .award-page .gv-table td.gv-short small { color: #B42318; }
+:root[data-theme="dark"] .award-page .gv-table td[class^="gv-"] .gv-by, :root[data-theme="dark"] .award-page .gv-table td[class^="gv-"] .gv-text { color: #1F2937; }
+/* each filter group wears the colour of its group of columns */
+.award-page .filters .filter-group[aria-label="Where"] .filter-group-title { color: #3B5B92; border-bottom-color: #3B5B92; }
+:root[data-theme="dark"] .award-page .filters .filter-group[aria-label="Where"] .filter-group-title { color: #9DB6E4; border-bottom-color: #9DB6E4; }
+.award-page .filters .filter-group[aria-label="Who"] .filter-group-title { color: #6D5A8E; border-bottom-color: #6D5A8E; }
+:root[data-theme="dark"] .award-page .filters .filter-group[aria-label="Who"] .filter-group-title { color: #C3B0E3; border-bottom-color: #C3B0E3; }
+.award-page .filters .filter-group[aria-label="Gifts"] .filter-group-title { color: #2F6F62; border-bottom-color: #2F6F62; }
+:root[data-theme="dark"] .award-page .filters .filter-group[aria-label="Gifts"] .filter-group-title { color: #8FD0C1; border-bottom-color: #8FD0C1; }
+.award-page .filters .filter-group[aria-label="Requisition"] .filter-group-title { color: #8A6A3A; border-bottom-color: #8A6A3A; }
+:root[data-theme="dark"] .award-page .filters .filter-group[aria-label="Requisition"] .filter-group-title { color: #DCC08F; border-bottom-color: #DCC08F; }
+
+/* Dialog buttons: the site gives .btn-primary a top margin, which left it lower and shorter than its neighbour. */
+.award-page .aw-box .rv-actions .btn, .award-page .aw-box .form-actions .btn { margin-top: 0; }
+
+/* Review Requisition */
+.award-page #review-modal .aw-box.review-box { max-height: min(94vh, 880px); }
+.award-page #review-modal .rv-tile { border-top: 3px solid var(--tile); }
+.award-page #review-modal .rv-tile:nth-child(1) { --tile: #6D5A8E; }
+.award-page #review-modal .rv-tile:nth-child(2) { --tile: #3B5B92; }
+.award-page #review-modal .rv-tile:nth-child(3) { --tile: #8A6A3A; }
+.award-page #review-modal .gs-editor { margin-top: 16px; }
+.award-page #review-modal .gs-editor > label { padding-bottom: 6px; border-bottom: 2px solid #2F6F62; color: #2F6F62; }
+.award-page #review-modal .gs-editor > label .hint { text-transform: none; letter-spacing: 0; font-weight: 500; }
+.award-page #review-modal .rv-cols { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) 110px 32px; gap: 8px; padding: 4px 13px 0; font-size: 11px; font-weight: 700; color: var(--text-muted); }
+.award-page #review-modal .award-line { background: var(--surface); border-left: 4px solid #2F6F62; padding-left: 9px; }
+.award-page #review-modal .award-line.has-error { background: var(--danger-soft); border-left-color: var(--danger); }
+.award-page #review-modal .award-add { align-self: stretch; justify-content: center; min-height: 40px; border: 1.5px dashed #2F6F62; color: #2F6F62; font-weight: 700; }
+.award-page #review-modal .rv-actions { margin-top: 14px; }
+.award-page #review-modal .rv-actions .btn { height: 46px; min-width: 150px; align-items: center; border-radius: 12px; }
+:root[data-theme="dark"] .award-page #review-modal .gs-editor > label, :root[data-theme="dark"] .award-page #review-modal .award-add { color: #8FD0C1; }
+@media (max-width: 640px) {
+  .award-page #review-modal .rv-cols { display: none; }
+  .award-page #review-modal .rv-actions .btn { min-width: 0; }
+}
+
+/* After a requisition is raised the gift is shown, not chosen: only the count is a box to type in. */
+.award-page #review-modal .award-line select:disabled, .award-page #ho-modal .award-line select:disabled {
+  appearance: none; background: transparent; border-color: transparent; color: var(--text); font-weight: 700; opacity: 1; cursor: default;
+}
+.award-page .award-line input[readonly] { background: transparent; border-color: transparent; cursor: default; }
+
+/* The two views of the requisitions */
+.award-page .req-views { display: inline-flex; gap: 4px; padding: 4px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface-alt); }
+.award-page .req-view { display: inline-flex; align-items: center; gap: 8px; appearance: none; border: 0; background: transparent; color: var(--text-soft); font: inherit; font-size: 14px; font-weight: 700; min-height: 40px; padding: 0 16px; border-radius: 10px; cursor: pointer; white-space: nowrap; }
+.award-page .req-view:hover { background: var(--accent-soft); color: var(--text); }
+.award-page .req-view.is-on { background: var(--accent); color: #fff; box-shadow: 0 2px 8px rgba(15,23,42,.18); }
+.award-page .req-view-n { min-width: 26px; padding: 1px 8px; border-radius: 999px; background: var(--surface); color: var(--text); font-size: 12px; text-align: center; font-variant-numeric: tabular-nums; }
+.award-page .req-view.is-on .req-view-n { background: rgba(255,255,255,.25); color: #fff; }
+.award-page .req-view-n:empty { display: none; }
+@media (max-width: 640px) {
+  .award-page .req-toolbar-left, .award-page .req-views { width: 100%; flex-wrap: wrap; }
+  .award-page .req-view { flex: 1; justify-content: center; padding: 0 8px; }
+}
+
+/* The two requisition tables. White rows; colour only on the headings and where it means something. */
+.award-page #req-list-wrap, .award-page #gift-lines-wrap { overflow-x: auto; scrollbar-width: thin; scrollbar-color: #94A3B8 transparent; border-radius: 10px; }
+.award-page #requisitions-table.grp, .award-page #gift-lines-table { width: 100%; border-collapse: separate; border-spacing: 0; }
+.award-page #requisitions-table.grp th.num, .award-page #gift-lines-table th.num, .award-page #requisitions-table.grp td.num, .award-page #gift-lines-table td.num { text-align: center; font-variant-numeric: tabular-nums; }
+.award-page #requisitions-table.grp thead th, .award-page #gift-lines-table thead th { position: static; vertical-align: middle; letter-spacing: .03em; }
+.award-page #requisitions-table.grp thead tr.grp-names th, .award-page #gift-lines-table thead tr.grp-names th { text-align: center; font-size: 11px; letter-spacing: .12em; color: #fff; height: 34px; box-sizing: border-box; }
+.award-page #requisitions-table.grp tbody td, .award-page #gift-lines-table tbody td { border-bottom: 1px solid var(--border); background: var(--surface); font-size: 13px; }
+.award-page #requisitions-table.grp tfoot td, .award-page #gift-lines-table tfoot td { font-weight: 800; border-top: 2px solid var(--border); background: var(--surface-alt); }
+.award-page #requisitions-table.grp td.rq-where b, .award-page #gift-lines-table td.rq-where b { display: block; font-weight: 800; color: var(--text); }
+.award-page #requisitions-table.grp td.rq-where small, .award-page #gift-lines-table td.rq-where small, .award-page #requisitions-table.grp td.cell-date small, .award-page #gift-lines-table td.cell-date small { display: block; font-size: 11px; color: var(--text-muted); }
+.award-page #requisitions-table.grp td .cell-waiting, .award-page #gift-lines-table td .cell-waiting { white-space: normal; max-width: 150px; }
+.award-page #requisitions-table.grp td.cell-awards .lvl-cell { min-width: 0; gap: 10px; }
+.award-page #requisitions-table.grp td.cell-awards .lvl-summary { white-space: normal; max-width: 230px; }
+.award-page #requisitions-table.grp td.cell-awards .btn, .award-page #requisitions-table.grp td.cell-log-col .btn { min-height: 0; padding: 3px 9px; font-size: 11.5px; white-space: nowrap; }
+.award-page #requisitions-table.grp tbody tr.needs-me td { background: var(--warn-soft); }
+.award-page #requisitions-table.grp tbody tr:hover td { background: var(--accent-soft); }
+.award-page #requisitions-table.grp tbody tr.placeholder-row td { background: transparent; }
+.award-page #gift-lines-table tbody tr.gl-first td { border-top: 2px solid rgba(100,116,139,.35); }
+.award-page #gift-lines-table tbody tr.gl-b td { background: var(--surface-alt); }
+.award-page #gift-lines-table tbody tr:hover td:not(.gl-once) { background: var(--accent-soft); }
+.award-page #gift-lines-table tbody tr td.gl-changed { background: #FEF0D0; color: #8A5300; font-weight: 800; }
+.award-page #gift-lines-table tbody td.gl-status { white-space: normal; }
+.award-page #requisitions-table.grp thead tr.grp-names th:nth-child(1) { background: #3B5B92; }
+.award-page #requisitions-table.grp thead tr:last-child th:nth-child(1) { background: #E4EBF6; color: #2A4370; border-bottom: 2px solid #3B5B92; }
+.award-page #requisitions-table.grp thead tr.grp-names th:nth-child(2) { background: #6D5A8E; }
+.award-page #requisitions-table.grp thead tr:last-child th:nth-child(2) { background: #EDE8F5; color: #4E3F6B; border-bottom: 2px solid #6D5A8E; }
+.award-page #requisitions-table.grp thead tr.grp-names th:nth-child(3) { background: #2F6F62; }
+.award-page #requisitions-table.grp thead tr:last-child th:nth-child(3), .award-page #requisitions-table.grp thead tr:last-child th:nth-child(4), .award-page #requisitions-table.grp thead tr:last-child th:nth-child(5), .award-page #requisitions-table.grp thead tr:last-child th:nth-child(6) { background: #E0EFEB; color: #1F5046; border-bottom: 2px solid #2F6F62; }
+.award-page #requisitions-table.grp thead tr.grp-names th:nth-child(4) { background: #8A6A3A; }
+.award-page #requisitions-table.grp thead tr:last-child th:nth-child(7), .award-page #requisitions-table.grp thead tr:last-child th:nth-child(8), .award-page #requisitions-table.grp thead tr:last-child th:nth-child(9) { background: #F4ECDD; color: #634A24; border-bottom: 2px solid #8A6A3A; }
+.award-page #gift-lines-table thead tr.grp-names th:nth-child(1) { background: #3B5B92; }
+.award-page #gift-lines-table thead tr:last-child th:nth-child(1) { background: #E4EBF6; color: #2A4370; border-bottom: 2px solid #3B5B92; }
+.award-page #gift-lines-table thead tr.grp-names th:nth-child(2) { background: #6D5A8E; }
+.award-page #gift-lines-table thead tr:last-child th:nth-child(2) { background: #EDE8F5; color: #4E3F6B; border-bottom: 2px solid #6D5A8E; }
+.award-page #gift-lines-table thead tr.grp-names th:nth-child(3) { background: #2F6F62; }
+.award-page #gift-lines-table thead tr:last-child th:nth-child(3), .award-page #gift-lines-table thead tr:last-child th:nth-child(4), .award-page #gift-lines-table thead tr:last-child th:nth-child(5), .award-page #gift-lines-table thead tr:last-child th:nth-child(6), .award-page #gift-lines-table thead tr:last-child th:nth-child(7), .award-page #gift-lines-table thead tr:last-child th:nth-child(8), .award-page #gift-lines-table thead tr:last-child th:nth-child(9) { background: #E0EFEB; color: #1F5046; border-bottom: 2px solid #2F6F62; }
+.award-page #gift-lines-table thead tr.grp-names th:nth-child(4) { background: #8A6A3A; }
+.award-page #gift-lines-table thead tr:last-child th:nth-child(10), .award-page #gift-lines-table thead tr:last-child th:nth-child(11) { background: #F4ECDD; color: #634A24; border-bottom: 2px solid #8A6A3A; }
+.award-page #requisitions-table.grp tbody td:nth-child(2), .award-page #requisitions-table.grp tbody td:nth-child(3), .award-page #requisitions-table.grp tbody td:nth-child(7), .award-page #gift-lines-table tbody td.gl-sep { border-left: 1px solid var(--border); }
+
+/* On a wide screen: one line to a cell, headings and totals stay in sight, and so does the name of what is being read sideways. */
+@media (min-width: 641px) {
+  .award-page #req-list-wrap, .award-page #gift-lines-wrap { overflow: auto; max-height: 75vh; }
+  .award-page #requisitions-table.grp th, .award-page #gift-lines-table th, .award-page #requisitions-table.grp td, .award-page #gift-lines-table td { padding: 9px 8px; text-align: left; vertical-align: top; white-space: nowrap; }
+  .award-page #requisitions-table.grp tbody td:nth-child(2) { white-space: normal; max-width: 160px; }
+  /* column names in the centre, and what is under them centred too so each stays under its name */
+  .award-page #requisitions-table.grp thead tr:last-child th, .award-page #gift-lines-table thead tr:last-child th, .award-page #requisitions-table.grp tbody tr:not(.placeholder-row) td, .award-page #gift-lines-table tbody tr:not(.placeholder-row) td { text-align: center; }
+  .award-page #requisitions-table.grp td .cell-waiting, .award-page #gift-lines-table td .cell-waiting { display: block; margin-left: auto; margin-right: auto; }
+  .award-page #requisitions-table.grp td .act-flag { display: table; margin: 0 auto 4px; }
+  /* the eye buttons stand in one straight line, each with its gift names starting right beside it */
+  .award-page #requisitions-table.grp td.cell-awards .lvl-cell { justify-content: flex-start; gap: 12px; width: 270px; margin: 0 auto; }
+  .award-page #requisitions-table.grp td.cell-awards .lvl-cell .btn { order: -1; }
+  .award-page #requisitions-table.grp td.cell-awards .lvl-summary { text-align: left; max-width: 200px; }
+  /* a long gift name or place wraps, rather than pushing the table off the screen */
+  .award-page #gift-lines-table td .gl-name { display: block; max-width: 210px; margin: 0 auto; white-space: normal; overflow-wrap: break-word; }
+  .award-page #gift-lines-table td.rq-where small { max-width: 160px; margin: 0 auto; white-space: normal; }
+  .award-page #gift-lines-table thead tr:last-child th, .award-page #gift-lines-table tbody td, .award-page #gift-lines-table tfoot td { padding-left: 6px; padding-right: 6px; }
+  /* every cell of a row sits on one middle line */
+  .award-page #requisitions-table.grp tbody td, .award-page #gift-lines-table tbody td { vertical-align: middle; }
+  /* the slash stands in one place however long the numbers on either side are */
+  .award-page #requisitions-table td.num .qty-got, .award-page #requisitions-table td.num .qty-asked,
+  .award-page #requisitions-table tfoot .qty-got, .award-page #requisitions-table tfoot .qty-asked { display: inline-block; min-width: 5ch; text-align: right; }
+  .award-page #requisitions-table td.num .qty-asked, .award-page #requisitions-table tfoot .qty-asked { text-align: left; }
+  .award-page #requisitions-table.grp thead th, .award-page #gift-lines-table thead th { position: sticky; z-index: 3; }
+  .award-page #requisitions-table.grp thead tr.grp-names th, .award-page #gift-lines-table thead tr.grp-names th { top: 0; }
+  .award-page #requisitions-table.grp thead tr:last-child th, .award-page #gift-lines-table thead tr:last-child th { top: 34px; }
+  .award-page #requisitions-table.grp tfoot td, .award-page #gift-lines-table tfoot td { position: sticky; bottom: 0; z-index: 3; }
+  .award-page #requisitions-table.grp tbody tr:not(.placeholder-row) td:first-child, .award-page #gift-lines-table tbody td.gl-gift { position: sticky; left: 0; z-index: 1; }
+  .award-page #requisitions-table.grp thead tr:last-child th:first-child, .award-page #gift-lines-table thead tr:last-child th:nth-child(3) { position: sticky; left: 0; z-index: 4; }
+}
+
+/* HO approve and dispatch: the number asked stands beside the number being set. */
+.award-page #ho-modal .ho-cols { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) 70px 120px; gap: 8px; padding: 0 13px 4px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--text-muted); }
+.award-page #ho-modal .ho-cols[hidden] { display: none; }
+.award-page #ho-modal .ho-cols span:nth-child(3) { text-align: center; }
+.award-page #ho-modal .award-line.has-asked { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) 70px 120px; grid-template-areas: "type type asked qty"; }
+.award-page #ho-modal .award-line.has-asked.has-category { grid-template-areas: "type cat asked qty"; }
+.award-page #ho-modal .award-line.has-asked.has-other { grid-template-areas: "type cat asked qty" "other other other other"; }
+.award-page #ho-modal .award-line.has-asked .award-line-remove { display: none; }
+.award-page #ho-modal .award-line.has-asked .aw-asked { grid-area: asked; text-align: center; font-weight: 700; font-size: 15px; color: var(--text-soft); }
+.award-page #ho-modal .award-line.has-asked .aw-asked small { display: none; }
+@media (max-width: 640px) {
+  .award-page #ho-modal .ho-cols { display: none; }
+  .award-page #ho-modal .award-line.has-asked { grid-template-columns: minmax(0, 1fr) 120px !important; grid-template-areas: "type type" "asked qty" !important; }
+  .award-page #ho-modal .award-line.has-asked.has-category { grid-template-areas: "type type" "cat cat" "asked qty" !important; }
+  .award-page #ho-modal .award-line.has-asked.has-other { grid-template-areas: "type type" "cat cat" "other other" "asked qty" !important; }
+  .award-page #ho-modal .award-line.has-asked .aw-asked { text-align: left; }
+  .award-page #ho-modal .award-line.has-asked .aw-asked small { display: inline; font-weight: 500; }
+}

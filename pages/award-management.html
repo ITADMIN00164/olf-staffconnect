@@ -145,6 +145,23 @@
             </div>
           </div>
         </div>
+        <div class="filter-group" role="group" aria-label="Gifts">
+          <div class="filter-group-title">Gifts</div>
+          <div class="filter-group-fields">
+            <div class="field field-sm">
+              <label for="filter-type">Gift</label>
+              <select id="filter-type"><option value="">All gifts</option></select>
+            </div>
+            <div class="field field-sm">
+              <label for="filter-missing">Missing</label>
+              <select id="filter-missing">
+                <option value="">All</option>
+                <option value="yes">Missing gifts</option>
+                <option value="no">Nothing missing</option>
+              </select>
+            </div>
+          </div>
+        </div>
         <div class="filter-group" role="group" aria-label="Requisition">
           <div class="filter-group-title">Requisition</div>
           <div class="filter-group-fields">
@@ -163,20 +180,20 @@
                   <option value="dispatched">HO dispatched</option>
                   <option value="rejected">HO Rejected</option>
                 </optgroup>
-                <optgroup label="Delivered">
+                <optgroup label="Gift Received">
                   <option value="received">Gift Received</option>
                 </optgroup>
               </select>
-            </div>
-            <div class="field field-sm">
-              <label for="filter-type">Gift</label>
-              <select id="filter-type"><option value="">All gifts</option></select>
             </div>
           </div>
         </div>
       </div>
       <div class="req-toolbar">
         <div class="req-toolbar-left">
+          <div class="req-views" role="group" aria-label="How to show requisitions">
+            <button type="button" class="req-view is-on" data-aw-view="list" aria-pressed="true"><i class="aw-icon" data-aw-icon="doc" aria-hidden="true"></i>Requisitions <span class="req-view-n" id="req-view-n-list"></span></button>
+            <button type="button" class="req-view" data-aw-view="gifts" aria-pressed="false"><i class="aw-icon" data-aw-icon="gift" aria-hidden="true"></i>Gift details <span class="req-view-n" id="req-view-n-gifts"></span></button>
+          </div>
           <span class="req-count" id="req-count"></span>
           <button type="button" id="req-clear" class="btn btn-ghost btn-xs" hidden>
             <i class="aw-icon" data-aw-icon="close" aria-hidden="true"></i>
@@ -188,16 +205,49 @@
           Download Excel
         </button>
       </div>
-      <div class="table-scroll">
-        <table id="requisitions-table">
+      <div class="table-scroll" id="gift-lines-wrap" hidden>
+        <table id="gift-lines-table">
           <thead>
+            <tr class="grp-names">
+              <th scope="colgroup">Where</th>
+              <th scope="colgroup">Who</th>
+              <th scope="colgroup" colspan="7">Gifts</th>
+              <th scope="colgroup" colspan="2">Requisition</th>
+            </tr>
             <tr>
-              <th scope="col">State</th>
-              <th scope="col">Division</th>
+              <th scope="col">District</th>
+              <th scope="col">Requester</th>
+              <th scope="col">Gift</th>
+              <th scope="col" class="num">Requested</th>
+              <th scope="col" class="num">Mgr Verified</th>
+              <th scope="col" class="num">HO Approved</th>
+              <th scope="col" class="num">HO dispatched</th>
+              <th scope="col" class="num">Gift Received</th>
+              <th scope="col" class="num">Missing</th>
+              <th scope="col">Submitted</th>
+              <th scope="col">Status</th>
+            </tr>
+          </thead>
+          <tbody id="gift-lines-body"></tbody>
+          <tfoot id="gift-lines-foot" hidden></tfoot>
+        </table>
+      </div>
+      <div class="table-scroll" id="req-list-wrap">
+        <table id="requisitions-table" class="grp">
+          <thead>
+            <tr class="grp-names">
+              <th scope="colgroup">Where</th>
+              <th scope="colgroup">Who</th>
+              <th scope="colgroup" colspan="4">Gifts</th>
+              <th scope="colgroup" colspan="3">Requisition</th>
+            </tr>
+            <tr>
               <th scope="col">District</th>
               <th scope="col">Requester</th>
               <th scope="col">Gifts</th>
-              <th scope="col" class="num" title="Delivered / asked for">Delivered / Asked</th>
+              <th scope="col" class="num">HO dispatched</th>
+              <th scope="col" class="num">Delivered / Asked</th>
+              <th scope="col" class="num">Missing</th>
               <th scope="col">Submitted</th>
               <th scope="col">Status</th>
               <th scope="col">Log</th>
@@ -210,9 +260,11 @@
           </tbody>
           <tfoot id="requisitions-foot" hidden>
             <tr>
-              <td colspan="5" id="foot-count"></td>
+              <td colspan="3" id="foot-count"></td>
+              <td class="num mono" id="foot-sent"></td>
               <td class="num mono" id="foot-total"></td>
-              <td colspan="4"></td>
+              <td class="num mono" id="foot-missing"></td>
+              <td colspan="3"></td>
             </tr>
           </tfoot>
         </table>
@@ -803,11 +855,18 @@
             <span id="review-banner-text"></span>
           </div>
           <div class="review-summary" id="review-summary"></div>
+          <div class="field field-wide gs-editor">
+            <label>Gifts you are verifying <span class="hint">you can change the quantity only</span></label>
+            <div class="rv-cols" aria-hidden="true"><span>Gift</span><span>For</span><span>Quantity</span></div>
+            <div class="award-lines" id="review-lines"></div>
+            <button type="button" class="btn btn-ghost btn-sm award-add" id="review-add">Add another gift</button>
+            <p class="error" id="review-lines-error" role="alert"></p>
+          </div>
         </div>
 
         <div class="review-decision">
           <label for="review-remark" class="rv-label">Remark
-            <span class="hint">required when declining</span></label>
+            <span class="hint">required when declining or changing quantity</span></label>
           <textarea id="review-remark" rows="2"
                     placeholder="Why this is being verified or declined"></textarea>
           <p class="error" id="review-remark-error" role="alert"></p>
@@ -840,13 +899,15 @@
         <div class="aw-box-body">
           <div class="review-summary" id="ho-summary"></div>
 
-          <!-- When approving (entered) and dispatching (shown): how many
-               are going, which the spreadsheet keeps apart from what was
-               asked for. -->
-          <div class="field field-wide" id="ho-lines-field" hidden>
-            <label>Delivered <span class="hint">/ asked for</span></label>
+          <!-- The gifts as they stand at this step, which may be added to,
+               changed or removed. -->
+          <div class="field field-wide gs-editor" id="ho-lines-field" hidden>
+            <label>Gifts</label>
+            <div class="ho-cols" id="ho-cols" aria-hidden="true" hidden><span>Gift</span><span>For</span><span>Asked</span><span id="ho-cols-count"></span></div>
             <div class="award-lines" id="ho-lines"></div>
+            <button type="button" class="btn btn-ghost btn-sm award-add" id="ho-add">Add another gift</button>
             <p class="error" id="ho-lines-error" role="alert"></p>
+            <div id="ho-compare"></div>
           </div>
 
           <div class="field">
@@ -905,12 +966,13 @@
     </div>
 
     <!-- What a requisition asked for, level by level, opened from its row. -->
+    <!-- What a requisition asked for, level by level, opened from its row. -->
     <div class="aw-overlay" id="levels-modal">
       <div class="aw-overlay-backdrop" data-aw-close-levels></div>
-      <div class="aw-box aw-box-sm" role="dialog" aria-modal="true" aria-labelledby="levels-heading">
+      <div class="aw-box gv-box" role="dialog" aria-modal="true" aria-labelledby="levels-heading">
         <div class="aw-box-head">
           <div class="aw-box-heading">
-            <h2 id="levels-heading">Gifts asked for</h2>
+            <h2 id="levels-heading">Gifts</h2>
             <p class="aw-box-sub" id="levels-sub"></p>
           </div>
           <button type="button" class="aw-box-close" data-aw-close-levels aria-label="Close">

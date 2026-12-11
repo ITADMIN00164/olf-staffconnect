@@ -51,7 +51,7 @@
       var t = document.querySelector(cfg.table);
       if (!t) return;
       t.classList.add("m-list");
-      var heads = Array.prototype.map.call(t.querySelectorAll("thead th"), function (th) { return th.textContent.trim(); });
+      var heads = Array.prototype.map.call(t.querySelectorAll("thead tr:last-child th"), function (th) { return th.textContent.trim(); });
       Array.prototype.forEach.call(t.querySelectorAll("tbody tr"), function (tr) {
         if (tr.classList.contains("placeholder-row")) return;
         Array.prototype.forEach.call(tr.children, function (td, i) {
@@ -169,7 +169,7 @@
     closeSheet();
     var cells = {};
     Array.prototype.forEach.call(tr.children, function (td) { if (td.getAttribute("data-label")) cells[td.getAttribute("data-label")] = td; });
-    var title = cells[cfg.title] ? cells[cfg.title].textContent.trim() : "Details";
+    var title = cells[cfg.title] ? (cells[cfg.title].querySelector("b") || cells[cfg.title]).textContent.trim() : "Details";
     var sub = cells[cfg.sub] ? cells[cfg.sub].textContent.trim() : "";
     var chip = cells[cfg.chip] ? cells[cfg.chip].innerHTML : "";
 
