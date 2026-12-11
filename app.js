@@ -4116,10 +4116,16 @@ async function initEmployeesPage() {
     // Each visit starts on current staff; the Status filter can be cleared to
     // see everyone, or switched to Inactive.
     empFilter = { Status: "Active" };
+    empPickOpen = "";
+    empPickText = "";
     if (searchBox) searchBox.addEventListener("input", renderEmployees);
     document.getElementById("tableHead")?.addEventListener("click", onEmpHeadClick);
     const filterBox = document.getElementById("empFilters");
-    if (filterBox) filterBox.addEventListener("change", onEmpFilterChange);
+    if (filterBox) {
+        filterBox.addEventListener("change", onEmpFilterChange);
+        filterBox.addEventListener("click", onEmpPickClick);
+        filterBox.addEventListener("input", onEmpPickInput);
+    }
     document.getElementById("empChips")?.addEventListener("click", onEmpFilterClick);
     document.getElementById("empFiltersBtn")?.addEventListener("click", onEmpFiltersToggle);
     if (closeBtn)  closeBtn.addEventListener("click", closeModal);
@@ -4301,12 +4307,12 @@ const EMP_FILTERS = [
     { key: "Status",      label: "Status"      },
     { key: "State",       label: "State"       },
     { key: "Division",    label: "Division",    multi: true },
-    { key: "District",    label: "District",    multi: true },
+    { key: "District",    label: "District",    multi: true, pick: true },   // several can be ticked
     { key: "Location",    label: "Location"    }
 ];
 const EMP_BLANK = "__blank__";
 
-let empFilter = {};                    // key -> chosen value
+let empFilter = {};                    // key -> chosen value (an array for a "pick" filter)
 let empSort   = { key: "", dir: 1 };   // key "" = the order records came in
 
 function empValues(emp, key) {
@@ -4321,7 +4327,8 @@ function empMatchesFilters(emp, except) {
         const want = empFilter[f.key];
         if (!want || f.key === except) return true;
         const have = empValues(emp, f.key);
-        return want === EMP_BLANK ? have.length === 0 : have.includes(want);
+        // With several ticked, a person matching any one of them is shown.
+        return [].concat(want).some(w => w === EMP_BLANK ? have.length === 0 : have.includes(w));
     });
 }
 
@@ -4354,7 +4361,13 @@ function buildEmpFilters() {
             const want = empFilter[f.key];
             if (!want) return;
             const { seen, blank } = empPool(f.key);
-            if (want === EMP_BLANK ? !blank : !seen.has(want)) { delete empFilter[f.key]; again = true; }
+            const possible = v => v === EMP_BLANK ? !!blank : seen.has(v);
+            if (f.pick) {
+                const kept = want.filter(possible);
+                if (kept.length === want.length) return;
+                if (kept.length) empFilter[f.key] = kept; else delete empFilter[f.key];
+                again = true;
+            } else if (!possible(want)) { delete empFilter[f.key]; again = true; }
         });
     }
 
@@ -4363,6 +4376,7 @@ function buildEmpFilters() {
         const { seen, blank } = empPool(f.key);
         const chosen = empFilter[f.key] || "";
         const options = [...seen.keys()].sort(collator.compare);
+        if (f.pick) return empPickHtml(f, options, seen, blank);
 
         return `<div class="emp-filter${chosen ? " is-set" : ""}">
             <label for="empf-${f.key}">${f.label}</label>
@@ -4377,6 +4391,116 @@ function buildEmpFilters() {
     syncEmpFilterBar();
 }
 
+function empValueName(v) { return v === EMP_BLANK ? "(blank)" : v; }
+
+/* A filter where several values can be ticked: a button that opens a list with
+   a search box. The list stays open while ticking. */
+let empPickOpen = "";                  // key of the open list, "" = all shut
+let empPickText = "";                  // what is typed in its search box
+
+function empPickHtml(f, options, seen, blank) {
+    const chosen = empFilter[f.key] || [];
+    const open = empPickOpen === f.key;
+    const rows = (blank ? [[EMP_BLANK, blank]] : []).concat(options.map(v => [v, seen.get(v)]));
+    const shown = !chosen.length ? "All"
+        : chosen.length === 1 ? empValueName(chosen[0])
+        : `${chosen.length} selected`;
+
+    return `<div class="emp-filter emp-pick${chosen.length ? " is-set" : ""}" data-pick="${f.key}">
+        <label for="empf-${f.key}">${f.label}</label>
+        <button type="button" id="empf-${f.key}" class="emp-pick-btn" aria-haspopup="true" aria-expanded="${open}">
+            <span>${escHtml(shown)}</span></button>
+        <div class="emp-pick-pop"${open ? "" : " hidden"}>
+            <input type="search" class="emp-pick-search" placeholder="Type to search" aria-label="Search ${f.label}" value="${escHtml(empPickText)}" autocomplete="off">
+            <div class="emp-pick-list">
+                ${rows.map(([v, n]) => `<button type="button" role="checkbox" class="emp-pick-opt" data-value="${escHtml(v)}" aria-checked="${chosen.includes(v)}">
+                    <i aria-hidden="true"></i><span>${escHtml(empValueName(v))}</span><em>${n}</em></button>`).join("")}
+                <div class="emp-pick-none" hidden>No matches</div>
+            </div>
+            <div class="emp-pick-foot">
+                <span>${chosen.length} selected</span>
+                <button type="button" data-pick-clear${chosen.length ? "" : " disabled"}>Clear</button>
+            </div>
+        </div>
+    </div>`;
+}
+
+function empPickSearch(wrap) {
+    const q = empPickText.trim().toLowerCase();
+    let any = false;
+    wrap.querySelectorAll(".emp-pick-opt").forEach(row => {
+        row.hidden = !!q && !row.querySelector("span").textContent.toLowerCase().includes(q);
+        if (!row.hidden) any = true;
+    });
+    wrap.querySelector(".emp-pick-none").hidden = any;
+}
+
+function empPickShut() {
+    empPickOpen = "";
+    empPickText = "";
+    document.querySelectorAll("#empFilters .emp-pick").forEach(wrap => {
+        wrap.querySelector(".emp-pick-pop").hidden = true;
+        wrap.querySelector(".emp-pick-btn").setAttribute("aria-expanded", "false");
+        wrap.querySelector(".emp-pick-search").value = "";
+    });
+}
+
+function onEmpPickClick(e) {
+    const wrap = e.target.closest(".emp-pick");
+    if (!wrap) return;
+    const key = wrap.dataset.pick;
+
+    if (e.target.closest(".emp-pick-btn")) {
+        const wasOpen = empPickOpen === key;
+        empPickShut();
+        if (wasOpen) return;
+        empPickOpen = key;
+        wrap.querySelector(".emp-pick-pop").hidden = false;
+        wrap.querySelector(".emp-pick-btn").setAttribute("aria-expanded", "true");
+        empPickSearch(wrap);
+        wrap.querySelector(".emp-pick-search").focus();
+        return;
+    }
+
+    const row = e.target.closest(".emp-pick-opt");
+    if (row) {
+        const value = row.dataset.value;
+        const chosen = empFilter[key] || [];
+        const next = chosen.includes(value) ? chosen.filter(v => v !== value) : chosen.concat(value);
+        if (next.length) empFilter[key] = next; else delete empFilter[key];
+    } else if (e.target.closest("[data-pick-clear]")) {
+        delete empFilter[key];
+    } else return;
+
+    // The filters are drawn again, so put the open list back where it was.
+    const top = wrap.querySelector(".emp-pick-list").scrollTop;
+    buildEmpFilters();
+    renderEmployees();
+    const fresh = document.querySelector(`#empFilters .emp-pick[data-pick="${key}"]`);
+    if (!fresh) return;
+    empPickSearch(fresh);
+    fresh.querySelector(".emp-pick-list").scrollTop = top;
+    (row ? [...fresh.querySelectorAll(".emp-pick-opt")].find(r => r.dataset.value === row.dataset.value)
+         : fresh.querySelector(".emp-pick-search"))?.focus({ preventScroll: true });
+}
+
+function onEmpPickInput(e) {
+    if (!e.target.classList.contains("emp-pick-search")) return;
+    empPickText = e.target.value;
+    empPickSearch(e.target.closest(".emp-pick"));
+}
+
+// A press anywhere else, or Escape, closes the list.
+document.addEventListener("mousedown", e => {
+    if (empPickOpen && !e.target.closest?.(".emp-pick")) empPickShut();
+});
+document.addEventListener("keydown", e => {
+    if (e.key !== "Escape" || !empPickOpen) return;
+    const btn = document.querySelector(`#empFilters .emp-pick[data-pick="${empPickOpen}"] .emp-pick-btn`);
+    empPickShut();
+    btn?.focus();
+});
+
 let empFiltersOpen = false;
 
 /* The panel, its button and the chips of what is applied, kept in step. The
@@ -4389,6 +4513,7 @@ function syncEmpFilterBar() {
     const keys  = Object.keys(empFilter);
 
     if (box) box.hidden = !empFiltersOpen;
+    if (!empFiltersOpen && empPickOpen) empPickShut();
     if (btn) btn.setAttribute("aria-expanded", String(!!box && !box.hidden));
     if (count) { count.hidden = !keys.length; count.textContent = keys.length; }
 
@@ -4396,7 +4521,8 @@ function syncEmpFilterBar() {
         chips.hidden = !keys.length;
         chips.innerHTML = keys.map(k => {
             const f = EMP_FILTERS.find(x => x.key === k);
-            const v = empFilter[k] === EMP_BLANK ? "(blank)" : empFilter[k];
+            const names = [].concat(empFilter[k]).map(empValueName);
+            const v = names.length > 3 ? `${names.slice(0, 3).join(", ")} +${names.length - 3}` : names.join(", ");
             return `<span class="emp-chip"><i>${f.label}:</i> ${escHtml(v)}
                 <button type="button" data-drop-filter="${k}" title="Remove" aria-label="Remove ${f.label} filter">✕</button></span>`;
         }).join("") + (keys.length > 1
