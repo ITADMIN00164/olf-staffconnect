@@ -230,6 +230,62 @@ dash.calc('exam_steps', {
   },
 });
 
+// Overview tab (added for Staff Connect, 11 Dec 2026): programs waiting for Scanning after the exam, and for
+// Analysis after Scanning, split by how many days they have been waiting (data date minus the day the last
+// stage was done). A stage can have more than one name in the tracker. A program with no Scanning step goes from
+// the exam (its data collection) straight to Analysis, so it is counted under Analysis Pending.
+const TRD_OV_STEPS = {
+  exam: ['EXAM Conducted (As per Schedule)', 'Evaluation-Data Collection', 'Exam Date'],
+  scan: ['Scanning'],
+  analysis: ['Analysis', 'Data Analysis+Reports'],
+};
+const TRD_OV_ROWS = [
+  {key: 'scan', done: 'Exams Completed', pending: 'Scanning Pending'},
+  {key: 'analysis', done: 'Scanning Completed', pending: 'Analysis Pending'},
+];
+const TRD_OV_AGES = [['lt3', '< 3 days'], ['d3_5', '3–5 days'], ['gt5', '> 5 days']];
+const TRD_OV_AGE_TEXT = {lt3: 'Waiting less than 3 days', d3_5: 'Waiting 3-5 days', gt5: 'Waiting more than 5 days', nodate: 'No completion date'};
+const trdOvStageOf = (() => {
+  const norm = (t) => String(t || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const byName = new Map();
+  for (const [stage, names] of Object.entries(TRD_OV_STEPS)) for (const n of names) byName.set(norm(n), stage);
+  return (step) => byName.get(norm(step)) || '';
+})();
+const trdOvDay = (text) => {
+  const m = /^(\d{1,2}) ([A-Za-z]{3}) (\d{4})$/.exec(String(text || '').trim());
+  const mo = m ? ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'].indexOf(m[2].toLowerCase()) : -1;
+  return mo < 0 ? null : Date.UTC(Number(m[3]), mo, Number(m[1]));
+};
+// {key: 'scan' | 'analysis', days, age: 'lt3' | 'd3_5' | 'gt5' | 'nodate'} or null when the program is in neither
+const trdOverviewOf = (r) => {
+  if (!r || r.status === 'Completed' || !r.last_done || !r.step) return null;
+  const last = trdOvStageOf(r.last_done), next = trdOvStageOf(r.step);
+  const key = last === 'exam' && next === 'scan' ? 'scan'
+    : (last === 'scan' || last === 'exam') && next === 'analysis' ? 'analysis' : '';
+  if (!key) return null;
+  const done = trdOvDay(r.last_done_on), asOf = trdOvDay(r.as_of);
+  const days = done == null || asOf == null ? null : Math.max(0, Math.round((asOf - done) / 86400000));
+  return {key, days, age: days == null ? 'nodate' : days < 3 ? 'lt3' : days <= 5 ? 'd3_5' : 'gt5'};
+};
+dash.calc('overview', {
+  inputs: ['programs'],
+  title: 'Programs waiting for Scanning or Analysis',
+  description: 'Programs whose exam is done and Scanning is next, and programs whose Scanning (or, with no Scanning step, exam) is done and Analysis is next, by days waiting since that stage was done: less than 3, 3-5, more than 5. After the page filters.',
+  fn: (programs) => {
+    const p = dash.params();
+    const out = TRD_OV_ROWS.map((row) => ({...row, total: 0, lt3: 0, d3_5: 0, gt5: 0, nodate: 0}));
+    for (const r of programs) {
+      if ((p.state && r.state !== p.state) || (p.district && r.district !== p.district) || (p.group && r.group !== p.group)) continue;
+      const o = trdOverviewOf(r);
+      if (!o) continue;
+      const row = out.find((x) => x.key === o.key);
+      row.total += 1;
+      row[o.age] += 1;
+    }
+    return out;
+  },
+});
+
 (() => {
   const fmt = d3.format(',');
   const STATUS_ORDER = ['Stuck', 'Late to start', 'On time', 'Not due yet', 'Completed'];
@@ -300,8 +356,8 @@ dash.calc('exam_steps', {
   };
 
   // ---------- tabs ----------
-  const TABS = ['overall', 'now', 'exam', 'admin'];
-  let currentTab = 'overall';
+  const TABS = ['ov', 'overall', 'now', 'exam', 'admin'];
+  let currentTab = 'ov';
   const showTab = (name) => {
     currentTab = name;
     document.querySelectorAll('.trd-tabpanel').forEach((s) => { s.hidden = s.id !== 'trd-' + name; });
@@ -315,7 +371,7 @@ dash.calc('exam_steps', {
     dash.setLink(name);
   };
   const startTab = (location.hash || '').replace('#', '');
-  showTab(TABS.includes(startTab) ? startTab : 'overall');
+  showTab(TABS.includes(startTab) ? startTab : 'ov');
   document.querySelectorAll('.trd-tab').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
   document.querySelectorAll('.trd-tabs').forEach((bar) => bar.addEventListener('keydown', (e) => {
     if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
@@ -527,6 +583,10 @@ dash.calc('exam_steps', {
     if (!pageFilter(r)) return false;
     const statuses = pick.pick in GROUPS ? GROUPS[pick.pick] : [pick.pick];
     if (statuses && !statuses.includes(r.status)) return false;
+    if (pick.ov) {
+      const o = trdOverviewOf(r);
+      if (!o || o.key !== pick.ov || (pick.age && o.age !== pick.age)) return false;
+    }
     if (pick.ptype && r.program_type !== pick.ptype) return false;
     if (pick.district && r.district !== pick.district) return false;
     if (pick.stage && r.phase !== pick.stage) return false;
@@ -546,6 +606,10 @@ dash.calc('exam_steps', {
     return true;
   });
   const pickTitle = (pick) => {
+    if (pick.ov) {
+      const row = TRD_OV_ROWS.find((x) => x.key === pick.ov) || TRD_OV_ROWS[0];
+      return [row.pending + ' (' + row.done + ')', ...(pick.age ? [TRD_OV_AGE_TEXT[pick.age]] : [])];
+    }
     const parts = [pick.step ? 'Next step: ' + pick.step + ' (' + pick.stage + ')' : pick.stage ? 'Stuck in ' + pick.stage : (GROUP_LABEL[pick.pick] || pick.pick)];
     if (pick.bucket) parts.push(BUCKETS[pick.bucket][2]);
     if (pick.mode !== 'choose' && pick.when) parts.push(WHEN_LABEL[pick.when]);
@@ -561,6 +625,12 @@ dash.calc('exam_steps', {
     const q = [...document.querySelectorAll('#trd-list-search')].map((i) => i.value).join('').trim().toLowerCase();
     let rows = pickRows(d.data, pick);
     if (q) rows = rows.filter((r) => [r.district, r.program, r.suffix, r.program_type, r.phase, r.step, r.last_done, r.month, r.status].join(' ').toLowerCase().includes(q));
+    // Overview lists: waiting longest first, no completion date last
+    if (pick.ov) {
+      const waited = (r) => { const o = trdOverviewOf(r); return o && o.days != null ? o.days : -1; };
+      return rows.sort((a, b) => waited(b) - waited(a) ||
+        a.district.localeCompare(b.district) || (a.ym - b.ym) || String(a.suffix).localeCompare(String(b.suffix)));
+    }
     // latest first: most days late, then late with no date, then soonest due, then the rest
     const urgency = (r) => r.days_to_due != null ? Number(r.days_to_due) : (r.status === 'Stuck' || r.status === 'Late to start') ? -0.5 : 1e9;
     return rows.sort((a, b) =>
@@ -848,6 +918,7 @@ dash.calc('exam_steps', {
     const nd = num.dataset;
     window.trdPick = {
       pick: ds.pick, ptype: ds.ptype || '', district: ds.district || '', stage: ds.stage || '', step: ds.step || '', bucket: ds.bucket || '',
+      ov: ds.ov || '', age: ds.age || '',
       value: Number(nd.v || 0),
       mark: nd.msrc ? {source: nd.msrc, field: nd.mfield, where: nd.mwhere} : {source: nd.source, field: nd.field, where: nd.where},
       when: '', delay: '', mode: 'list', back: false,
@@ -1038,5 +1109,58 @@ dash.calc('exam_steps', {
     const dlb = e.target.closest('#trd-ex-download');
     if (dlb && !dlb.disabled) exDownload(dlb);
   }));
+
+  // ---------- Overview tab (Staff Connect, 11 Dec 2026) ----------
+  // One block per row: the stage just completed on the left, the pending stage on the right split by days waiting.
+  // Every number opens the usual pop-up list (with Excel download).
+  dash.draw('ov_matrix', (wrap) => {
+    const d = dash.data('overview');
+    if (d.status === 'loading') return;
+    wrap.classList.remove('dash-skeleton');
+    if (d.status !== 'ok') {
+      wrap.replaceChildren(el('p', 'trd-note', d.status === 'error' ? "This overview couldn't be worked out from the data." : '—'));
+      return;
+    }
+    wrap.replaceChildren(...d.data.map((row) => {
+      const where = 'key=' + enc(row.key);
+      const block = el('div', 'trd-ovrow');
+      block.dataset.key = row.key;
+      const side = el('div', 'trd-ovside');
+      const total = el('span', 'trd-ovtotal');
+      total.append(numButton(row.total, {pick: 'open', ov: row.key}, {source: 'overview', field: 'total', where}),
+        document.createTextNode(row.total === 1 ? ' program' : ' programs'));
+      side.append(el('span', 'trd-ovdone', row.done), el('span', 'trd-ovsame', '(all equivalent stages)'), total);
+      const main = el('div', 'trd-ovmain');
+      main.append(el('div', 'trd-ovpending', row.pending));
+      const cells = el('div', 'trd-ovcells');
+      for (const [age, label] of TRD_OV_AGES) {
+        const b = el('button', 'trd-ovcell trd-cardbtn a-' + age);
+        b.type = 'button';
+        b.dataset.pick = 'open'; b.dataset.ov = row.key; b.dataset.age = age;
+        b.disabled = !row[age];
+        const num = markEl(el('span', 'trd-big', fmt(row[age])), 'overview', age, where);
+        num.dataset.v = row[age];
+        b.setAttribute('aria-label', row.pending + ', ' + label.replace('<', 'less than').replace('>', 'more than') + ': ' + row[age] + (row[age] === 1 ? ' program' : ' programs'));
+        b.append(el('span', 'trd-ovage', label), num);
+        cells.append(b);
+      }
+      main.append(cells);
+      if (row.nodate) {
+        const nd = el('p', 'trd-ovnodate');
+        nd.append(numButton(row.nodate, {pick: 'open', ov: row.key, age: 'nodate'}, {source: 'overview', field: 'nodate', where}),
+          document.createTextNode(' more with no completion date in the tracker'));
+        main.append(nd);
+      }
+      block.append(side, main);
+      return block;
+    }));
+  });
+  dash.draw('ov_note', (node) => {
+    const kpi = dash.data('kpi');
+    const asOf = kpi.status === 'ok' && kpi.data && kpi.data[0] ? kpi.data[0].as_of : '';
+    node.textContent = 'Days = ' + (asOf ? 'data date (' + asOf + ')' : 'data date') + ' minus the day the stage was completed. ' +
+      'Exams Completed = ' + TRD_OV_STEPS.exam.join(' / ') + '. Analysis = ' + TRD_OV_STEPS.analysis.join(' / ') + '. ' +
+      'Programs with no Scanning step move from the exam straight to Analysis Pending.';
+  });
 })();
 };

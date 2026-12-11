@@ -309,12 +309,12 @@ if (sidebarToggleBtn && appSidebar && appBody) {
     appSidebar.addEventListener("mouseleave", () => {
         clearTimeout(openTimer);
         if (!isAuto()) return;
-        closeTimer = setTimeout(() => setOpen(false), 280);
+        closeTimer = setTimeout(() => { if (!navHoldsMenuOpen()) setOpen(false); }, 280);   // not mid-drag (MENU ORDER)
     });
     // Keyboard users: open while focus is inside, close when it leaves.
     appSidebar.addEventListener("focusin", () => { if (isAuto()) setOpen(true); });
     appSidebar.addEventListener("focusout", (e) => {
-        if (isAuto() && !appSidebar.contains(e.relatedTarget)) setOpen(false);
+        if (isAuto() && !appSidebar.contains(e.relatedTarget) && !navHoldsMenuOpen()) setOpen(false);
     });
     // Tap outside / Esc closes the floating menu.
     document.addEventListener("pointerdown", (e) => {
@@ -2145,6 +2145,7 @@ function watchPageAccess() {
     if (pageAccessUnsub) return;
     pageAccessUnsub = onSnapshot(PAGE_ACCESS_DOC, (snap) => {
         pageAccessData = snap.exists() ? snap.data() : {};
+        cacheNavOrder(pageAccessData.order);           // MENU ORDER: remembered for the next sign-in
         pageAccessLoaded = true;
         markPageAccessReady();
         applyPageAccessNav();
@@ -2156,7 +2157,7 @@ function watchPageAccess() {
     }, (err) => {
         // Can't read the switches: keep POM closed (its old default), leave the rest open.
         console.warn("Page access check failed:", err);
-        pageAccessData = {};
+        pageAccessData = { order: readNavOrderCache() };   // keep the last menu order seen here
         pageAccessLoaded = true;
         markPageAccessReady();
         applyPageAccessNav();
@@ -2200,14 +2201,22 @@ function applyPageAccessNav() {
 
         // IT Admin toggle. It sits beside the menu button (never inside it,
         // a button can't hold another control), in a shared row.
+        // Every item gets a row for IT Admin, so it can also be dragged (MENU ORDER);
+        // Home has no switch.
         let row = btn.parentElement.classList.contains("nav-row") ? btn.parentElement : null;
         let tgl = row ? row.querySelector(".nav-access-toggle") : null;
-        if (!admin || ALWAYS_OPEN.has(page)) { if (tgl) tgl.remove(); return; }
+        if (!admin) { if (tgl) tgl.remove(); return; }
         if (!row) {
             row = document.createElement("div");
             row.className = "nav-row";
             btn.parentNode.insertBefore(row, btn);
             row.appendChild(btn);
+        }
+        if (ALWAYS_OPEN.has(page)) {
+            if (tgl) tgl.remove();
+            row.classList.add("nav-row--fixed");
+            row.hidden = btn.hidden;
+            return;
         }
         if (!tgl) {
             tgl = document.createElement("button");
@@ -2228,6 +2237,8 @@ function applyPageAccessNav() {
         tgl.title = on ? `${label} is visible to all users - click to hide it from users`
                        : `${label} is hidden from users - click to show it to everyone`;
     });
+    applyNavOrder();                                     // IT Admin's menu order (everyone)
+    paintNavOrderReset();
     requestAnimationFrame(() => menuGlider.move());      // items may have come or gone
 }
 
@@ -2270,6 +2281,296 @@ async function setPageEnabled(page, on) {
     } finally {
         if (tgl) tgl.disabled = false;
         applyPageAccessNav();
+    }
+}
+
+/* ====================================
+   MENU ORDER (IT Admin drag and drop)
+   IT Admin can put the menu items in any order; the order is saved for
+   everyone in the same doc as the switches above (appSettings/pageAccess,
+   field "order": page keys, top to bottom) and reaches open sessions live.
+   A page the saved order doesn't name (a page added later) keeps its place
+   after the page it follows in index.html. Each browser also keeps the last
+   order it saw, so the menu doesn't jump while the switches load.
+     - Mouse / pen: press an item and drag it. A press without moving still
+       opens the page. (Not on touch screens.)
+     - Keyboard: Alt + Up / Down moves the focused item.
+     - "Reset order" beside the Menu title puts the original order back.
+   The phone menus are built from this list, so their "More" list follows.
+==================================== */
+const NAV_ORDER_KEY = "olf_nav_order";
+let navDefaultOrder = null;    // page keys in index.html order, read before anything moves
+let navDrag = null;            // the drag in progress
+let navHoldUntil = 0;          // keeps the floating menu open while items move
+let navSaveTimer = null;
+let navSuppressClick = false;  // the click that ends a drag must not open the page
+
+// While items move, the floating menu must not close (moving an item can
+// briefly take the focus out of the menu, and the pointer may leave it).
+function navHoldsMenuOpen() {
+    return !!(navDrag && navDrag.started) || Date.now() < navHoldUntil;
+}
+function navList() { return document.querySelector("#appSidebar .sidebar-nav"); }
+function navButtons() { return Array.from(document.querySelectorAll("#appSidebar .sidebar-nav .nav-item[data-page]")); }
+// What moves is the item's row (IT Admin: the item with its switch) or the bare item.
+function navUnitOf(btn) {
+    const p = btn.parentElement;
+    return p && p.classList.contains("nav-row") ? p : btn;
+}
+function navVisibleUnits() { return navButtons().map(navUnitOf).filter(u => u.offsetHeight > 0); }
+function currentNavOrder() { return navButtons().map(b => b.dataset.page); }
+
+function readNavOrderCache() {
+    try { const v = JSON.parse(localStorage.getItem(NAV_ORDER_KEY) || "[]"); return Array.isArray(v) ? v : []; }
+    catch (e) { return []; }
+}
+function cacheNavOrder(order) {
+    try {
+        if (Array.isArray(order) && order.length) localStorage.setItem(NAV_ORDER_KEY, JSON.stringify(order));
+        else localStorage.removeItem(NAV_ORDER_KEY);
+    } catch (e) {}
+}
+function savedNavOrder() {
+    const o = pageAccessData ? pageAccessData.order : readNavOrderCache();
+    return Array.isArray(o) ? o.filter(p => typeof p === "string") : [];
+}
+// The full menu order: the saved order, plus every page it doesn't name,
+// placed after the page it follows in index.html (first if none of those is named).
+function navOrderFor(saved) {
+    const def = navDefaultOrder || currentNavOrder();
+    const known = new Set(def);
+    const list = saved.filter((p, i) => known.has(p) && saved.indexOf(p) === i);
+    def.forEach((p, i) => {
+        if (list.includes(p)) return;
+        let at = 0;
+        for (let j = i - 1; j >= 0; j--) { const k = list.indexOf(def[j]); if (k >= 0) { at = k + 1; break; } }
+        list.splice(at, 0, p);
+    });
+    return list;
+}
+
+// Put the menu in the saved order (everyone). Leaves it alone while IT Admin drags.
+function applyNavOrder() {
+    const nav = navList();
+    const btns = navButtons();
+    if (!nav || !btns.length) return;
+    if (!navDefaultOrder) navDefaultOrder = btns.map(b => b.dataset.page);
+    if (navDrag && navDrag.started) return;
+    const want = navOrderFor(savedNavOrder());
+    if (want.join("|") === btns.map(b => b.dataset.page).join("|")) return;
+    const byPage = new Map(btns.map(b => [b.dataset.page, navUnitOf(b)]));
+    if (Array.from(byPage.values()).some(u => u.parentNode !== nav)) return;
+    const focused = document.activeElement;
+    const marker = document.createComment("menu order");
+    navUnitOf(btns[btns.length - 1]).after(marker);
+    navHoldUntil = Date.now() + 300;
+    want.forEach(p => { const u = byPage.get(p); if (u) nav.insertBefore(u, marker); });
+    marker.remove();
+    if (focused && focused !== document.activeElement && nav.contains(focused)) focused.focus({ preventScroll: true });
+    requestAnimationFrame(() => menuGlider.move());
+}
+
+// Move items with a short slide instead of a jump. Positions come from layout
+// offsets, which are in CSS px whatever the page zoom and ignore running slides.
+function navSlide(mutate, skip) {
+    const units = navVisibleUnits();
+    const before = new Map(units.map(u => [u, u.offsetTop]));
+    mutate();
+    const still = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!still) units.forEach(u => {
+        if (u === skip) return;
+        const dy = before.get(u) - u.offsetTop;
+        if (!dy) return;
+        u.style.transition = "none";
+        u.style.transform = `translateY(${dy}px)`;
+        void u.offsetHeight;
+        u.style.transition = "transform .18s cubic-bezier(.2,.8,.2,1)";
+        u.style.transform = "";
+        clearTimeout(u._navSlideT);
+        u._navSlideT = setTimeout(() => { u.style.transition = ""; }, 220);
+    });
+    requestAnimationFrame(() => menuGlider.move());
+}
+
+// Drop the dragged item where the pointer is: before the first other item whose middle is below it.
+function navPlace(d) {
+    const nav = d.nav, r = nav.getBoundingClientRect();
+    const z = (r.height / nav.offsetHeight) || 1;               // the page zoom
+    const y = (d.lastY - r.top) / z - nav.clientTop + nav.scrollTop;
+    const vis = navVisibleUnits();
+    const i = vis.indexOf(d.unit);
+    if (i < 0) return;
+    let target = null;
+    for (const u of vis) {
+        if (u === d.unit) continue;
+        if (y < u.offsetTop + u.offsetHeight / 2) { target = u; break; }
+    }
+    if (target === (vis[i + 1] || null)) return;               // already there
+    navSlide(() => {
+        if (target) nav.insertBefore(d.unit, target);
+        else vis[vis.length - 1].after(d.unit);
+    }, d.unit);
+}
+
+// Near the top or bottom edge of a menu that scrolls, scroll it while dragging.
+function navAutoScroll() {
+    const d = navDrag;
+    if (!d || !d.started) return;
+    const nav = d.nav, r = nav.getBoundingClientRect(), edge = 36;
+    let v = 0;
+    if (d.lastY < r.top + edge) v = -Math.min(14, Math.ceil((r.top + edge - d.lastY) / 3));
+    else if (d.lastY > r.bottom - edge) v = Math.min(14, Math.ceil((d.lastY - r.bottom + edge) / 3));
+    if (v && nav.scrollHeight > nav.clientHeight) {
+        const was = nav.scrollTop;
+        nav.scrollTop = was + v;
+        if (nav.scrollTop !== was) navPlace(d);
+    }
+    d.raf = requestAnimationFrame(navAutoScroll);
+}
+
+function navPointerDown(e) {
+    if (!isItAdmin() || e.button !== 0 || e.pointerType === "touch") return;
+    if (e.target.closest(".nav-access-toggle")) return;
+    const nav = navList();
+    const btn = e.target.closest(".nav-item[data-page]");
+    if (!nav || !btn || !nav.contains(btn)) return;
+    const unit = navUnitOf(btn);
+    if (unit.parentNode !== nav) return;
+    navDrag = { nav, unit, id: e.pointerId, x0: e.clientX, y0: e.clientY, lastY: e.clientY,
+                started: false, before: currentNavOrder(), raf: 0 };
+}
+
+function navPointerMove(e) {
+    const d = navDrag;
+    if (!d || e.pointerId !== d.id) return;
+    d.lastY = e.clientY;
+    if (!d.started) {
+        if (Math.abs(e.clientY - d.y0) < 6 && Math.abs(e.clientX - d.x0) < 6) return;   // still a click
+        d.started = true;
+        try { d.nav.setPointerCapture(d.id); } catch (err) {}
+        d.nav.classList.add("nav-sorting");
+        d.unit.classList.add("nav-dragging");
+        document.body.classList.add("nav-sorting-on");
+        d.raf = requestAnimationFrame(navAutoScroll);
+    }
+    e.preventDefault();
+    navPlace(d);
+}
+
+function navPointerUp(e) {
+    const d = navDrag;
+    if (!d || e.pointerId !== d.id) return;
+    navDrag = null;
+    if (!d.started) return;                       // a plain click: it opens the page as usual
+    cancelAnimationFrame(d.raf);
+    try { d.nav.releasePointerCapture(d.id); } catch (err) {}
+    d.nav.classList.remove("nav-sorting");
+    d.unit.classList.remove("nav-dragging");
+    document.body.classList.remove("nav-sorting-on");
+    navHoldUntil = Date.now() + 400;
+    navSuppressClick = true;
+    setTimeout(() => { navSuppressClick = false; }, 0);
+    requestAnimationFrame(() => menuGlider.move());
+    // Let go outside the menu: let it tuck away as it would have.
+    const sb = document.getElementById("appSidebar"), sr = sb && sb.getBoundingClientRect();
+    if (sr && (e.clientX < sr.left || e.clientX > sr.right || e.clientY < sr.top || e.clientY > sr.bottom)) {
+        setTimeout(() => sb.dispatchEvent(new MouseEvent("mouseleave")), 420);
+    }
+    if (currentNavOrder().join("|") !== d.before.join("|")) queueNavOrderSave(350);
+}
+
+// Keyboard: Alt + Up / Down moves the focused menu item.
+function navKeyDown(e) {
+    if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown") || !isItAdmin()) return;
+    const nav = navList();
+    const btn = e.target.closest && e.target.closest(".nav-item[data-page]");
+    if (!nav || !btn) return;
+    e.preventDefault();
+    const unit = navUnitOf(btn), vis = navVisibleUnits(), i = vis.indexOf(unit);
+    const j = i + (e.key === "ArrowUp" ? -1 : 1);
+    if (i < 0 || j < 0 || j >= vis.length || unit.parentNode !== nav) return;
+    navHoldUntil = Date.now() + 400;
+    navSlide(() => { if (j < i) nav.insertBefore(unit, vis[j]); else vis[j].after(unit); });
+    btn.focus({ preventScroll: true });
+    btn.scrollIntoView({ block: "nearest" });
+    queueNavOrderSave(800);
+}
+
+function queueNavOrderSave(ms) {
+    clearTimeout(navSaveTimer);
+    navSaveTimer = setTimeout(saveNavOrder, ms);
+}
+
+async function saveNavOrder() {
+    if (!isItAdmin()) return;
+    const order = currentNavOrder();
+    if (order.join("|") === navOrderFor(savedNavOrder()).join("|")) return;   // nothing new
+    try {
+        await setDoc(PAGE_ACCESS_DOC, {
+            order,
+            updatedBy: auth.currentUser?.email || "",
+            updatedAt: serverTimestamp()
+        }, { merge: true });
+        logAudit("menu-reordered", { order: order.join(", ") });
+        notify("Menu order saved. Everyone now sees the pages in this order.", "success");
+        // The live listener keeps the menu (and the Reset button) in step.
+    } catch (err) {
+        console.error(err);
+        applyNavOrder();                          // back to the order that is saved
+        await showAppAlert({
+            title: "Could not save the menu order",
+            message: "Firestore did not accept the change (" + (err.code || err.message) + "). " +
+                     "Check that the Firestore rules allow IT Admin to write to appSettings.",
+            type: "error"
+        });
+    }
+}
+
+// "Reset order" beside the Menu title: IT Admin only, once an order is saved.
+function paintNavOrderReset() {
+    const row = document.querySelector("#appSidebar .sidebar-toggle-row");
+    if (!row) return;
+    let b = document.getElementById("navOrderReset");
+    const show = isItAdmin() && savedNavOrder().length > 0;
+    if (!show) { if (b) b.hidden = true; return; }
+    if (!b) {
+        b = document.createElement("button");
+        b.type = "button";
+        b.id = "navOrderReset";
+        b.className = "nav-order-reset";
+        b.textContent = "Reset order";
+        b.title = "Put the menu back in its original order, for everyone";
+        b.addEventListener("click", resetNavOrder);
+        row.insertBefore(b, row.querySelector(".sidebar-pin-btn"));
+    }
+    b.hidden = false;
+}
+
+async function resetNavOrder() {
+    if (!isItAdmin()) return;
+    const ok = await showAppConfirm({
+        title: "Reset the menu order?",
+        message: "The menu goes back to its original order for everyone.",
+        type: "warning",
+        confirmText: "Reset order"
+    });
+    if (!ok) return;
+    try {
+        await setDoc(PAGE_ACCESS_DOC, {
+            order: [],
+            updatedBy: auth.currentUser?.email || "",
+            updatedAt: serverTimestamp()
+        }, { merge: true });
+        logAudit("menu-order-reset", {});
+        notify("The menu is back in its original order.", "success");
+    } catch (err) {
+        console.error(err);
+        await showAppAlert({
+            title: "Could not reset the menu order",
+            message: "Firestore did not accept the change (" + (err.code || err.message) + "). " +
+                     "Check that the Firestore rules allow IT Admin to write to appSettings.",
+            type: "error"
+        });
     }
 }
 
@@ -2478,6 +2779,25 @@ const menuGlider = (() => {
     return { move };
 })();
 
+// Menu order: everyone gets the saved order; IT Admin can drag items (MENU ORDER above).
+(function wireNavOrder() {
+    const nav = navList();
+    if (!nav) return;
+    applyNavOrder();                              // the order this browser saw last, until the switches load
+    nav.addEventListener("pointerdown", navPointerDown);
+    document.addEventListener("pointermove", navPointerMove);
+    document.addEventListener("pointerup", navPointerUp);
+    document.addEventListener("pointercancel", navPointerUp);
+    nav.addEventListener("lostpointercapture", navPointerUp);
+    nav.addEventListener("keydown", navKeyDown);
+    nav.addEventListener("click", (e) => {        // the click that ends a drag opens nothing
+        if (!navSuppressClick) return;
+        navSuppressClick = false;
+        e.preventDefault();
+        e.stopPropagation();
+    }, true);
+})();
+
 /* ====================================
    GLIDING TAB SELECTION, everywhere
    Every row of tabs gets one piece that glides to the chosen tab instead of
@@ -2632,7 +2952,7 @@ function playPageEnter() {
 ==================================== */
 const TRAIN_REPORT_SCRIPTS = ["train-report-runtime.js", "train-report-build.js", "train-report-app.js",
     "train-report-admin.js", "train-report-backend.js"];
-const TRAIN_REPORT_VERSION = "2026-12-03d";
+const TRAIN_REPORT_VERSION = "2026-12-11a";
 const trainReportLoaded = new Set();
 let trainReportScripts = null;
 function loadTrainReportScripts() {
@@ -3357,12 +3677,22 @@ async function loadHomeFacts(sb) {
     }
     return { facts, when };
 }
+// Kept in this browser for 30 minutes, so reloading the app doesn't read the figures again
+// (they change only when a Vinoba report is uploaded).
+const HOME_FACTS_KEY = "olfHomeFacts_v1", HOME_FACTS_TTL = 30 * 60 * 1000;
 async function renderHomeFacts() {
     const box = document.getElementById("homeFacts"), run = document.getElementById("homeFactsRun");
     if (!box || !run || !window.posSupabase) return;
+    if (!homeFactsCache) {
+        try {
+            const s = JSON.parse(localStorage.getItem(HOME_FACTS_KEY) || "null");
+            if (s && s.at && s.data && Date.now() - s.at < HOME_FACTS_TTL) homeFactsCache = s;
+        } catch (e) {}
+    }
     try {
-        if (!homeFactsCache || Date.now() - homeFactsCache.at > 10 * 60 * 1000) {
+        if (!homeFactsCache || Date.now() - homeFactsCache.at > HOME_FACTS_TTL) {
             homeFactsCache = { at: Date.now(), data: await loadHomeFacts(window.posSupabase) };
+            try { localStorage.setItem(HOME_FACTS_KEY, JSON.stringify(homeFactsCache)); } catch (e) {}
         }
     } catch (err) {
         console.warn("Field snapshot not loaded:", err);
@@ -3592,11 +3922,26 @@ async function renderHomePulse() {
     }
     let d = null;
     try {
+        // Same 10-minute reuse as before, now also across reloads of the app in this browser.
+        const PULSE_KEY = "olfHomePulse_v" + PULSE_VERSION;
+        if (!homePulseCache[ym]) {
+            try {
+                const s = (JSON.parse(localStorage.getItem(PULSE_KEY) || "null") || {})[ym];
+                if (s && s.t && s.data && Date.now() - s.t <= 10 * 60 * 1000) homePulseCache[ym] = s;
+            } catch (e) {}
+        }
         const c = homePulseCache[ym];
         if (c && Date.now() - c.t <= 10 * 60 * 1000) d = c.data;
         else {
             d = await loadHomePulse(ym);
-            if (d) homePulseCache[ym] = { t: Date.now(), data: d };
+            if (d) {
+                homePulseCache[ym] = { t: Date.now(), data: d };
+                try {
+                    const keep = {};
+                    Object.keys(homePulseCache).forEach(k => { if (Date.now() - homePulseCache[k].t <= 10 * 60 * 1000) keep[k] = homePulseCache[k]; });
+                    localStorage.setItem(PULSE_KEY, JSON.stringify(keep));
+                } catch (e) {}
+            }
         }
     } catch (err) {
         console.warn("Review Pulse not loaded:", err);

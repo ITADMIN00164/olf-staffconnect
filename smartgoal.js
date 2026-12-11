@@ -3751,10 +3751,29 @@ function updateUnsavedBanner() {
 // edit while in flight (matched on its timestamp) -- so no change is ever
 // silently dropped. If the deployed backend predates saveBatch we permanently
 // fall back to per-entry sends (still nothing is lost).
+// A queued change the server keeps refusing (bad data, a missing column, a rule) stays
+// queued, so nothing is ever lost, but it is retried less and less often instead of every
+// 0.3 seconds from every open tab: 4 s, 8 s, 16 s ... up to 5 minutes. A newer edit to the
+// same record replaces the entry (tries back to 0) and is sent straight away.
+var OUTBOX_MAX_WAIT = 5 * 60 * 1000;
+var _netFails = 0;      // whole-batch failures in a row (offline / timeout)
+var _flushAt = 0;       // when the pending scheduled retry fires
+function _retryWait(tries) { return Math.min(OUTBOX_MAX_WAIT, 2000 * Math.pow(2, Math.max(1, tries || 1))); }
+function _markFailed(cur) { cur.tries = (cur.tries || 0) + 1; cur.next = Date.now() + _retryWait(cur.tries); }
+function _isDue(e, now) { return !(e && e.next && e.next > now); }
+function _nextDue() {
+  var m = outbox(), t = Infinity;
+  Object.keys(m).forEach(function (k) { var n = (m[k] && m[k].next) || 0; if (n < t) t = n; });
+  return t;
+}
 function _flushSettle(delay) {
   _flushing = false;
   if (outboxCount() === 0) { sgSavePill('saved'); setTimeout(function () { sgSavePill('hide'); }, 1200); }
-  else scheduleFlush(typeof delay === 'number' ? delay : 2500);
+  else {
+    var wait = typeof delay === 'number' ? delay : 2500, due = _nextDue();
+    if (due !== Infinity) wait = Math.max(wait, due - Date.now());   // nothing due yet -> wait for the earliest one
+    scheduleFlush(wait);
+  }
   updateUnsavedBanner();
 }
 function _flushSequential(sending) {
@@ -3764,15 +3783,20 @@ function _flushSequential(sending) {
         var mm = outbox(); if (mm[s.key] && mm[s.key].ts === s.ts) { delete mm[s.key]; _outboxSave(mm); }
         if (typeof _saveDelivered === 'function') _saveDelivered(s.key, s.ts);
       }).catch(function () {
-        var mm = outbox(); if (mm[s.key] && mm[s.key].ts === s.ts) { mm[s.key].tries = (mm[s.key].tries || 0) + 1; _outboxSave(mm); }
+        var mm = outbox(); if (mm[s.key] && mm[s.key].ts === s.ts) { _markFailed(mm[s.key]); _outboxSave(mm); }
       });
     });
   }, Promise.resolve());
 }
 function flushOutbox() {
   if (_flushing) return Promise.resolve();
-  var m = outbox(); var keys = Object.keys(m);
-  if (!keys.length) { updateUnsavedBanner(); return Promise.resolve(); }
+  var m = outbox(), now = Date.now();
+  var keys = Object.keys(m).filter(function (k) { return _isDue(m[k], now); });   // entries still waiting out a retry delay stay queued
+  if (!keys.length) {
+    var due = _nextDue();
+    if (due !== Infinity) scheduleFlush(Math.max(300, due - now));
+    updateUnsavedBanner(); return Promise.resolve();
+  }
   _flushing = true; sgSavePill('saving');
   // Build a size-bounded batch (keep the encoded GET URL within limits).
   var sending = [], approx = 0, LIMIT = 4000;
@@ -3791,18 +3815,22 @@ function flushOutbox() {
     sending.forEach(function (s, i) {
       var r = results[i]; var ok = r ? (r.ok !== false) : false; var cur = mm[s.key];
       if (ok) { if (cur && cur.ts === s.ts) delete mm[s.key]; if (typeof _saveDelivered === 'function') _saveDelivered(s.key, s.ts); }
-      else if (cur && cur.ts === s.ts) cur.tries = (cur.tries || 0) + 1;
+      else if (cur && cur.ts === s.ts) _markFailed(cur);
     });
     _outboxSave(mm);
-    _flushSettle(300); // more may remain (size-bounded) -> drain quickly
+    _netFails = 0;
+    _flushSettle(300); // more may remain (size-bounded) -> drain quickly; refused entries wait their turn
   }).catch(function (err) {
     if (err && /unknown action/i.test(err.message || '')) { _noBatch = true; return _flushSequential(sending).then(function () { _flushSettle(300); }, function () { _flushSettle(4000); }); }
-    _flushSettle(4000); // transient network/timeout -> keep queued, back off
+    _netFails++;
+    _flushSettle(Math.min(60000, 4000 * Math.pow(2, _netFails - 1))); // transient network/timeout -> keep queued, back off
   });
 }
 function scheduleFlush(delay) {
-  if (_flushTimer) return;
-  _flushTimer = setTimeout(function () { _flushTimer = null; flushOutbox(); }, delay || 3000);
+  var ms = delay || 3000, at = Date.now() + ms;
+  if (_flushTimer) { if (at >= _flushAt) return; clearTimeout(_flushTimer); }   // a sooner retry replaces a later one
+  _flushAt = at;
+  _flushTimer = setTimeout(function () { _flushTimer = null; flushOutbox(); }, ms);
 }
 
 // Re-apply still-pending writes on top of a fresh server snapshot, so a
@@ -3835,7 +3863,11 @@ function applyOutboxTo(db, entries) {
 
 // Retry leftover writes when the network returns and periodically as a safety net.
 try {
-  window.addEventListener('online', function () { flushOutbox(); });
+  window.addEventListener('online', function () {
+    // Back online: send everything now rather than waiting out the retry delays.
+    var m = outbox(); Object.keys(m).forEach(function (k) { if (m[k]) delete m[k].next; }); _outboxSave(m);
+    _netFails = 0; flushOutbox();
+  });
   setInterval(function () { if (outboxCount()) flushOutbox(); }, 20000);
 } catch (e) {}
 
