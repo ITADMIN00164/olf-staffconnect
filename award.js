@@ -915,6 +915,44 @@ window.AWARD_CONFIG = {
   var eventSub = "event";        // Events: "event" = Utilisations, "evdash" = Dashboard
   var currentTop = "event";      // the top tab on screen, for the page-wide Refresh data button
 
+  /* The tabs last chosen are remembered for this browser tab, so a reload
+     comes back to the same place. A new visit starts at the beginning. */
+  var TABS_KEY = "olfAwardTabs";
+  function keptTabs() {
+    try { return JSON.parse(window.sessionStorage.getItem(TABS_KEY)) || {}; } catch (e) { return {}; }
+  }
+  function keepTab(key, value) {
+    try {
+      var kept = keptTabs();
+      kept[key] = value;
+      window.sessionStorage.setItem(TABS_KEY, JSON.stringify(kept));
+    } catch (e) { /* storage switched off: the page just opens as usual */ }
+  }
+
+  // The tab under Gifts. Delivery and Settings can only open once Head Office is known.
+  function restoreSubTab() {
+    var name = keptTabs().sub;
+    if (!name) return;
+    Array.prototype.forEach.call(el.subtabs, function (tab) {
+      if (tab.getAttribute("data-aw-subtab") === name && !tab.hidden) {
+        showTab(el.subtabs, "data-aw-subtab", name);
+      }
+    });
+  }
+
+  // Run once per fresh page, in place of always opening on Events.
+  function restoreTabs() {
+    var kept = keptTabs();
+    if (kept.util) utilView = kept.util === "dash" ? "dash" : "award";
+    if (kept.event) eventSub = kept.event === "evdash" ? "evdash" : "event";
+    if (kept.view === "gifts" || kept.view === "list") reqView = kept.view;
+    var top = /^(event|util|stock)$/.test(kept.top) ? kept.top : "event";
+    var button = document.querySelector('.award-page .aw-toptab[data-aw-top="' + top + '"]');
+    if (button && button.parentElement.hidden) top = "event";     // locked by IT Admin
+    showTopView(top);
+    restoreSubTab();
+  }
+
   function showTopView(which) {
     currentTop = which;
     var util = which === "util";
@@ -1121,7 +1159,7 @@ window.AWARD_CONFIG = {
     if (!db) db = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
 
     wireEvents();
-    loadAdmins(function () { applyAccess(); renderRows(); });
+    loadAdmins(function () { applyAccess(); restoreSubTab(); renderRows(); });
     loadStock(function () {
       refreshStockControls(); renderStock(); renderReqStock();
     });
@@ -1161,6 +1199,7 @@ window.AWARD_CONFIG = {
     Array.prototype.forEach.call(buttons, function (tab) {
       tab.addEventListener("click", function () {
         showTab(buttons, attr, tab.getAttribute(attr));
+        keepTab("sub", tab.getAttribute(attr));
       });
       tab.addEventListener("keydown", function (event) {
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
@@ -1168,6 +1207,7 @@ window.AWARD_CONFIG = {
         var next = list[(list.indexOf(tab) + (event.key === "ArrowRight" ? 1 : -1) +
                          list.length) % list.length];
         showTab(buttons, attr, next.getAttribute(attr));
+        keepTab("sub", next.getAttribute(attr));
         next.focus();
         event.preventDefault();
       });
@@ -2311,6 +2351,7 @@ window.AWARD_CONFIG = {
       function (tab) {
         tab.addEventListener("click", function () {
           showTopView(tab.getAttribute("data-aw-top"));
+          keepTab("top", currentTop);
         });
       }
     );
@@ -2320,6 +2361,8 @@ window.AWARD_CONFIG = {
       function (tab) {
         tab.addEventListener("click", function () {
           showUtilView(tab.getAttribute("data-aw-util"));
+          keepTab("top", "util");
+          keepTab("util", utilView);
         });
       }
     );
@@ -2329,12 +2372,14 @@ window.AWARD_CONFIG = {
       function (tab) {
         tab.addEventListener("click", function () {
           showEventView(tab.getAttribute("data-aw-ev"));
+          keepTab("top", "event");
+          keepTab("event", eventSub);
         });
       }
     );
 
-    // The page opens on its first tab, Events.
-    showTopView("event");
+    // The page opens on its first tab, Events - or, after a reload, where it was.
+    restoreTabs();
 
     var refreshAll = document.getElementById("aw-refresh-all");
     if (refreshAll) refreshAll.addEventListener("click", runRefreshAll);
@@ -2454,7 +2499,10 @@ window.AWARD_CONFIG = {
 
     if (el.reqExcel) el.reqExcel.addEventListener("click", function () { downloadRequisitionsExcel(false); });
     Array.prototype.forEach.call(document.querySelectorAll("[data-aw-view]"), function (b) {
-      b.addEventListener("click", function () { setReqView(b.getAttribute("data-aw-view")); });
+      b.addEventListener("click", function () {
+        setReqView(b.getAttribute("data-aw-view"));
+        keepTab("view", reqView);
+      });
     });
     setReqView(reqView);
     // "Show me" points at a row of the first view.
