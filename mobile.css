@@ -149,8 +149,9 @@
   .m-list tbody tr.req-row > td[data-label="Requester"] { font-size: 13px; color: var(--text-soft); }
   .m-list tbody tr.req-row > td[data-label="Status"] { order: 3; margin-top: 6px; }
   /* what is waiting for you shows as a flag across the top of the card */
-  .m-list tbody tr.req-row > td[data-label="State"]:has(.act-flag) { display: block !important; order: -1; margin-bottom: 4px; }
-  .m-list tbody tr.req-row > td[data-label="State"] .state-code { display: none; }
+  .award-page .m-sheet .lvl-cell { min-width: 0; flex-wrap: wrap; justify-content: flex-end; }
+  .m-list tbody tr.req-row > td[data-label="District"] .act-flag { display: table; margin-bottom: 4px; }
+  .m-list tbody tr.req-row > td[data-label="District"] small { display: block; font-size: 12px; font-weight: 500; color: var(--text-soft); }
   .m-list tbody tr.req-row.needs-me { background: color-mix(in srgb, var(--warn, #F59E0B) 8%, var(--glass-strong, #fff)); }
 
   .m-list tbody tr.placeholder-row { display: block; margin: 0; padding: 0; border: 0; background: none; box-shadow: none; cursor: default; }

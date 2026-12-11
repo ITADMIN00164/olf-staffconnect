@@ -50,6 +50,9 @@ window.AWARD_CONFIG = {
     reqWhere: document.getElementById("req-where"),
     reqStock: document.getElementById("req-stock"),
     reqExcel: document.getElementById("req-excel"),
+    levelsModal: document.getElementById("levels-modal"),
+    levelsSub: document.getElementById("levels-sub"),
+    levelsBody: document.getElementById("levels-body"),
     reqCount: document.getElementById("req-count"),
     reqClear: document.getElementById("req-clear"),
     deliveryExcel: document.getElementById("delivery-excel"),
@@ -97,9 +100,6 @@ window.AWARD_CONFIG = {
     stockWhere: document.getElementById("stock-where"),
     stockModal: document.getElementById("stock-modal"),
     detailModal: document.getElementById("detail-modal"),
-    levelsModal: document.getElementById("levels-modal"),
-    levelsSub: document.getElementById("levels-sub"),
-    levelsBody: document.getElementById("levels-body"),
     logModal: document.getElementById("log-modal"),
     logSub: document.getElementById("log-sub"),
     logBody: document.getElementById("log-body"),
@@ -120,6 +120,7 @@ window.AWARD_CONFIG = {
     filterStatus: document.getElementById("filter-status"),
     reviewModal: document.getElementById("review-modal"),
     reviewSummary: document.getElementById("review-summary"),
+    reviewLines: document.getElementById("review-lines"),
     reviewRemark: document.getElementById("review-remark"),
     reviewBanner: document.getElementById("review-banner"),
     reviewBannerText: document.getElementById("review-banner-text"),
@@ -129,6 +130,7 @@ window.AWARD_CONFIG = {
     filterDivision: document.getElementById("filter-division"),
     filterDistrict: document.getElementById("filter-district"),
     filterType: document.getElementById("filter-type"),
+    filterMissing: document.getElementById("filter-missing"),
     filterManager: document.getElementById("filter-manager"),
     filterRequester: document.getElementById("filter-requester"),
 
@@ -136,7 +138,6 @@ window.AWARD_CONFIG = {
     tfoot: document.getElementById("requisitions-foot"),
     rowPill: document.getElementById("row-pill"),
     footCount: document.getElementById("foot-count"),
-    footTotal: document.getElementById("foot-total"),
     };
   }
 
@@ -172,10 +173,8 @@ window.AWARD_CONFIG = {
     acknowledged: { label: "Mgr verified", tone: "verified", open: true  },   // old step, shown as verified
     ho_approved:  { label: "HO Approved",  tone: "hoapproved", open: true },
     on_hold:      { label: "HO on hold",   tone: "held",     open: true  },
-    dispatched:   { label: "HO dispatched", tone: "sent", open: true,
-                    hoLabel: "Awaiting confirmation" },
-    received:     { label: "Gift Received", tone: "done",   open: false,
-                    hoLabel: "Delivered" },
+    dispatched:   { label: "HO dispatched", tone: "sent", open: true },
+    received:     { label: "Gift Received", tone: "done",   open: false },
     declined:     { label: "Mgr Declined", tone: "mgrdeclined", open: false },
     rejected:     { label: "HO Rejected",  tone: "declined", open: false }
   };
@@ -232,17 +231,18 @@ window.AWARD_CONFIG = {
      to and never rewritten, so a hold, a resume and a second hold all stay.
      Rows filed before the log column existed fall back to their columns. */
   var STEP_WORDS = {
-    raised:       { label: "Raised",         tone: "start" },
-    approved:     { label: "Verified",       tone: "good"  },
-    ho_approved:  { label: "Approved",       tone: "good"  },
-    declined:     { label: "Declined",       tone: "bad"   },
+    raised:       { label: "Requested",      tone: "start" },
+    edited:       { label: "Gifts changed",  tone: "move"  },
+    approved:     { label: "Mgr verified",   tone: "good"  },
+    ho_approved:  { label: "HO Approved",    tone: "good"  },
+    declined:     { label: "Mgr Declined",   tone: "bad"   },
     acknowledged: { label: "Acknowledged",   tone: "move"  },
-    held:         { label: "Put on hold",    tone: "warn"  },
+    held:         { label: "HO on hold",     tone: "warn"  },
     resumed:      { label: "Taken off hold", tone: "move"  },
-    dispatched:   { label: "Dispatched",     tone: "move"  },
+    dispatched:   { label: "HO dispatched",  tone: "move"  },
     not_received: { label: "Never arrived",  tone: "bad"   },
-    received:     { label: "Received",       tone: "good"  },
-    rejected:     { label: "Rejected",       tone: "bad"   }
+    received:     { label: "Gift Received",  tone: "good"  },
+    rejected:     { label: "HO Rejected",    tone: "bad"   }
   };
 
   function trailOf(row) {
@@ -253,7 +253,7 @@ window.AWARD_CONFIG = {
       }).map(function (e) {
         var word = STEP_WORDS[e.what] || { label: String(e.what || "Step"), tone: "move" };
         return { what: word.label, tone: word.tone, who: e.by || "",
-                 when: e.at || "", note: e.note || "", email: e.email || "" };
+                 when: e.at || "", note: e.note || "", email: e.email || "", gifts: e.gifts || null };
       });
     }
 
@@ -280,15 +280,15 @@ window.AWARD_CONFIG = {
     return steps;
   }
 
-  function withLog(row, what, note, patch) {
-    if (hasLog && what) patch.log = logEntry(row, what, note);
+  function withLog(row, what, note, patch, gifts) {
+    if (hasLog && what) patch.log = logEntry(row, what, note, gifts);
     return patch;
   }
 
   // The columns beside the log still record the latest of each step; the
   // log is the history, and it only ever grows.
-  function logEntry(row, what, note) {
-    var log = (row && row.log && row.log.slice()) || [];
+  function logEntry(row, what, note, gifts) {
+    var log = gifts ? logWithPast(row) : (row && row.log && row.log.slice()) || [];
     log.push({
       at: new Date().toISOString(),
       what: what,
@@ -296,6 +296,7 @@ window.AWARD_CONFIG = {
       email: myEmail() || null,
       note: note || null
     });
+    if (gifts) log[log.length - 1].gifts = gifts;
     return log;
   }
 
@@ -812,7 +813,7 @@ window.AWARD_CONFIG = {
     // Counted from the table rather than written down: the column count has
     // changed three times and a stale number leaves the message short of the
     // width, with a ragged edge where the row stops.
-    var cols = document.querySelectorAll("#requisitions-table thead th").length || 1;
+    var cols = document.querySelectorAll("#requisitions-table thead tr:last-child th").length || 1;
     var inner = escapeHtml(message);
     if (kind === "none") {
       inner = '<div class="req-empty">' + EMPTY_ART + '<p class="re-title">No requisitions yet</p>' +
@@ -1233,20 +1234,392 @@ window.AWARD_CONFIG = {
   /* What is being decided on, for the Review and Head Office windows: who
      asked, for where and when, why, and what - each gift a line with its
      colour, its category and how many. */
-  function requisitionSummaryHtml(row) {
+  /* ------------------------------------------------- gifts at each stage
+
+     Gifts may be added, changed or removed at every step up to receipt. Each
+     step keeps its own copy of the list on its log entry (`gifts`), so nothing
+     is overwritten. The columns still mean what they did:
+       items             what the requester asks for
+       dispatched_items  what Head Office is sending; once received, what arrived
+     Rows filed before the copies existed are read from those two columns. */
+  function itemOf(a) {
+    var type = typeById(a.id) || {};
+    var item = { award_type_id: a.id || null, code: type.code || null, name: a.name, quantity: a.quantity };
+    if (a.hasCategory) {
+      item.category = a.category;
+      if (a.category === "Other") item.category_other = a.categoryOther;
+    }
+    return item;
+  }
+  // A list of items as comparable lines.
+  function linesOf(items) { return items && items.length ? awardsOf({ items: items }) : []; }
+  function lineKey(a) {
+    return (a.name === "Jute Bag" ? "jute" : a.id) + "|" + (a.category || "") + "|" +
+           String(a.categoryOther || "").toLowerCase();
+  }
+  function quantityMap(lines) {
+    var map = {};
+    lines.forEach(function (a) { map[lineKey(a)] = (map[lineKey(a)] || 0) + a.quantity; });
+    return map;
+  }
+  function sameLines(a, b) {
+    var x = quantityMap(a), y = quantityMap(b);
+    var keys = Object.keys(x);
+    return keys.length === Object.keys(y).length && keys.every(function (k) { return x[k] === y[k]; });
+  }
+
+  // What changed between two lists, in words.
+  function changesBetween(before, after) {
+    var was = quantityMap(before), is = quantityMap(after), seen = {}, out = [];
+    before.concat(after).forEach(function (a) {
+      var k = lineKey(a), name = awardChipLabel(a);
+      if (seen[k]) return;
+      seen[k] = true;
+      if (was[k] === is[k]) return;
+      if (was[k] === undefined) out.push({ key: k, tone: "add", short: "Added " + is[k].toLocaleString(), text: name + " added: " + is[k].toLocaleString() });
+      else if (is[k] === undefined) out.push({ key: k, tone: "del", short: "Removed (was " + was[k].toLocaleString() + ")", text: name + " removed (was " + was[k].toLocaleString() + ")" });
+      else out.push({ key: k, tone: "mod", short: was[k].toLocaleString() + " → " + is[k].toLocaleString(), text: name + ": " + was[k].toLocaleString() + " → " + is[k].toLocaleString() });
+    });
+    return out;
+  }
+
+  function requestedItems(row) {
+    if (row.items && row.items.length) return row.items;
+    return awardsOf(row).map(itemOf);
+  }
+
+  /* Older rows keep only a total for each gift in dispatched_items. It is
+     shared back over the requested lines of that gift, in order. */
+  function fromTotals(base, sent) {
+    if (!sent || !sent.length) return null;
+    if (sent.some(function (s) { return s.category; })) return sent;
+    var left = quantitiesOf({ dispatched_items: sent, items: [] }, "dispatched");
+    var lines = linesOf(base), lastOf = {};
+    lines.forEach(function (a, i) { lastOf[a.id] = i; });
+    var out = [];
+    lines.forEach(function (a, i) {
+      var have = left[a.id] || 0;
+      var give = lastOf[a.id] === i ? have : Math.min(have, a.quantity);
+      left[a.id] = have - give;
+      if (give > 0) { var item = itemOf(a); item.quantity = give; out.push(item); }
+    });
+    return out;
+  }
+
+  function loggedGifts(row, what) {
+    var log = (row && row.log) || [];
+    for (var i = log.length - 1; i >= 0; i--) {
+      if (log[i].what === what && log[i].gifts) return log[i].gifts;
+    }
+    return null;
+  }
+
+  // The list at each stage; null for a stage the requisition has not reached.
+  function stageGifts(row) {
+    var stage = stageOf(row);
+    var rank = { submitted: 0, declined: 0, approved: 1, acknowledged: 1, ho_approved: 2,
+                 dispatched: 3, received: 4 }[stage];
+    if (rank === undefined) {                    // on hold or rejected: as far as it had got
+      var passed = (row.log || []).some(function (e) { return e.what === "ho_approved"; }) ||
+                   !!(row.dispatched_items && row.dispatched_items.length);
+      rank = passed ? 2 : 1;
+    }
+    var g = { requested: requestedItems(row), verified: null, approved: null, dispatched: null, received: null };
+    if (rank >= 1) g.verified = loggedGifts(row, "approved") || g.requested;
+    if (rank >= 2) g.approved = loggedGifts(row, "ho_approved") || fromTotals(g.verified, row.dispatched_items) || g.verified;
+    if (rank >= 3) g.dispatched = loggedGifts(row, "dispatched") || g.approved;
+    if (rank >= 4) g.received = loggedGifts(row, "received") || g.dispatched;
+    return g;
+  }
+
+  // The list as it stands now: what the next step starts from.
+  function currentGifts(row) {
+    var log = (row && row.log) || [];
+    for (var i = log.length - 1; i >= 0; i--) if (log[i].gifts) return log[i].gifts;
+    var g = stageGifts(row);
+    return g.received || g.dispatched || g.approved || g.verified || g.requested;
+  }
+
+  /* Before a new copy is added, the steps already taken are given theirs, so an
+     older row does not lose what its earlier steps held. */
+  function logWithPast(row) {
+    var g = stageGifts(row);
+    var of = { raised: g.requested, approved: g.verified, ho_approved: g.approved, dispatched: g.dispatched };
+    var past = (row && row.log) || [];
+    /* What Head Office sent is the figure a shortage is measured against. A row
+       with no dispatch step in its log would lose it the moment the receipt
+       overwrites dispatched_items, so it is written down first. */
+    if (g.dispatched && !past.some(function (e) { return e.what === "dispatched"; })) {
+      past = past.concat([{ at: row.dispatched_at || new Date().toISOString(), what: "dispatched",
+                            by: row.dispatched_by || "", email: null, note: null }]);
+    }
+    return past.map(function (e) {
+      if (e.gifts || !of[e.what]) return e;
+      var copy = {};
+      Object.keys(e).forEach(function (k) { copy[k] = e[k]; });
+      copy.gifts = of[e.what];
+      return copy;
+    });
+  }
+
+  /* The gifts, in the same words as the Sent & Received tab. Until something
+     has been sent there is only a quantity to show. */
+  function giftTableHtml(row) {
+    var all = receiptOf(row);
+    var sent = !!(all.length && all[0].sent !== null);
+    var got = !!(all.length && all[0].got !== null);
+    var lines = all.filter(function (l) { return sent ? l.sent || l.got : l.now; });
+    var total = { a: 0, b: 0, c: 0 };
+    var body = lines.map(function (l) {
+      var short = got ? Math.max(0, l.sent - l.got) : null;
+      total.a += sent ? l.sent : l.now; total.b += l.got || 0; total.c += short || 0;
+      return rxLine(short ? "is-short" : "", escapeHtml(l.label),
+        sent ? [rxFig(l.sent), rxFig(got ? l.got : null), rxMissing(short)] : [rxFig(l.now)]);
+    }).join("");
+    return '<div class="rx-table' + (sent ? "" : " is-one") + '">' +
+      rxLine("rx-th", "Gift", sent ? ["HO dispatched", "Gift Received", "Missing"] : ["Quantity"]) + body +
+      rxLine("rx-total", "Total", sent
+        ? [rxFig(total.a), rxFig(got ? total.b : null), rxMissing(got ? total.c : null)]
+        : [rxFig(total.a)]) +
+    "</div>";
+  }
+
+  function rxLine(cls, name, cells) {
+    return '<div class="rx-line ' + cls + '"><span class="rx-name">' + name + "</span>" +
+      cells.map(function (c) { return '<span class="rx-num">' + c + "</span>"; }).join("") + "</div>";
+  }
+  function rxFig(v) { return v === null ? '<span class="is-none">\u2014</span>' : v.toLocaleString(); }
+  function rxMissing(v) { return v ? '<b class="rx-short">' + v.toLocaleString() + "</b>" : rxFig(v); }
+
+  /* ---- what was asked, what Head Office sent, what arrived ----
+
+     Money goes out with these figures and the vendor is told when they do not
+     match, so there is one place that works them out and everything - the
+     list, the opened row, the tab and its spreadsheet - reads it. */
+  function receiptOf(row) {
+    var g = stageGifts(row);
+    var lines = {
+      asked: linesOf(g.requested),
+      now: linesOf(currentGifts(row)),
+      sent: g.dispatched ? linesOf(g.dispatched) : null,
+      got: g.received ? linesOf(g.received) : null
+    };
+    var maps = {};
+    var order = [], byKey = {}, addedAt = {};
+    Object.keys(lines).forEach(function (k) { maps[k] = lines[k] ? quantityMap(lines[k]) : null; });
+
+    var walk = [["", lines.asked], ["Verify", g.verified && linesOf(g.verified)],
+                ["Approve", g.approved && linesOf(g.approved)], ["Dispatch", lines.sent],
+                ["Receipt", lines.got], ["", lines.now]];
+    walk.forEach(function (step) {
+      (step[1] || []).forEach(function (a) {
+        var k = lineKey(a);
+        if (byKey[k]) return;
+        byKey[k] = a; order.push(k);
+        if (maps.asked[k] === undefined) addedAt[k] = step[0];
+      });
+    });
+
+    return order.map(function (k) {
+      return {
+        key: k, label: awardChipLabel(byKey[k]), counted: !!byKey[k].id, addedAt: addedAt[k] || "",
+        asked: maps.asked[k] || 0, now: maps.now[k] || 0,
+        sent: maps.sent ? (maps.sent[k] || 0) : null,
+        got: maps.got ? (maps.got[k] || 0) : null
+      };
+    });
+  }
+
+  // "Delivered": everything that actually arrived, even where it is more than was asked.
+  function matchedOf(row) {
+    if (stageOf(row) !== "received") return 0;
+    return receiptOf(row).reduce(function (n, l) {
+      return l.counted ? n + (l.got || 0) : n;
+    }, 0);
+  }
+
+  function stepNote(row, what) {
+    var log = row.log || [];
+    for (var i = log.length - 1; i >= 0; i--) if (log[i].what === what) return String(log[i].note || "");
+    return "";
+  }
+
+  // Under the editor at receipt: what was sent against what is being entered.
+  function compareLines(box, panel) {
+    if (!panel) return;
+    var base = box.awBase;
+    if (!base) { panel.innerHTML = ""; return; }
+    var now = [];
+    readAwardLines(box).forEach(function (l) {
+      var n = Number(l.qty);
+      if (!l.id || !(n > 0)) return;
+      var jt = l.id === "jute" ? juteTypeFor(l.category) : null;
+      now = now.concat(linesOf([{ award_type_id: l.id === "jute" ? (jt ? jt.id : null) : Number(l.id),
+        code: jt ? jt.code : (l.type ? l.type.code : null),
+        name: l.type ? levelLabel(l.type.name, l.type.code) : null,
+        quantity: n, category: l.category, category_other: l.other }]));
+    });
+    var a = quantityMap(base), b = quantityMap(now), seen = {}, rows = "", ts = 0, tr = 0, tm = 0;
+    base.concat(now).forEach(function (line) {
+      var k = lineKey(line);
+      if (seen[k]) return;
+      seen[k] = true;
+      var x = a[k] || 0, y = b[k] || 0, m = Math.max(0, x - y);
+      ts += x; tr += y; tm += m;
+      rows += rxLine(m ? "is-short" : "", escapeHtml(awardChipLabel(line)), [rxFig(x), rxFig(y), rxMissing(m)]);
+    });
+    panel.innerHTML = '<div class="rx-table">' + rxLine("rx-th", "Gift", ["HO dispatched", "Gift Received", "Missing"]) + rows +
+      rxLine("rx-total", "Total", [rxFig(ts), rxFig(tr), rxMissing(tm)]) + "</div>";
+  }
+
+  /* The step is written only if nobody has added to the requisition since it was
+     read, or an older screen would quietly write over somebody's change. */
+  function stillAsRead(row) {
+    return db.from("requisitions").select("log").eq("id", row.id).then(function (res) {
+      if (res.error || !res.data || !res.data.length) return true;   // the write reports it
+      return (res.data[0].log || []).length === (row.log || []).length;
+    });
+  }
+
+  /* ---- the gift editor: the same lines as the New Requisition form ---- */
+
+  function fillLines(box, items) {
+    var lines = linesOf(items);
+    box.innerHTML = lines.length ? lines.map(awardLineHtml).join("") : awardLineHtml();
+    var rows = box.querySelectorAll(".award-line");
+    lines.forEach(function (a, i) {
+      rows[i].querySelector(".award-line-type").value = a.name === "Jute Bag" ? "jute" : String(a.id);
+      rows[i].querySelector(".award-line-qty").value = a.quantity;
+    });
+    syncAwardLines(box);                           // builds each line's category list
+    lines.forEach(function (a, i) {
+      if (a.hasCategory && a.name !== "Other") rows[i].querySelector(".award-line-cat").value = a.category;
+    });
+    syncAwardLines(box);                           // shows the "what for" boxes
+    lines.forEach(function (a, i) {
+      var other = rows[i].querySelector(".award-line-other");
+      if (!other.hidden) other.value = a.categoryOther || "";
+    });
+    paintIcons();
+    // Once raised, the gifts themselves are fixed: only the counts can be changed.
+    // A box left empty by an old record stays open, or the step could never be saved.
+    Array.prototype.forEach.call(box.querySelectorAll(".award-line select"), function (f) { f.disabled = !!f.value; });
+    Array.prototype.forEach.call(box.querySelectorAll(".award-line-other"), function (f) { f.readOnly = !!f.value; });
+    Array.prototype.forEach.call(box.querySelectorAll(".award-line-qty"), function (f) { f.readOnly = !!box.awCountsFixed; });
+    box.dataset.start = linesSignature(box);
+    box.dispatchEvent(new CustomEvent("aw-lines"));
+  }
+
+  // Beside each count Head Office sets: what was asked (the manager's verified number).
+  function showAsked(box, row) {
+    var g = stageGifts(row);
+    var asked = quantityMap(linesOf(g.verified || g.requested));
+    var lines = linesOf(currentGifts(row));
+    Array.prototype.forEach.call(box.querySelectorAll(".award-line"), function (line, i) {
+      if (!lines[i]) return;
+      line.classList.add("has-asked");
+      line.querySelector(".award-line-qty").insertAdjacentHTML("beforebegin",
+        '<span class="aw-asked"><small>Asked </small>' + escapeHtml(String(asked[lineKey(lines[i])] || 0)) + "</span>");
+    });
+  }
+
+  function linesSignature(box) {
+    return JSON.stringify(readAwardLines(box).map(function (l) {
+      return [l.id, l.category, l.other, l.qty];
+    }));
+  }
+
+  /* The reason box asks why the moment the gifts differ from what was there,
+     not only after the button has been pressed. */
+  function askWhy(box, label, field, usual) {
+    if (!box || !label || !field) return;
+    var placeholder = field.getAttribute("placeholder") || "";
+    box.addEventListener("aw-lines", function () {
+      var changed = linesSignature(box) !== box.dataset.start;
+      label.innerHTML = changed
+        ? 'Why did you change the quantity? <span class="hint">required</span>' : usual;
+      field.setAttribute("placeholder", changed ? "Say why the quantity changed" : placeholder);
+      field.classList.toggle("is-asked", changed);
+    });
+  }
+
+  function wireLines(box, addBtn, errorId) {
+    if (!box || !addBtn) return;
+    var told = function () { box.dispatchEvent(new CustomEvent("aw-lines")); };
+    var clear = function () { setFieldError(null, errorId, ""); };
+    box.addEventListener("input", function () { clear(); told(); });
+    box.addEventListener("change", function (event) {
+      if (event.target.classList.contains("award-line-type") ||
+          event.target.classList.contains("award-line-cat")) { clear(); syncAwardLines(box); }
+      told();
+    });
+    box.addEventListener("click", function (event) {
+      var btn = event.target.closest && event.target.closest(".award-line-remove");
+      if (!btn || box.querySelectorAll(".award-line").length < 2) return;
+      btn.closest(".award-line").remove();
+      clear(); syncAwardLines(box); told();
+    });
+    addBtn.addEventListener("click", function () {
+      box.insertAdjacentHTML("beforeend", awardLineHtml());
+      paintIcons(); clear(); syncAwardLines(box); told();
+    });
+  }
+
+  // The lines as items, with the first thing wrong with them.
+  function itemsFromLines(box, allowNone) {
+    var items = [], total = 0, fault = "", seen = {};
+    readAwardLines(box).forEach(function (l) {
+      l.line.classList.remove("has-error");
+      var n = Number(l.qty);
+
+      if (!l.id) {
+        if (!fault) fault = "Choose a gift on every line, or remove the empty one.";
+      } else if (l.needsCategory && !l.category) {
+        if (!fault) fault = "Choose a category for every Block, District and Jute Bag line.";
+      } else if (l.needsCategory && l.category === "Other" && !l.other) {
+        if (!fault) fault = l.gift ? "Say what the Other gift is." : "Say what the other category is.";
+      } else if (!l.qty) {
+        if (!fault) fault = "Say how many for each gift.";
+      } else if (!Number.isInteger(n) || n < (allowNone ? 0 : 1)) {
+        if (!fault) fault = allowNone ? "Quantities are whole numbers, 0 or more."
+          : "Quantities are whole numbers of 1 or more. To drop a gift, remove its line.";
+      } else if (n > 1000000) {
+        if (!fault) fault = "That quantity looks too large.";
+      } else if (seen[l.id + "|" + l.category + "|" + l.other.toLowerCase()]) {
+        if (!fault) fault = "The same gift and category is on the requisition twice.";
+      } else {
+        seen[l.id + "|" + l.category + "|" + l.other.toLowerCase()] = true;
+        // A jute bag is one of two types, by size, once those exist; until then it has none.
+        var jt = l.id === "jute" ? juteTypeFor(l.category) : null;
+        var item = {
+          award_type_id: l.id === "jute" ? (jt ? jt.id : null) : Number(l.id),
+          code: jt ? jt.code : (l.type ? l.type.code : null),
+          name: l.type ? levelLabel(l.type.name, l.type.code) : null,
+          quantity: n
+        };
+        if (l.needsCategory) {
+          item.category = l.category;
+          if (l.category === "Other") item.category_other = l.other;
+        }
+        items.push(item);
+        total += n;
+        return;
+      }
+      l.line.classList.add("has-error");
+    });
+    if (!items.length && !fault) fault = "Add at least one gift.";
+    return { items: items, total: total, fault: fault };
+  }
+
+  // Each step changes the counts once. The log says whether that step has been taken.
+  function stepTaken(row, what) {
+    return ((row && row.log) || []).some(function (e) { return e && e.what === what; });
+  }
+
+  function requisitionSummaryHtml(row, withGifts) {
     var p = placeOf(row);
-    var awards = awardsOf(row);
-    var total = awards.reduce(function (n, a) { return n + (Number(a.quantity) || 0); }, 0);
     var when = formatTimestamp(row.created_at).split(", ");
     var remark = remarkOf(row);
-
-    var gifts = awards.map(function (a, i) {
-      var what = !a.hasCategory ? "" : a.category === "Other" ? (a.categoryOther || "Other") : a.category;
-      return '<li class="' + giftToneClass(a) + '" style="--i:' + i + '"><i></i>' +
-        '<span class="rv-gname">' + escapeHtml(a.name) + "</span>" +
-        (what ? '<span class="rv-gcat">' + escapeHtml(what) + "</span>" : "") +
-        "<b>" + escapeHtml(Number(a.quantity).toLocaleString()) + "</b></li>";
-    }).join("");
 
     return '<div class="rv">' +
       '<div class="rv-tiles">' +
@@ -1258,8 +1631,7 @@ window.AWARD_CONFIG = {
           (when[1] ? '<span class="rv-sub">' + escapeHtml(when[1]) + "</span>" : "") + "</div>" +
       "</div>" +
       (remark ? '<blockquote class="rv-remark"><span>Why it is needed</span>' + escapeHtml(remark) + "</blockquote>" : "") +
-      '<div class="rv-ghead"><span>Gifts</span><span class="rv-total">Total <b>' + escapeHtml(total.toLocaleString()) + "</b></span></div>" +
-      '<ul class="rv-gifts">' + gifts + "</ul>" +
+      (withGifts ? '<div class="rv-ghead"><span>Gifts</span></div>' + giftTableHtml(row) : "") +
     "</div>";
   }
 
@@ -1275,6 +1647,8 @@ window.AWARD_CONFIG = {
 
     var p = placeOf(row);
     el.reviewSummary.innerHTML = requisitionSummaryHtml(row);
+    fillLines(el.reviewLines, currentGifts(row));
+    setFieldError(null, "review-lines-error", "");
 
     el.reviewRemark.value = "";
     setFieldError(el.reviewRemark, "review-remark-error", "");
@@ -1325,23 +1699,37 @@ window.AWARD_CONFIG = {
     }
     setFieldError(el.reviewRemark, "review-remark-error", "");
 
+    var gifts = null;
+    if (decision === "approved") {
+      var read = itemsFromLines(el.reviewLines, true);
+      if (!read.fault && !read.total) read.fault = "Every count is 0. Decline it instead.";
+      if (read.fault) { setFieldError(null, "review-lines-error", read.fault); return; }
+      if (!sameLines(linesOf(read.items), linesOf(currentGifts(reviewing))) && !remark) {
+        setFieldError(el.reviewRemark, "review-remark-error", "You changed the quantity. Say why.");
+        el.reviewRemark.focus();
+        return;
+      }
+      gifts = read.items;
+    }
+
     el.reviewApprove.disabled = el.reviewDecline.disabled = true;
 
     /* Only a row still sitting at submitted is written to, so two people
        reaching it at once cannot overwrite one another: the second finds
        nothing to change and is told so. */
-    db.from("requisitions")
-      .update(withLog(reviewing, decision === "approved" ? "approved" : "declined", remark, {
-        status: decision,
-        decision_remark: remark || null,
-        decided_by: (signedInUser() || {}).name || "",
-        decided_by_email: myEmail() || null,
-        decided_by_role: (standing && standing.role) || (isAppAdmin() ? "IT Admin" : "Manager"),
-        decided_at: new Date().toISOString()
-      }))
-      .eq("id", reviewing.id)
-      .eq("status", "submitted")
-      .select("id")
+    var row = reviewing;
+    var patch = withLog(row, decision === "approved" ? "approved" : "declined", remark, {
+      status: decision,
+      decision_remark: remark || null,
+      decided_by: (signedInUser() || {}).name || "",
+      decided_by_email: myEmail() || null,
+      decided_by_role: (standing && standing.role) || (isAppAdmin() ? "IT Admin" : "Manager"),
+      decided_at: new Date().toISOString()
+    }, gifts);
+    stillAsRead(row).then(function (same) {
+      if (!same) return { data: [] };
+      return db.from("requisitions").update(patch).eq("id", row.id).eq("status", "submitted").select("id");
+    })
       .then(function (res) {
         el.reviewApprove.disabled = el.reviewDecline.disabled = false;
         if (res.error) {
@@ -1353,7 +1741,7 @@ window.AWARD_CONFIG = {
           return;
         }
         if (!res.data || !res.data.length) {
-          setReviewStatus("Somebody has already decided this one.", "bad");
+          setReviewStatus("Somebody changed this one since you opened it. Close it and open it again.", "bad");
           loadRequisitions();
           return;
         }
@@ -1469,12 +1857,12 @@ window.AWARD_CONFIG = {
     };
     var SUBS = {
       acknowledge: "Recorded against your name, and not undone.",
-      approve:     "Enter how many are being delivered. It can be sent once it is approved.",
-      dispatch:    "The requester is asked to confirm it arrives.",
+      approve:     "Set how many of each gift will be delivered.",
+      dispatch:    "Check what is being sent. The requester is asked to confirm it is received.",
       hold:        "It stays on the list. Nobody is told no - say what is being waited for.",
       resume:      "Back to the queue, ready to go out.",
       reject:      "The requester is told this is the reason nothing is coming.",
-      receive:     "Only you can say this - you are the one it was sent to.",
+      receive:     "Set what actually arrived. This is what gets counted in the stock.",
       issue:       "It goes back to Head Office with what you say here."
     };
     // Reject, hold and "never arrived" are reached from here, not from a button of their own.
@@ -1492,44 +1880,38 @@ window.AWARD_CONFIG = {
       };
     }
     el.hoHeading.textContent = HEADINGS[action] || "Requisition";
-    el.hoSub.textContent = SUBS[action] || "";
+    el.hoSub.textContent = action === "approve" && stepTaken(row, "ho_approved")
+      ? "The quantity was set when this was first approved, so it stays as it is."
+      : SUBS[action] || "";
 
-    el.hoSummary.innerHTML = requisitionSummaryHtml(row);
 
-    /* Approving is where Head Office says how many are going, shown as
-       delivered / asked and filled in with what was asked for. Changing a
-       figure is the whole point: a district that is sent 60 of the 100 it
-       wanted has 60, and the stock has to say so. Dispatching then only
-       shows what was approved - it is not asked again. */
-    var entering = action === "approve";
-    var recap = action === "dispatch";
-    el.hoLinesField.hidden = !(entering || recap);
-    if (entering || recap) {
-      var asked = quantitiesOf(row, "items");
-      var agreed = quantitiesOf(row, "dispatched");
+    /* Approving, sending and confirming arrival all
+       start from the list as it stands, and may change the counts. */
+    var LINE_LABELS = { approve: "Gifts HO approved",
+                        dispatch: "Gifts HO dispatched", receive: "Gift Received" };
+    el.hoSummary.innerHTML = requisitionSummaryHtml(row, !LINE_LABELS[action]);
+    el.hoLinesField.hidden = !LINE_LABELS[action];
+    if (LINE_LABELS[action]) {
       var lead = el.hoLinesField.querySelector("label");
-      if (lead) lead.innerHTML = 'Delivered <span class="hint">/ asked for</span>';
-      el.hoLines.innerHTML = allTypes().filter(function (t) {
-        return asked[t.id];
-      }).map(function (t) {
-        var of = '<span class="qty-of">/ ' + escapeHtml(asked[t.id]) + "</span>";
-        var split = isJuteType(t) ? "" : askedSplit(row, t.id);
-        return '<div class="stock-line"><label>' + escapeHtml(typeLabel(t)) +
-               (split ? ' <span class="hint">' + escapeHtml(split) + "</span>" : "") + "</label>" +
-               (entering
-                 ? '<span class="qty-pair"><input type="number" class="mono ho-qty" data-type="' + escapeHtml(t.id) +
-                   '" min="0" max="1000000" step="1" value="' + escapeHtml(asked[t.id]) + '" />' + of + "</span>"
-                 : '<span class="qty-pair"><b class="mono' + ((agreed[t.id] || 0) < asked[t.id] ? " is-short" : "") + '">' +
-                   escapeHtml(agreed[t.id] || 0) + "</b>" + of + "</span>") +
-               "</div>";
-      }).join("");
-      if (!el.hoLines.innerHTML) {
-        el.hoLines.innerHTML = '<p class="hint">Nothing here can be counted yet, so there is no figure to enter.</p>';
-      }
+      if (lead) lead.textContent = LINE_LABELS[action];
+      el.hoLines.awBase = action === "receive" ? linesOf(currentGifts(row)) : null;
+      el.hoLines.dataset.step = action;
+      el.hoLines.awCountsFixed = action === "approve" && stepTaken(row, "ho_approved");
+      fillLines(el.hoLines, currentGifts(row));
       setFieldError(null, "ho-lines-error", "");
+      var cols = document.getElementById("ho-cols");
+      if (cols) {
+        cols.hidden = action === "receive";             // that step has its own comparison below
+        document.getElementById("ho-cols-count").textContent = action === "approve" ? "HO approved" : "HO dispatched";
+        if (!cols.hidden) {
+          if (lead) lead.textContent = "Gifts";
+          showAsked(el.hoLines, row);
+        }
+      }
     }
 
     el.hoRemark.value = "";
+    el.hoRemark.classList.remove("is-asked");
     /* A reason is asked for wherever the answer is no, or not yet, or it
        did not turn up - the three a requester is owed an explanation for. */
     var NEEDS_REASON = { reject: 1, hold: 1, issue: 1 };
@@ -1537,8 +1919,7 @@ window.AWARD_CONFIG = {
       action === "reject" ? 'Reason <span class="hint">required</span>' :
       action === "hold"   ? 'What is being waited for <span class="hint">required</span>' :
       action === "issue"  ? 'What happened <span class="hint">required</span>' :
-      action === "approve" ? 'Note <span class="hint">required if less than asked</span>' :
-      action === "receive" ? 'Note <span class="hint">anything short or damaged?</span>'
+      LINE_LABELS[action]  ? 'Note <span class="hint">required if you change the quantity</span>'
                            : 'Note <span class="hint">optional</span>';
     el.hoRemark.dataset.needsReason = NEEDS_REASON[action] ? "1" : "";
     setFieldError(el.hoRemark, "ho-remark-error", "");
@@ -1600,6 +1981,27 @@ window.AWARD_CONFIG = {
       patch.ho_by_email = myEmail() || null;
     };
 
+    var gifts = null, total = 0;
+    if (action === "approve" || action === "dispatch" || action === "receive") {
+      var read = itemsFromLines(el.hoLines, true);
+      if (read.fault) { setFieldError(null, "ho-lines-error", read.fault); return; }
+      if (!read.total) {
+        setFieldError(null, "ho-lines-error", action === "receive"
+          ? "If nothing arrived, close this and use \u201cNever arrived\u201d."
+          : "Every count is 0. At least one gift needs a quantity.");
+        return;
+      }
+      var same = sameLines(linesOf(read.items), linesOf(currentGifts(row)));
+      if (!same && !remark) {
+        setFieldError(el.hoRemark, "ho-remark-error", "You changed the quantity. Say why.");
+        el.hoRemark.focus();
+        return;
+      }
+      gifts = read.items;
+      total = read.total;
+      setFieldError(null, "ho-lines-error", "");
+    }
+
     if (action === "acknowledge") {
       hoNote();
       patch.status = "acknowledged";
@@ -1608,54 +2010,10 @@ window.AWARD_CONFIG = {
       from = "approved";
 
     } else if (action === "approve") {
-      // Head Office's own approval, between acknowledging and sending. It
-      // has no column of its own - the log carries who and when - but it
-      // is where the quantities are settled.
-      var going = [];
-      var short = false;
-      var fault = "";
-      Array.prototype.forEach.call(el.hoLines.querySelectorAll(".ho-qty"), function (input) {
-        var id = Number(input.getAttribute("data-type"));
-        var n = Number(input.value.trim());
-        var asked = quantitiesOf(row, "items")[id] || 0;
-        if (!Number.isInteger(n) || n < 0) {
-          if (!fault) fault = "Quantities are whole numbers, nothing or more.";
-          return;
-        }
-        if (n > asked) {
-          if (!fault) fault = "More than was asked for. Raise a new requisition instead.";
-          return;
-        }
-        if (n < asked) short = true;
-        if (n > 0) {
-          var type = allTypes().filter(function (t) { return Number(t.id) === id; })[0] || {};
-          going.push({ award_type_id: id, code: type.code || null,
-                       name: type.name || null, quantity: n });
-        }
-      });
-
-      if (fault) {
-        setFieldError(null, "ho-lines-error", fault);
-        el.hoConfirm.disabled = false;
-        return;
-      }
-      if (!going.length && askedOf(row) > 0) {
-        setFieldError(null, "ho-lines-error",
-          "Nothing is going. Reject it instead, so the requester is told why.");
-        el.hoConfirm.disabled = false;
-        return;
-      }
-      if (short && !remark) {
-        setFieldError(el.hoRemark, "ho-remark-error",
-          "Less than was asked for - say why, so the requester is not left counting.");
-        el.hoRemark.focus();
-        el.hoConfirm.disabled = false;
-        return;
-      }
-      setFieldError(null, "ho-lines-error", "");
-
+      // Head Office's own approval, between verifying and sending. It has no
+      // column of its own - the log carries who and when.
       hoNote();
-      patch.dispatched_items = going;       // what will go, which the stock sheet reads on receipt
+      patch.dispatched_items = gifts;      // what will go, which the stock sheet reads on receipt
       patch.status = "ho_approved";
       from = stageOf(row);                 // approved, or the old acknowledged
 
@@ -1673,8 +2031,8 @@ window.AWARD_CONFIG = {
       from = "on_hold";
 
     } else if (action === "dispatch") {
-      // The quantities were settled when it was approved; sending does not ask again.
       hoNote();
+      patch.dispatched_items = gifts;
       patch.status = "dispatched";
       patch.dispatched_by = me;
       patch.dispatched_at = now;
@@ -1686,6 +2044,7 @@ window.AWARD_CONFIG = {
 
     } else if (action === "receive") {
       patch.receipt_note = remark || null;
+      patch.dispatched_items = gifts;      // what arrived is what the stock counts
       patch.status = "received";
       patch.received_by = me;
       patch.received_at = now;
@@ -1714,16 +2073,19 @@ window.AWARD_CONFIG = {
     /* The step goes into the log as well. "resume" is why it has to: it has
        no column of its own, so before this there was nothing anywhere to say
        a requisition had ever come back off hold. */
+    if (!hasSent) delete patch.dispatched_items;
     patch = withLog(row, {
       acknowledge: "acknowledged", approve: "ho_approved", hold: "held", resume: "resumed",
       dispatch: "dispatched", receive: "received", issue: "not_received",
       reject: "rejected"
-    }[action], remark, patch);
+    }[action], remark, patch, gifts);
 
     // Conditional on the stage it was read at, so two people acting at once
     // cannot step on each other.
-    db.from("requisitions").update(patch)
-      .eq("id", row.id).eq("status", from).select("id")
+    stillAsRead(row).then(function (same) {
+      if (!same) return { data: [] };
+      return db.from("requisitions").update(patch).eq("id", row.id).eq("status", from).select("id");
+    })
       .then(function (res) {
         el.hoConfirm.disabled = false;
         if (res.error) {
@@ -1737,7 +2099,7 @@ window.AWARD_CONFIG = {
         }
         if (!res.data || !res.data.length) {
           setFieldError(el.hoRemark, "ho-remark-error",
-            "Somebody has already moved this one on.");
+            "Somebody changed this one since you opened it. Close it and open it again.");
           loadRequisitions();
           return;
         }
@@ -1991,9 +2353,17 @@ window.AWARD_CONFIG = {
     el.stockLines.addEventListener("input", function () {
       setFieldError(null, "stock-qty-error", "");
     });
-    el.hoLines.addEventListener("input", function () {
-      setFieldError(null, "ho-lines-error", "");
+    wireLines(el.hoLines, document.getElementById("ho-add"), "ho-lines-error");
+    wireLines(el.reviewLines, document.getElementById("review-add"), "review-lines-error");
+    el.hoLines.addEventListener("aw-lines", function () {
+      var panel = document.getElementById("ho-compare");
+      if (el.hoLines.dataset.step === "receive") compareLines(el.hoLines, panel);
+      else panel.innerHTML = "";
     });
+    askWhy(el.hoLines, el.hoRemarkLabel, el.hoRemark,
+      'Note <span class="hint">required if you change the quantity</span>');
+    askWhy(el.reviewLines, document.querySelector('label[for="review-remark"]'), el.reviewRemark,
+      'Remark <span class="hint">required when declining or changing quantity</span>');
     el.awardLines.addEventListener("input", function () {
       setFieldError(null, "award-type-error", "");
     });
@@ -2025,6 +2395,13 @@ window.AWARD_CONFIG = {
     el.newReqBtn.addEventListener("click", openRequisitionModal);
 
     if (el.reqExcel) el.reqExcel.addEventListener("click", function () { downloadRequisitionsExcel(false); });
+    Array.prototype.forEach.call(document.querySelectorAll("[data-aw-view]"), function (b) {
+      b.addEventListener("click", function () { setReqView(b.getAttribute("data-aw-view")); });
+    });
+    setReqView(reqView);
+    // "Show me" points at a row of the first view.
+    var show = document.getElementById("act-show");
+    if (show) show.addEventListener("click", function () { setReqView("list"); }, true);
     if (el.deliveryExcel) el.deliveryExcel.addEventListener("click", function () { downloadRequisitionsExcel(true); });
     if (el.stockExcel) el.stockExcel.addEventListener("click", downloadStockExcel);
     if (el.stockTemplate) {
@@ -2097,6 +2474,7 @@ window.AWARD_CONFIG = {
         var log = event.target.closest("[data-aw-log]");
         if (log) { openLog(log.getAttribute("data-aw-log")); return; }
 
+
         var lv = event.target.closest("[data-aw-levels]");
         if (lv) { openLevels(lv.getAttribute("data-aw-levels")); return; }
 
@@ -2150,6 +2528,7 @@ window.AWARD_CONFIG = {
     });
     el.filterDistrict.addEventListener("change", renderTableFresh);
     el.filterType.addEventListener("change", renderTableFresh);
+    if (el.filterMissing) el.filterMissing.addEventListener("change", renderTableFresh);
     el.filterManager.addEventListener("change", renderTableFresh);
     enhanceFilterDropdowns();
     el.filterRequester.addEventListener("change", renderTableFresh);
@@ -2467,8 +2846,9 @@ window.AWARD_CONFIG = {
      have neither, and can only be on the requisition once: the same one twice
      is a mistake every time, and catching it here beats refusing it on submit.
      Block and District may repeat, once for each category. */
-  function syncAwardLines() {
-    var lines = Array.prototype.slice.call(el.awardLines.querySelectorAll(".award-line"));
+  function syncAwardLines(box) {
+    box = box || el.awardLines;
+    var lines = Array.prototype.slice.call(box.querySelectorAll(".award-line"));
     var chosen = lines.map(function (l) { return l.querySelector(".award-line-type").value; });
     var labels = chosen.map(function (v) {
       var t = typeById(v);
@@ -2538,7 +2918,8 @@ window.AWARD_CONFIG = {
       line.classList.toggle("is-gift-other", gift[i]);
       line.classList.toggle("has-other", !gift[i] && !other.hidden);
 
-      line.querySelector(".award-line-remove").hidden = lines.length < 2;
+      // Gifts are only added or removed while the requisition is being raised.
+      line.querySelector(".award-line-remove").hidden = box !== el.awardLines || lines.length < 2;
     });
 
     // The remark is asked for on every requisition except one that is only
@@ -2546,15 +2927,18 @@ window.AWARD_CONFIG = {
     var juteOnly = chosen.some(Boolean) && chosen.every(function (v) { return !v || v === "jute"; });
     var star = document.getElementById("remark-star");
     var hint = document.getElementById("remark-hint");
-    if (star) star.hidden = juteOnly;
-    if (hint) hint.hidden = !juteOnly;
+    if (box === el.awardLines) {
+      if (star) star.hidden = juteOnly;
+      if (hint) hint.hidden = !juteOnly;
+    }
 
-    el.awardAdd.hidden = lines.length >= MAX_LEVEL_LINES;
+    var add = box === el.awardLines ? el.awardAdd : box.nextElementSibling;
+    if (add) add.hidden = box !== el.awardLines || lines.length >= MAX_LEVEL_LINES;
   }
 
-  function readAwardLines() {
+  function readAwardLines(box) {
     return Array.prototype.map.call(
-      el.awardLines.querySelectorAll(".award-line"),
+      (box || el.awardLines).querySelectorAll(".award-line"),
       function (line) {
         var id = line.querySelector(".award-line-type").value;
         var qty = line.querySelector(".award-line-qty").value.trim();
@@ -2677,51 +3061,8 @@ window.AWARD_CONFIG = {
        Only the first fault is reported: a list of complaints about a
        three-line form reads worse than one clear sentence. */
     var lines = readAwardLines();
-    var items = [];
-    var total = 0;
-    var lineFault = "";
-    var seen = {};
-
-    lines.forEach(function (l) {
-      l.line.classList.remove("has-error");
-      var n = Number(l.qty);
-
-      if (!l.id) {
-        if (!lineFault) lineFault = "Choose a gift on every line, or remove the empty one.";
-      } else if (l.needsCategory && !l.category) {
-        if (!lineFault) lineFault = "Choose a category for every Block, District and Jute Bag line.";
-      } else if (l.needsCategory && l.category === "Other" && !l.other) {
-        if (!lineFault) lineFault = l.gift ? "Say what the Other gift is." : "Say what the other category is.";
-      } else if (!l.qty) {
-        if (!lineFault) lineFault = "Say how many for each gift.";
-      } else if (!Number.isInteger(n) || n < 1) {
-        if (!lineFault) lineFault = "Quantities are whole numbers of 1 or more.";
-      } else if (n > 1000000) {
-        if (!lineFault) lineFault = "That quantity looks too large.";
-      } else if (seen[l.id + "|" + l.category + "|" + l.other.toLowerCase()]) {
-        if (!lineFault) lineFault = "The same gift and category is on the requisition twice.";
-      } else {
-        seen[l.id + "|" + l.category + "|" + l.other.toLowerCase()] = true;
-        // A jute bag is one of two types, by size, once those exist; until then it has none.
-        var jt = l.id === "jute" ? juteTypeFor(l.category) : null;
-        var item = {
-          award_type_id: l.id === "jute" ? (jt ? jt.id : null) : Number(l.id),
-          code: jt ? jt.code : (l.type ? l.type.code : null),
-          name: l.type ? levelLabel(l.type.name, l.type.code) : null,
-          quantity: n
-        };
-        if (l.needsCategory) {
-          item.category = l.category;
-          if (l.category === "Other") item.category_other = l.other;
-        }
-        items.push(item);
-        total += n;
-        return;
-      }
-      l.line.classList.add("has-error");
-    });
-
-    if (!items.length && !lineFault) lineFault = "Add at least one gift.";
+    var read = itemsFromLines(el.awardLines);
+    var items = read.items, total = read.total, lineFault = read.fault;
 
     /* The remark says why these are needed, and is asked for on every requisition
        but one that is only jute bags. It is kept as the note on the first step of
@@ -2736,6 +3077,7 @@ window.AWARD_CONFIG = {
       setFieldError(remarkEl, "remark-error", "");
       if (remark && values.log) values.log[0].note = remark;
     }
+    if (values.log) values.log[0].gifts = items;
 
     if (lineFault) {
       setFieldError(null, "award-type-error", lineFault);
@@ -2956,7 +3298,7 @@ window.AWARD_CONFIG = {
     allRequisitions.forEach(function (row) {
       var p = placeOf(row);
       if (p.state) states[p.state] = true;
-      awardsOf(row).forEach(function (a) { types[a.name] = true; });
+      awardsOf(row).concat(linesOf(currentGifts(row))).forEach(function (a) { types[a.name] = true; });
 
       if (stateFilter && p.state !== stateFilter) return;
       if (p.division) divisions[p.division] = true;
@@ -3016,7 +3358,8 @@ window.AWARD_CONFIG = {
       { select: el.filterManager,  noun: "managers" },
       { select: el.filterRequester, noun: "requesters", alwaysSearch: true },
       { select: el.filterStatus,   noun: "statuses", dots: true },
-      { select: el.filterType,     noun: "gifts" }
+      { select: el.filterType,     noun: "gifts" },
+      { select: el.filterMissing,  noun: "choices" }
     ].forEach(function (cfg) { if (cfg.select) buildFilterDrop(cfg); });
 
     document.addEventListener("click", function (e) {
@@ -3320,7 +3663,7 @@ window.AWARD_CONFIG = {
     { key: "pending",  label: "Pending",    cls: "pipe-pending",  stages: ["submitted"] },
     { key: "moving",   label: "In progress", cls: "pipe-moving",   stages: ["approved", "acknowledged", "ho_approved", "dispatched"] },
     { key: "held",     label: "On hold",    cls: "pipe-held",     stages: ["on_hold"] },
-    { key: "done",     label: "Received",   cls: "pipe-done",     stages: ["received"] },
+    { key: "done",     label: "Gift Received",   cls: "pipe-done",     stages: ["received"] },
     { key: "stopped",  label: "Declined",   cls: "pipe-stopped",  stages: ["declined", "rejected"] }
   ];
 
@@ -3372,10 +3715,10 @@ window.AWARD_CONFIG = {
       if (st === "dispatched") sent += 1;
       PIPE.forEach(function (p) { if (p.stages.indexOf(st) !== -1) count[p.key] += 1; });
       asked += askedOf(row);
-      got += deliveredOf(row);
+      got += matchedOf(row);
     });
     var total = rows.length;
-    var pct = asked ? Math.round((got / asked) * 100) : 0;
+    var pct = asked ? Math.min(100, Math.round((got / asked) * 100)) : 0;
     var C = 2 * Math.PI * 26;
 
     var segments = PIPE.filter(function (p) { return count[p.key]; }).map(function (p) {
@@ -3392,8 +3735,8 @@ window.AWARD_CONFIG = {
         kpiHtml("doc", "total", total, total === 1 ? "Requisition" : "Requisitions", "", subText(G.all, "Requisitions")) +
         kpiHtml("clock", "wait", count.pending + count.held, "Waiting", "pending or on hold", subText(G.wait, "Waiting")) +
         kpiHtml("truck", "move", count.moving, "In progress", "verified to dispatched", subText(G.move, "In progress")) +
-        kpiHtml("truck", "sent", sent, "Dispatched", "sent, not yet received", subText(G.sent, "Dispatched")) +
-        kpiHtml("done", "good", count.done, "Received", "", subText(G.done, "Received")) +
+        kpiHtml("truck", "sent", sent, "HO dispatched", "awaiting Gift Received", subText(G.sent, "Dispatched")) +
+        kpiHtml("done", "good", count.done, "Gift Received", "", subText(G.done, "Received")) +
         '<div class="kpi kpi-ring">' +
           '<svg class="ring" viewBox="0 0 64 64" aria-hidden="true">' +
             '<circle class="ring-bg" cx="32" cy="32" r="26"/>' +
@@ -3401,7 +3744,7 @@ window.AWARD_CONFIG = {
               '" style="--c:' + C.toFixed(1) + ";--to:" + (C * (1 - Math.min(1, pct / 100))).toFixed(1) + '"/>' +
           "</svg>" +
           '<div class="kpi-text"><b><span data-count="' + pct + '">' + pct + '</span>%</b>' +
-            "<small>Delivered</small><em>" + got.toLocaleString() + " of " + asked.toLocaleString() + "</em></div>" +
+            "<small>Gift Received</small><em>" + got.toLocaleString() + " of " + asked.toLocaleString() + "</em></div>" +
             '<div class="kpi-sub"><span class="kpi-chip">' + escapeHtml(subText(G.done, "Delivered")[0]) + "</span>" + subDistrictsHtml(subText(G.done, "Delivered")) + "</div>" +
         "</div>" +
       "</div>" +
@@ -3415,7 +3758,18 @@ window.AWARD_CONFIG = {
 
   // What a row answers to for each filter. Status goes by the stage itself: the
   // old "acknowledged" step counts as verified.
-  function filterValuesOf(row, key) {
+  // The gifts of a received requisition that arrived short of what HO dispatched.
+  function shortGiftNames(row) {
+    if (stageOf(row) !== "received") return [];
+    var short = {};
+    receiptOf(row).forEach(function (l) { if (l.sent > l.got && l.got !== null) short[l.key] = true; });
+    var g = stageGifts(row);
+    return linesOf(g.dispatched || g.requested)
+      .filter(function (a) { return short[lineKey(a)]; })
+      .map(function (a) { return a.name; });
+  }
+
+  function filterValuesOf(row, key, onlyMissing) {
     var p;
     switch (key) {
       case "state":    return [placeOf(row).state];
@@ -3423,7 +3777,16 @@ window.AWARD_CONFIG = {
       case "district": return [placeOf(row).district];
       case "manager":  return [reportingManagerOf(row)];
       case "requester": return [String(row.requester_name || "").trim().toLowerCase()];
-      case "type":     return awardsOf(row).map(function (a) { return a.name; });
+      case "type":
+        // With "Missing gifts" on, the gift filter asks which gift is short.
+        if (onlyMissing === undefined) onlyMissing = !!el.filterMissing && el.filterMissing.value === "yes";
+        var names = (onlyMissing ? shortGiftNames(row)
+          : awardsOf(row).concat(linesOf(currentGifts(row))).map(function (a) { return a.name; }));
+        return names.filter(function (n, at) { return names.indexOf(n) === at; });
+      case "missing":
+        // Only a Gift Received requisition can say whether something is missing.
+        if (stageOf(row) !== "received") return [];
+        return [shortGiftNames(row).length ? "yes" : "no"];
       case "status":
         p = stageOf(row);
         return [p === "acknowledged" ? "approved" : p];
@@ -3435,7 +3798,8 @@ window.AWARD_CONFIG = {
     return {
       state: el.filterState.value, division: el.filterDivision.value,
       district: el.filterDistrict.value, manager: el.filterManager.value, requester: el.filterRequester.value,
-      type: el.filterType.value, status: el.filterStatus ? el.filterStatus.value : ""
+      type: el.filterType.value, status: el.filterStatus ? el.filterStatus.value : "",
+      missing: el.filterMissing ? el.filterMissing.value : ""
     };
   }
 
@@ -3446,7 +3810,7 @@ window.AWARD_CONFIG = {
 
     return allRequisitions.filter(function (row) {
       for (var key in want) {
-        if (want[key] && key !== except && filterValuesOf(row, key).indexOf(want[key]) === -1) return false;
+        if (want[key] && key !== except && filterValuesOf(row, key, want.missing === "yes" && except !== "missing").indexOf(want[key]) === -1) return false;
       }
       return true;
     });
@@ -3454,30 +3818,166 @@ window.AWARD_CONFIG = {
 
   var reqFresh = false;            // the draw after a load or a filter animates; an action on a row does not
 
+  // What was dispatched and what is missing, for one requisition; null until there is a figure.
+  function dispatchTotals(row) {
+    var sent = null, missing = null;
+    receiptOf(row).forEach(function (l) {
+      if (l.sent !== null) sent = (sent || 0) + l.sent;
+      if (l.got !== null) missing = (missing || 0) + Math.max(0, l.sent - l.got);
+    });
+    return { sent: sent, missing: missing };
+  }
+
   function renderTableFresh() { reqFresh = true; renderTable(); }
 
   function anyReqFilter() {
     return !!(el.filterState.value || el.filterDivision.value || el.filterDistrict.value ||
-              el.filterManager.value || el.filterRequester.value || el.filterType.value || (el.filterStatus && el.filterStatus.value));
+              el.filterManager.value || el.filterRequester.value || el.filterType.value || (el.filterStatus && el.filterStatus.value) ||
+              (el.filterMissing && el.filterMissing.value));
   }
 
   function clearReqFilters() {
-    [el.filterState, el.filterDivision, el.filterDistrict, el.filterType, el.filterManager, el.filterRequester, el.filterStatus].forEach(function (s) {
+    [el.filterState, el.filterDivision, el.filterDistrict, el.filterType, el.filterManager, el.filterRequester, el.filterStatus, el.filterMissing].forEach(function (s) {
       if (s) s.value = "";
     });
     buildFilterOptions();
     renderTableFresh();
   }
 
-  // "12 requisitions", or "Showing 3 of 12" with a way back once a filter is on.
+  // The two view buttons carry the totals; "Showing 3 of 12" and a way back appear once a filter is on.
   function updateReqToolbar(shown) {
     var total = allRequisitions.length;
     var filtered = anyReqFilter();
     if (el.reqCount) {
-      el.reqCount.textContent = !total ? "" : filtered ? "Showing " + shown + " of " + total
-        : total + (total === 1 ? " requisition" : " requisitions");
+      el.reqCount.textContent = total && filtered ? "Showing " + shown + " of " + total : "";
     }
+    setViewCount("list", shown);
     if (el.reqClear) el.reqClear.hidden = !filtered;
+  }
+
+  function setViewCount(view, n) {
+    var slot = document.getElementById("req-view-n-" + view);
+    if (slot) slot.textContent = n.toLocaleString();
+  }
+
+  /* ---------------------------------------------------- gift details
+
+     The same requisitions, one line to a gift, with the count at every step. */
+  var reqView = "list";
+
+  function setReqView(view) {
+    reqView = view;
+    var list = document.getElementById("req-list-wrap"), gifts = document.getElementById("gift-lines-wrap");
+    if (!list || !gifts) return;
+    list.hidden = view !== "list";
+    gifts.hidden = view !== "gifts";
+    Array.prototype.forEach.call(document.querySelectorAll("[data-aw-view]"), function (b) {
+      var on = b.getAttribute("data-aw-view") === view;
+      b.classList.toggle("is-on", on);
+      b.setAttribute("aria-pressed", String(on));
+    });
+  }
+
+  // One entry per gift of each requisition; a step not reached yet is null.
+  function giftLines(list) {
+    var wanted = el.filterType.value;
+    var onlyMissing = !!el.filterMissing && el.filterMissing.value === "yes";
+    var out = [];
+    list.forEach(function (row, at) {
+      var g = stageGifts(row), changed = changesByGift(row);
+      var steps = [g.requested, g.verified, g.approved, g.dispatched, g.received];
+      var maps = steps.map(function (l) { return l ? quantityMap(linesOf(l)) : null; });
+      var names = {};
+      steps.forEach(function (l) { linesOf(l).forEach(function (a) { names[lineKey(a)] = a.name; }); });
+      receiptOf(row).forEach(function (l) {
+        if (!(l.asked || l.sent || l.got || changed[l.key])) return;
+        if (wanted && names[l.key] !== wanted) return;
+        var missing = l.got === null ? null : Math.max(0, l.sent - l.got);
+        if (onlyMissing && !missing) return;
+        var seen = false;              // before a gift first appears there is nothing to say
+        var counts = maps.map(function (m) {
+          if (!m) return null;
+          if (m[l.key] !== undefined) { seen = true; return m[l.key]; }
+          return seen ? 0 : null;
+        });
+        out.push({ row: row, at: at, label: l.label, counts: counts, missing: missing });
+      });
+    });
+    return out;
+  }
+
+  // The date with its time underneath, so the column stays narrow.
+  function dateTwoLines(at) {
+    var when = formatTimestamp(at).split(", ");
+    return escapeHtml(when[0] || "\u2014") + (when[1] ? " <small>" + escapeHtml(when[1]) + "</small>" : "");
+  }
+
+  // District first, with its division and state small underneath.
+  function whereCellHtml(row) {
+    var p = placeOf(row);
+    return "<b>" + escapeHtml(p.district || "\u2014") + "</b> <small>" +
+      ([["Division", p.division], ["State", p.state]].filter(function (x) { return x[1]; }).map(function (x) {
+        return '<span title="' + x[0] + ": " + escapeHtml(x[1]) + '">' + escapeHtml(x[1]) + "</span>";
+      }).join(" \u00b7 ") || "Unknown state") + "</small>";
+  }
+
+  function renderGiftLines(list) {
+    var body = document.getElementById("gift-lines-body"), foot = document.getElementById("gift-lines-foot");
+    if (!body) return;
+    var lines = giftLines(list);
+    setViewCount("gifts", lines.length);
+    if (!lines.length) {
+      body.innerHTML = '<tr class="placeholder-row"><td colspan="11">' +
+        (allRequisitions.length ? "No matches." : "No requisitions yet.") + "</td></tr>";
+      foot.hidden = true;
+      return;
+    }
+    var dash = '<span class="qty-none">\u2014</span>';
+    var totals = [0, 0, 0, 0, 0], short = 0, band = 0, last = null;
+    // The requisition's own details are written once, beside all of its gifts.
+    var span = {};
+    lines.forEach(function (line) { span[line.at] = (span[line.at] || 0) + 1; });
+    var html = lines.map(function (line) {
+      var row = line.row, first = line.at !== last, before = null;
+      if (first) { band++; last = line.at; }
+      short += line.missing || 0;
+      var once = function (cls, inner) {
+        return '<td class="gl-once ' + cls + '" rowspan="' + span[line.at] + '">' + inner + "</td>";
+      };
+      var cells = line.counts.map(function (n, i) {
+        if (n === null) return '<td class="num">' + dash + "</td>";
+        totals[i] += n;
+        var moved = before !== null && n !== before;
+        before = n;
+        return '<td class="num' + (moved ? " gl-changed" : "") + '">' + n.toLocaleString() + "</td>";
+      }).join("");
+      return '<tr class="' + (band % 2 ? "gl-a" : "gl-b") + (first ? " gl-first" : "") + '">' +
+        (first ? once("rq-where", whereCellHtml(row)) +
+                 once("gl-sep", escapeHtml(row.requester_name)) : "") +
+        '<td class="gl-gift gl-sep"><b class="gl-name">' + escapeHtml(line.label) + "</b></td>" + cells +
+        '<td class="num">' + (line.missing === null ? dash
+          : line.missing ? '<span class="rq-short">' + line.missing.toLocaleString() + "</span>" : "0") + "</td>" +
+        (first ? once("gl-sep cell-date muted", dateTwoLines(row.created_at)) +
+                 once("gl-status", statusCellHtml(row)) : "") + "</tr>";
+    }).join("");
+    body.innerHTML = html;
+    foot.innerHTML = '<tr><td colspan="3">' + lines.length + (lines.length === 1 ? " gift line" : " gift lines") + "</td>" +
+      totals.concat([short]).map(function (n) { return '<td class="num mono">' + n.toLocaleString() + "</td>"; }).join("") +
+      '<td colspan="2"></td></tr>';
+    foot.hidden = false;
+  }
+
+  function saveGiftLines(list) {
+    var rows = [["State", "Division", "District", "Requester", "Gift", "Requested", "Mgr Verified", "HO Approved",
+                 "HO dispatched", "Gift Received", "Missing", "Submitted", "Status"]];
+    giftLines(list).forEach(function (line) {
+      var row = line.row, p = placeOf(row);
+      rows.push([p.state, p.division, p.district, row.requester_name || "", line.label]
+        .concat(line.counts.map(function (n) { return n === null ? "" : n; }))
+        .concat([line.missing === null ? "" : line.missing, formatTimestamp(row.created_at), stageLabel(row)]));
+    });
+    saveExcel("Gift details", rows, [16, 18, 18, 22, 30, 11, 13, 13, 13, 13, 9, 18, 18],
+      "Gift-details-" + todayLocalISO() + ".xlsx");
   }
 
   function renderTable() {
@@ -3494,6 +3994,7 @@ window.AWARD_CONFIG = {
 
     renderReqSummary(rows);
     updateReqToolbar(rows.length);
+    renderGiftLines(rows);
 
     if (!allRequisitions.length) {
       placeholderRow("No requisitions yet.", "none");
@@ -3506,28 +4007,30 @@ window.AWARD_CONFIG = {
 
     var total = 0;
     var gotTotal = 0;
+    var sentTotal = 0;
+    var missingTotal = 0;
     var html = "";
+    var dash = '<span class="qty-none">\u2014</span>';
 
     rows.forEach(function (row, idx) {
+      var figures = dispatchTotals(row);
       total += askedOf(row);
-      gotTotal += deliveredOf(row);
-      var p = placeOf(row);
-      var stateName = p.state || "Unknown state";
-      // Rows filed before the directory fed this page have no division, and
-      // an em dash is more honest than guessing one.
-      var awards = awardsOf(row);
+      gotTotal += matchedOf(row);
+      sentTotal += figures.sent || 0;
+      missingTotal += figures.missing || 0;
 
       var act = actionFor(row);
       html +=
         '<tr class="req-row is-' + STAGES[stageOf(row)].tone + (act ? " needs-me" : "") + '" style="--i:' + idx + '"' +
           (act ? ' tabindex="0" role="button" aria-label="' + escapeHtml(act.label) + '" data-aw-id="' + escapeHtml(row.id) + '" data-aw-op="' + escapeHtml(act.op) + '"' : "") + ">" +
-          '<td><span class="state-code">' + escapeHtml(stateName) + "</span>" + (act ? actionFlagHtml(row, act) : "") + "</td>" +
-          "<td>" + escapeHtml(p.division || "—") + "</td>" +
-          "<td>" + escapeHtml(p.district || "—") + "</td>" +
+          '<td class="rq-where">' + (act ? actionFlagHtml(row, act) : "") + whereCellHtml(row) + "</td>" +
           "<td>" + escapeHtml(row.requester_name) + "</td>" +
           '<td class="cell-awards">' + levelsCellHtml(row) + "</td>" +
+          '<td class="num">' + (figures.sent === null ? dash : figures.sent.toLocaleString()) + "</td>" +
           '<td class="num">' + quantityCellHtml(row) + "</td>" +
-          '<td class="cell-date muted">' + escapeHtml(formatTimestamp(row.created_at)) + "</td>" +
+          '<td class="num">' + (figures.missing === null ? dash
+            : figures.missing ? '<span class="rq-short">' + figures.missing.toLocaleString() + "</span>" : "0") + "</td>" +
+          '<td class="cell-date muted">' + dateTwoLines(row.created_at) + "</td>" +
           "<td>" + statusCellHtml(row) + "</td>" +
           '<td class="cell-log-col">' + logCellHtml(row) + "</td>" +
         "</tr>";
@@ -3542,7 +4045,10 @@ window.AWARD_CONFIG = {
     el.footCount.textContent = rows.length === allRequisitions.length
       ? rows.length + (rows.length === 1 ? " requisition" : " requisitions")
       : rows.length + " of " + allRequisitions.length;
-    el.footTotal.textContent = gotTotal.toLocaleString() + " / " + total.toLocaleString();
+    document.getElementById("foot-sent").textContent = sentTotal.toLocaleString();
+    document.getElementById("foot-total").innerHTML = '<span class="qty-got">' + escapeHtml(gotTotal.toLocaleString()) +
+      '</span><span class="qty-sep"> / </span><span class="qty-asked">' + escapeHtml(total.toLocaleString()) + "</span>";
+    document.getElementById("foot-missing").textContent = missingTotal.toLocaleString();
     el.tfoot.hidden = false;
     paintIcons();
   }
@@ -3599,9 +4105,11 @@ window.AWARD_CONFIG = {
      line with no type behind it yet - filed before the jute types existed in
      the database - cannot be sent or counted, so it waits. This is the "asked"
      in delivered / asked. */
+  // "Asked" is the figure the manager verified; until then, what the requester put.
   function askedOf(row) {
-    return awardsOf(row).reduce(function (n, a) {
-      return a.id ? n + a.quantity : n;
+    var g = stageGifts(row);
+    return linesOf(g.verified || g.requested).reduce(function (n, x) {
+      return x.id ? n + x.quantity : n;
     }, 0);
   }
 
@@ -3656,75 +4164,36 @@ window.AWARD_CONFIG = {
     return [];
   }
 
-  /* What a requisition asked for, one line to each thing asked for, in three
-     aligned columns: the level, what it was for, how many. NS and SU have no
-     category, so that column is left empty for them. Once it has been sent, a
-     level that went short says so under its lines - "sent 8 of 9" - because
-     what goes out is counted per level, not per category. */
-  function awardsCellHtml(awards, row) {
-    if (!awards.length) return "—";
-
-    var sent = row && row.dispatched_items && row.dispatched_items.length
-      ? quantitiesOf(row, "dispatched")
-      : null;
-
-    var order = [];
-    var groups = {};
-    awards.forEach(function (a) {
-      if (!groups[a.id]) { groups[a.id] = []; order.push(a.id); }
-      groups[a.id].push(a);
-    });
-
-    var shortName = function (name) {
-      var m = /\(([A-Z]{2,})\)\s*$/.exec(name);
-      return m ? m[1] : name;
-    };
-
-    var html = '<div class="lvls">';
-    order.forEach(function (id) {
-      var list = groups[id];
-      var asked = list.reduce(function (n, a) { return n + a.quantity; }, 0);
-      var went = sent ? (sent[id] || 0) : asked;
-      var short = !!sent && went < asked && !(list[0].name === "Jute Bag" && !list[0].id);
-
-      list.forEach(function (a) {
-        var what = a.hasCategory
-          ? (a.category === "Other" ? (a.categoryOther || "Other") : a.category)
-          : "";
-        var qty = (short && !a.hasCategory)
-          ? went.toLocaleString() + " of " + asked.toLocaleString()
-          : a.quantity.toLocaleString();
-        // A colour for each level and each category, so the columns can be told apart at a glance.
-        var kind = shortName(a.name).toLowerCase().replace(/[^a-z]/g, "");
-        var catKind = a.hasCategory ? (a.category === "Other" ? "other" : String(a.category).toLowerCase()) : "";
-        html += '<div class="lvl-row lv-' + kind + (short && !a.hasCategory ? " is-short" : "") + '">' +
-          '<b class="lr-level" title="' + escapeHtml(a.name) + '">' +
-            escapeHtml(shortName(a.name)) + "</b>" +
-          (what
-            ? '<span class="lr-cat cat-' + catKind + '" title="' + escapeHtml(what) + '">' + escapeHtml(what) + "</span>"
-            : '<span class="lr-cat is-none">—</span>') +
-          '<span class="lr-qty">' + escapeHtml(qty) + "</span>" +
-        "</div>";
-      });
-
-      if (short && list[0].hasCategory) {
-        html += '<div class="lvl-note">' + escapeHtml(shortName(list[0].name)) + " sent " +
-          escapeHtml(went.toLocaleString()) + " of " + escapeHtml(asked.toLocaleString()) + "</div>";
-      }
-    });
-    return html + "</div>";
-  }
-
   // Where a requisition stands and who it is sitting with. The steps that
   // got it there are a column of their own.
   function statusCellHtml(row, forHo) {
     var stage = STAGES[stageOf(row)];
     var waiting = waitingOn(row);
 
+    var since = waiting ? waitingSince(row) : "";
+    var days = daysSince(since);
+    var age = days === null ? "" : days < 1 ? "today" : days + (days === 1 ? " day" : " days");
+
     return '<span class="chip-status is-' + escapeHtml(stage.tone) + '">' +
              escapeHtml(stageLabel(row, forHo)) + "</span>" +
-           (waiting ? '<span class="cell-waiting">With ' + escapeHtml(waiting) +
-                      "</span>" : "");
+           (waiting ? '<span class="cell-waiting" title="With ' + escapeHtml(waiting) +
+                      (age ? " \u2014 since " + escapeHtml(formatTimestamp(since)) : "") + '">With ' +
+                      escapeHtml(waiting.split(",")[0]) + (age ? " \u00b7 " + age : "") + "</span>" : "");
+  }
+
+  // The last step taken is when it reached whoever has it now.
+  function waitingSince(row) {
+    var steps = trailOf(row);
+    return (steps.length && steps[steps.length - 1].when) || row.created_at || "";
+  }
+
+  // Whole calendar days, so something sent yesterday evening reads "1 day".
+  function daysSince(at) {
+    var then = new Date(at || "");
+    if (isNaN(then.getTime())) return null;
+    var now = new Date();
+    return Math.max(0, Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()) -
+                                   new Date(then.getFullYear(), then.getMonth(), then.getDate())) / 86400000));
   }
 
   /* The journey: every step, who took it, when, and anything they said.
@@ -3732,8 +4201,8 @@ window.AWARD_CONFIG = {
   function logCellHtml(row) {
     var steps = trailOf(row);
     if (!steps.length) return '<span class="log-none">—</span>';
-    return '<button type="button" class="btn btn-ghost btn-xs" data-aw-log="' +
-             escapeHtml(row.id) + '"><i class="aw-icon" data-aw-icon="doc" aria-hidden="true"></i>View log <span class="log-count">' +
+    return '<button type="button" class="btn btn-ghost btn-xs" title="View log" aria-label="View log" data-aw-log="' +
+             escapeHtml(row.id) + '"><i class="aw-icon" data-aw-icon="doc" aria-hidden="true"></i><span class="log-count">' +
              steps.length + "</span></button>";
   }
 
@@ -3748,25 +4217,38 @@ window.AWARD_CONFIG = {
   function quantityCellHtml(row) {
     var asked = askedOf(row);
     if (!asked) return '<span class="qty-none" title="Nothing to count yet">\u2014</span>';
-    var got = deliveredOf(row);
-    return '<span class="qty-got' + (got ? "" : " is-none") + '">' +
-             escapeHtml(got.toLocaleString()) + "</span>" +
+    var got = matchedOf(row);
+    // Until Gift Received there is nothing to count, so a dash - "0" read as if something went wrong.
+    var shown = stageOf(row) === "received" ? got.toLocaleString() : "\u2013";
+    return '<span class="qty-got' + (got ? "" : " is-none") + '">' + escapeHtml(shown) + "</span>" +
            '<span class="qty-sep"> / </span>' +
-           '<span class="qty-asked">' + escapeHtml(asked.toLocaleString()) + "</span>" +
-           '<span class="qty-bar" aria-hidden="true"><i style="--p:' + Math.min(1, got / asked).toFixed(3) + '"></i></span>';
+           '<span class="qty-asked">' + escapeHtml(asked.toLocaleString()) + "</span>";
   }
 
   function logListHtml(row) {
     var steps = trailOf(row);
     if (!steps.length) return '<span class="log-none">\u2014</span>';
 
+    var before = null;
     var html = '<ol class="cell-log">' + steps.map(function (st) {
+      var changed = "";
+      if (st.gifts) {
+        var now = linesOf(st.gifts);
+        if (before) {
+          changed = changesBetween(before, now).map(function (c) {
+            var text = st.what === "Gift Received" ? c.text.replace(/ removed \(was (.*)\)$/, ": $1 \u2192 0") : c.text;
+            return '<span class="log-change is-' + c.tone + '">' + escapeHtml(text) + "</span>";
+          }).join("");
+        }
+        before = now;
+      }
       return '<li class="log-step is-' + escapeHtml(st.tone) + '"' +
                (st.email ? ' title="' + escapeHtml(st.email) + '"' : "") + ">" +
                '<span class="log-what">' + escapeHtml(st.what) + "</span>" +
                (st.who ? '<span class="log-who">' + escapeHtml(st.who) + "</span>" : "") +
                (st.when ? '<span class="log-when">' +
                           escapeHtml(formatTimestamp(st.when)) + "</span>" : "") +
+               changed +
                (st.note ? '<span class="log-note">\u201c' + escapeHtml(st.note) +
                           "\u201d</span>" : "") +
              "</li>";
@@ -3787,7 +4269,7 @@ window.AWARD_CONFIG = {
      and a button for the detail. The level, category and quantity lines open in a
      pop-up, the same way the log does. */
   function levelsCellHtml(row) {
-    var awards = awardsOf(row);
+    var awards = linesOf(currentGifts(row));
     if (!awards.length) return "\u2014";
     var names = [];
     awards.forEach(function (a) {
@@ -3799,8 +4281,67 @@ window.AWARD_CONFIG = {
     // stand in one column.
     return '<div class="lvl-cell"><span class="lvl-summary" title="' + escapeHtml(names.join(", ")) + '">' +
              escapeHtml(names.join(" \u00b7 ")) + "</span>" +
-           '<button type="button" class="btn btn-ghost btn-xs" data-aw-levels="' +
-             escapeHtml(row.id) + '"><i class="aw-icon" data-aw-icon="eye" aria-hidden="true"></i>View <span class="log-count">' + awards.length + "</span></button></div>";
+           '<button type="button" class="btn btn-ghost btn-xs" title="View gifts" aria-label="View gifts" data-aw-levels="' +
+             escapeHtml(row.id) + '"><i class="aw-icon" data-aw-icon="eye" aria-hidden="true"></i><span class="log-count">' + awards.length + "</span></button></div>";
+  }
+
+  /* One table, read left to right through the statuses. A number that was
+     changed at a step is coloured there, with who did it and why in the same box. */
+  function viewTablesHtml(row) {
+    var g = stageGifts(row);
+    var columns = [
+      { name: STAGES.submitted.label, list: g.requested },
+      { name: STAGES.approved.label, list: g.verified },
+      { name: STAGES.ho_approved.label, list: g.approved },
+      { name: STAGES.dispatched.label, list: g.dispatched },
+      { name: STAGES.received.label, list: g.received }
+    ];
+    var columnOf = function (step) {
+      if (step === STEP_WORDS.edited.label) return STAGES.submitted.label;
+      return step || STAGES.dispatched.label;      // older rows: only the end result is known
+    };
+    var marks = {};
+    giftChanges(row).forEach(function (st) {
+      st.changes.forEach(function (ch) {
+        var at = columnOf(st.step) + "|" + ch.key;
+        (marks[at] = marks[at] || []).push({ tone: ch.tone, short: ch.short, who: st.who, why: st.why });
+      });
+    });
+
+    var maps = columns.map(function (c) { return c.list ? quantityMap(linesOf(c.list)) : null; });
+    var changed = changesByGift(row);
+    var lines = receiptOf(row).filter(function (l) { return l.asked || l.sent || l.got || changed[l.key]; });
+    var receipt = stepNote(row, "received") || row.receipt_note;
+
+    var by = function (who, why) {
+      return (who ? '<span class="gv-by">' + escapeHtml(who) + "</span>" : "") +
+        (why ? '<span class="gv-text">' + escapeHtml(why) + "</span>" : "");
+    };
+
+    var body = lines.map(function (l) {
+      var cells = columns.map(function (c, i) {
+        var n = maps[i] ? maps[i][l.key] || 0 : null;
+        var list = marks[c.name + "|" + l.key] || [];
+        var last = list[list.length - 1];
+        var short = i === 4 && n !== null ? Math.max(0, l.sent - n) : 0;
+        var extra = i === 4 && n !== null ? Math.max(0, n - l.sent) : 0;     // more arrived than was dispatched
+        var tone = short ? "short" : extra ? "mod" : last ? last.tone : "";
+        var inside = (n === null || (maps[i][l.key] === undefined && !list.length && !short)
+          ? '<span class="gv-dim">\u2014</span>' : "<b>" + n.toLocaleString() + "</b>") +
+          list.map(function (m) {
+            var word = m.tone === "add" ? "added" : m.tone === "del" ? "removed" : m.short.replace(/^(\S+) .*$/, "was $1");
+            return "<small>" + word + "</small>" + by(m.who, m.why);
+          }).join("") +
+          (short ? "<small>" + short.toLocaleString() + " missing</small>" + by(row.received_by, receipt) : "") +
+          (extra ? "<small>" + extra.toLocaleString() + " extra</small>" + by(row.received_by, receipt) : "");
+        return "<td" + (tone ? ' class="gv-' + tone + '"' : "") + ">" + inside + "</td>";
+      }).join("");
+      return "<tr><td><b>" + escapeHtml(l.label) + "</b></td>" + cells + "</tr>";
+    }).join("");
+
+    return '<div class="gv-scroll"><table class="gv-table"><thead><tr><th>Gift</th>' +
+        columns.map(function (c) { return "<th>" + escapeHtml(c.name) + "</th>"; }).join("") +
+        "</tr></thead><tbody>" + body + "</tbody></table></div>";
   }
 
   function openLevels(id) {
@@ -3809,14 +4350,7 @@ window.AWARD_CONFIG = {
     var p = placeOf(row);
     el.levelsSub.textContent = [row.requester_name, p.district].filter(Boolean).join(" \u00b7 ") +
       " \u00b7 " + stageLabel(row, false);
-    el.levelsBody.innerHTML =
-      '<div class="lvls-head"><span>Gift</span><span>Category</span><span>Asked</span></div>' +
-      awardsCellHtml(awardsOf(row), row) +
-      (askedOf(row)
-        ? '<p class="lvls-total">Delivered <b>' + escapeHtml(deliveredOf(row).toLocaleString()) +
-          '</b> of <b>' + escapeHtml(askedOf(row).toLocaleString()) + "</b> asked for" +
-          "</p>"
-        : '<p class="lvls-total">Nothing to count yet.</p>') +
+    el.levelsBody.innerHTML = viewTablesHtml(row) +
       (remarkOf(row) ? '<p class="lvls-remark"><b>Remark</b>' + escapeHtml(remarkOf(row)) + "</p>" : "");
     el.levelsModal.classList.add("is-open");
     document.addEventListener("keydown", onLevelsKeydown);
@@ -3974,6 +4508,32 @@ window.AWARD_CONFIG = {
     window.awardXlsx.download(bytes, filename);
   }
 
+  // The same lines as the table, for the vendor and the accounts.
+  function saveRequisitionLines(list) {
+    var rows = [["State", "Division", "District", "Requester", "Gift", "Requested", "HO dispatched",
+                 "Gift Received", "Missing", "Gift changes", "Changed by", "Why", "Status", "Submitted",
+                 "HO dispatched on", "Gift Received on", "Remark"]];
+    list.forEach(function (row) {
+      var p = placeOf(row), changed = changesByGift(row);
+      receiptOf(row).filter(function (l) { return l.asked || l.sent || l.got || changed[l.key]; }).forEach(function (l) {
+        var list = changed[l.key] || [];
+        var join = function (key) { return list.map(function (ch) { return ch[key] || "\u2014"; }).join("; "); };
+        rows.push([
+          p.state, p.division, p.district, row.requester_name || "", l.label, l.asked,
+          l.sent === null ? "" : l.sent, l.got === null ? "" : l.got,
+          l.got === null ? "" : Math.max(0, l.sent - l.got),
+          join("what"), join("by"), join("why"), stageLabel(row),
+          formatTimestamp(row.created_at),
+          row.dispatched_at ? formatTimestamp(row.dispatched_at) : "",
+          row.received_at ? formatTimestamp(row.received_at) : "",
+          remarkOf(row)
+        ]);
+      });
+    });
+    saveExcel("Requisitions", rows, [16, 18, 18, 22, 30, 11, 13, 13, 9, 22, 28, 44, 18, 18, 18, 18, 36],
+      "Requisitions-" + todayLocalISO() + ".xlsx");
+  }
+
   function downloadRequisitionsExcel(forHo) {
     var list = forHo ? deliveryQueue() : filteredRequisitions();
     if (!list.length) {
@@ -3983,13 +4543,15 @@ window.AWARD_CONFIG = {
       return;
     }
 
+    if (!forHo) { (reqView === "gifts" ? saveGiftLines : saveRequisitionLines)(list); return; }
+
     var rows = [["State", "Division", "District", "Requester", "Gifts", "Asked",
-                 "Delivered", "Status", "Submitted", "Received", "Remark"]];
+                 "Delivered", "Status", "Submitted", "Gift Received on", "Remark"]];
     list.forEach(function (row) {
       var p = placeOf(row);
       rows.push([
         p.state, p.division, p.district, row.requester_name || "",
-        awardsOf(row).map(function (a) { return awardChipLabel(a) + " " + a.quantity; }).join("; "),
+        linesOf(currentGifts(row)).map(function (a) { return awardChipLabel(a) + " " + a.quantity; }).join("; "),
         askedOf(row), deliveredOf(row), stageLabel(row, forHo),
         formatTimestamp(row.created_at),
         row.received_at ? formatTimestamp(row.received_at) : "",
@@ -4000,6 +4562,47 @@ window.AWARD_CONFIG = {
       [16, 18, 18, 22, 44, 9, 11, 20, 18, 18, 36],
       (forHo ? "Delivery-queue-" : "Requisitions-") + todayLocalISO() + ".xlsx");
   }
+
+  /* ---- Sent & Received: everything that has left Head Office ----
+
+     One line for each gift of each requisition, so that what was sent, what
+     arrived and what is missing can be read straight across. */
+  /* What was added, removed or changed between the request and the dispatch,
+     step by step, with who did it and why. A shortage at receipt is not repeated
+     here: the Missing column is for that. */
+  function giftChanges(row) {
+    var steps = trailOf(row);
+    var raised = steps.filter(function (st) { return st.what === STEP_WORDS.raised.label && st.gifts; })[0];
+    var asked = linesOf(raised ? raised.gifts : requestedItems(row));
+    var before = asked, out = [], logged = false;
+    steps.forEach(function (st) {
+      if (!st.gifts || st === raised || st.what === STEP_WORDS.received.label) return;
+      logged = true;
+      var now = linesOf(st.gifts), changes = changesBetween(before, now);
+      before = now;
+      if (changes.length) out.push({ step: st.what, who: st.who, by: [st.what, st.who].filter(Boolean).join(" \u00b7 "), changes: changes, why: st.note });
+    });
+    // Requisitions from before each step kept its own list: only the end result is known.
+    if (!logged) {
+      var sent = stageGifts(row).dispatched;
+      var changes = sent ? changesBetween(asked, linesOf(sent)) : [];
+      if (changes.length) out.push({ by: "After the request", changes: changes, why: "" });
+    }
+    return out;
+  }
+
+  // The same changes, gathered under the gift each one was made to.
+  function changesByGift(row) {
+    var map = {};
+    giftChanges(row).forEach(function (st) {
+      st.changes.forEach(function (ch) {
+        (map[ch.key] = map[ch.key] || []).push({ tone: ch.tone, what: ch.short, by: st.by, why: st.why });
+      });
+    });
+    return map;
+  }
+
+
 
   /* ==================================================================
      Stock
