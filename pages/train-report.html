@@ -1,5 +1,6 @@
 <!-- Train Report page for Staff Connect. Markup and CSS are the same as the Claude dashboard; do not restyle.
-     Added in Staff Connect (3 Dec 2026): the Exam stages tab (classes trd-x*, ids trd-ex-*). -->
+     Added in Staff Connect (3 Dec 2026): the Exam stages tab (classes trd-x*, ids trd-ex-*).
+     Added in Staff Connect (11 Dec 2026): the Overview tab (classes trd-ov*, ids trd-ov-*). -->
 <style>
 /* ---- Staff Connect: design tokens and controls that Claude's dashboard runtime used to supply ---- */
 .trd{--cds-font-size-caption:12px;--cds-font-size-body:14px;--cds-font-size-heading:16px;--cds-font-size-title:26px;
@@ -246,6 +247,37 @@
 .trd-xcol .trd-msg td{padding:22px 16px}
 @media (max-width:1100px){.trd-xcols{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:700px){.trd-xcols{grid-template-columns:1fr}.trd-xbar .trd-dl{margin-left:0}.trd .trd-xselect{min-width:0;width:100%}.trd-xgroup{flex-basis:100%}}
+/* ---- Overview tab (added for Staff Connect, 11 Dec 2026): stage completed -> next stage pending, by days waiting ---- */
+.trd-ovgrid{display:flex;flex-direction:column;gap:20px}
+.trd-ovgrid.dash-skeleton:empty{display:block;min-height:260px}
+.trd-ovrow{display:grid;grid-template-columns:minmax(200px,260px) minmax(0,1fr);background:#ffffff;border:1px solid #e3e9ef;border-radius:10px;overflow:hidden;box-shadow:0 1px 3px rgba(15,34,51,.05)}
+.trd-ovside{display:flex;flex-direction:column;justify-content:center;gap:2px;padding:16px 20px;background:#f6f8fa;border-right:1px solid #e3e9ef;border-left:4px solid var(--trd-accent)}
+.trd-ovdone{font-size:var(--cds-font-size-heading);font-weight:600;color:var(--color-fg)}
+.trd-ovsame{font-size:var(--cds-font-size-caption);color:var(--color-fg-muted)}
+.trd-ovtotal{margin-top:10px;font-size:13px;color:var(--color-fg-muted)}
+.trd-ovtotal .trd-num{font-size:15px;font-weight:600}
+.trd-ovmain{display:flex;flex-direction:column;min-width:0}
+.trd-ovpending{padding:10px 16px;font-size:var(--cds-font-size-caption);font-weight:600;letter-spacing:.06em;text-transform:uppercase;text-align:center;color:var(--trd-accent);border-bottom:1px solid #e3e9ef}
+.trd-ovcells{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));flex:1}
+.trd .trd-ovcell{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;text-align:center;padding:20px 12px 22px;background:#ffffff;border:0;border-right:1px solid #eef2f5;border-radius:0;border-top:3px solid transparent}
+.trd .trd-ovcell:last-child{border-right:0}
+.trd-ovage{font-size:13px;font-weight:600;color:var(--color-fg-muted)}
+.trd-ovcell .trd-big{font-size:40px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums}
+.trd .trd-ovcell.a-lt3:not(:disabled){background:#f3f9f6;border-top-color:#acd2c3}
+.trd .trd-ovcell.a-d3_5:not(:disabled){background:#fdf8ee;border-top-color:#e8c98a}
+.trd .trd-ovcell.a-gt5:not(:disabled){background:#fcf3f3;border-top-color:#e2a9a7}
+.trd-ovcell.a-lt3 .trd-big{color:#3d7563}
+.trd-ovcell.a-d3_5 .trd-big{color:#9a6400}
+.trd-ovcell.a-gt5 .trd-big{color:#a8413f}
+.trd .trd-ovcell.trd-cardbtn:disabled{opacity:1}
+.trd-ovcell:disabled .trd-big{color:#b3bfcb}
+.trd .trd-ovcell:hover:not(:disabled){box-shadow:inset 0 0 0 2px rgba(29,78,137,.25)}
+.trd-ovcell:hover:not(:disabled) .trd-ovage{color:var(--trd-accent)}
+.trd-ovcell:focus-visible{outline:2px solid var(--trd-accent);outline-offset:-3px}
+.trd-ovnodate{margin:0;padding:8px 16px;font-size:var(--cds-font-size-caption);color:var(--color-fg-muted);border-top:1px solid #eef2f5;text-align:center}
+.trd-ovnodate .trd-num{font-weight:600}
+@media (max-width:700px){.trd-ovrow{grid-template-columns:1fr}.trd-ovside{border-right:0;border-bottom:1px solid #e3e9ef;padding:12px 16px}
+  .trd-ovtotal{margin-top:6px}.trd .trd-ovcell{padding:14px 6px 16px}.trd-ovcell .trd-big{font-size:32px}.trd-ovage{font-size:12px}}
 @media print{.trd-xbar .trd-dl{display:none}}
 @media print{.trd-modal,.trd-reset,.trd-tabs,#trd-admin,#trd-filters{display:none!important}.trd-scroll.trd-tall{max-height:none}.trd{min-height:0}#trd-now{break-before:page}}
 </style>
@@ -265,13 +297,21 @@
   </div>
 
   <nav class="trd-tabs" id="trd-tabs" role="tablist" aria-label="Pages">
-    <button class="trd-tab is-on" id="trd-tab-overall" type="button" role="tab" data-tab="overall" aria-controls="trd-overall" aria-selected="true">Overall</button>
+    <button class="trd-tab is-on" id="trd-tab-ov" type="button" role="tab" data-tab="ov" aria-controls="trd-ov" aria-selected="true">Overview</button>
+    <button class="trd-tab" id="trd-tab-overall" type="button" role="tab" data-tab="overall" aria-controls="trd-overall" aria-selected="false">Overall</button>
     <button class="trd-tab" id="trd-tab-now" type="button" role="tab" data-tab="now" aria-controls="trd-now" aria-selected="false">Where programs are now</button>
     <button class="trd-tab" id="trd-tab-exam" type="button" role="tab" data-tab="exam" aria-controls="trd-exam" aria-selected="false">Exam stages</button>
     <button class="trd-tab" id="trd-tab-admin" type="button" role="tab" data-tab="admin" aria-controls="trd-admin" aria-selected="false">Admin</button>
   </nav>
 
-  <section class="trd-tabpanel" id="trd-overall" role="tabpanel" aria-labelledby="trd-tab-overall">
+  <section class="trd-tabpanel" id="trd-ov" role="tabpanel" aria-labelledby="trd-tab-ov">
+    <div class="trd-section" id="trd-ov-section">
+      <div class="trd-ovgrid dash-skeleton" id="trd-ov-matrix" data-draw="ov_matrix" data-source="overview"></div>
+      <p class="trd-note" id="trd-ov-note" data-draw="ov_note"></p>
+    </div>
+  </section>
+
+  <section class="trd-tabpanel" id="trd-overall" role="tabpanel" aria-labelledby="trd-tab-overall" hidden>
     <div class="trd-section" id="trd-status-summary">
       <div class="trd-kpis">
         <div class="trd-group" id="trd-kpi-total">
