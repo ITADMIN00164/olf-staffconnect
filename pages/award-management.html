@@ -82,6 +82,11 @@
                   aria-selected="false" tabindex="-1">
             <i class="aw-icon" data-aw-icon="tote" aria-hidden="true"></i>Jute Bags Inventory
           </button>
+          <button type="button" role="tab" id="aw-subtab-kathavali" class="aw-subtab"
+                  data-aw-subtab="kathavali" aria-controls="aw-subpanel-kathavali"
+                  aria-selected="false" tabindex="-1">
+            <i class="aw-icon" data-aw-icon="doc" aria-hidden="true"></i>Kathavali
+          </button>
           <button type="button" role="tab" id="aw-subtab-settings" class="aw-subtab"
                   data-aw-subtab="settings" aria-controls="aw-subpanel-settings"
                   aria-selected="false" tabindex="-1" hidden>
@@ -362,6 +367,15 @@
         </section>
       </div>
 
+      <!-- Kathavali: how many copies each PO needs, and where to send them.
+           Drawn by kathavali.js. -->
+      <div id="aw-subpanel-kathavali" class="aw-subpanel" role="tabpanel"
+           aria-labelledby="aw-subtab-kathavali" hidden>
+        <section class="card" aria-label="Kathavali requisition">
+          <div id="kv-root"></div>
+        </section>
+      </div>
+
       <div id="aw-subpanel-settings" class="aw-subpanel" role="tabpanel"
            aria-labelledby="aw-subtab-settings" hidden>
         <section class="card">
@@ -386,6 +400,9 @@
           </div>
 
           <ul class="admin-list" id="admin-list"></ul>
+        </section>
+        <section class="card" id="kv-settings-card" aria-label="Kathavali">
+          <div id="kv-settings-root"></div>
         </section>
       </div>
     </div>

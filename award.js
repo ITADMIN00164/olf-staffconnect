@@ -1066,6 +1066,9 @@ window.AWARD_CONFIG = {
       var fn = utilView === "dash" ? window.awardDashRefresh : window.awmRefreshAll;
       return typeof fn === "function" ? fn() : Promise.resolve(false);
     }
+    // On the Kathavali tab, "Refresh data" reloads that tab's own list.
+    var kv = document.getElementById("aw-subpanel-kathavali");
+    if (kv && !kv.hidden && window.Kathavali) return window.Kathavali.refresh();
     return refreshStockData();
   }
 
@@ -1158,6 +1161,18 @@ window.AWARD_CONFIG = {
     // One client for the life of the page, not one per visit to the tab.
     if (!db) db = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
 
+    // The Kathavali tab (kathavali.js) borrows the connection, the person and the pop-ups.
+    window.AwardKit = {
+      db: function () { return db; },
+      myEmail: myEmail,
+      isAppAdmin: isAppAdmin,
+      alert: awAlert,
+      confirm: awConfirm,
+      saveExcel: saveExcel,
+      reportError: reportError
+    };
+    if (window.Kathavali) window.Kathavali.mount();
+
     wireEvents();
     loadAdmins(function () { applyAccess(); restoreSubTab(); renderRows(); });
     loadStock(function () {
@@ -1193,6 +1208,8 @@ window.AWARD_CONFIG = {
     // One sheet, two tabs: it goes where it is wanted, counting what that tab is about.
     if (name === "jute") showJuteSheet();
     else if (name === "stock") attachSheet("awards");
+    else if (name === "kathavali" && window.Kathavali) window.Kathavali.show();
+    else if (name === "settings" && window.Kathavali) window.Kathavali.showSettings();
   }
 
   function wireTabList(buttons, attr) {
@@ -1864,7 +1881,7 @@ window.AWARD_CONFIG = {
      decided, so neither is shown to people they mean nothing to. Hidden
      rather than disabled: a tab you may never open is clutter. */
   function applyAccess() {
-    var show = { requisition: true, stock: true, jute: true,
+    var show = { requisition: true, stock: true, jute: true, kathavali: true,
                  delivery: isHoAdmin(), settings: canManageAdmins() };
 
     Array.prototype.forEach.call(el.subtabs, function (tab) {
